@@ -54,6 +54,8 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 | 法令チャット（developプレリリース） | [法令RAG設計](docs/features/development/legal-rag-design.md) ／ [法令API補足](docs/api/legal-chat.md) | Amplify job 64でdevelopへ公開反映済み。法令カードと法令画面への遷移を実確認。itai配信版の実アカウント操作はユーザー確認済み。対象はdev全ユーザー、実費は今後確認。[対象一覧](docs/features/development/legal-rag-target-laws.md) ／ [公開・受入手順](docs/legal-chat-prerelease.md) ／ [確認記録](docs/verification-2026-10-09-legal-chat-prerelease.md) |
 | RAG の 2 モード化（通常モード＋じっくりモード。設計段階） | [設計（合意済み・未実装）](docs/design-2026-09-24-rag-two-modes.md) | 決定: [docs/decisions-2026-09-24-rag-two-modes.md](docs/decisions-2026-09-24-rag-two-modes.md) ／ 調査: [docs/survey-2026-09-24-agentic-rag.md](docs/survey-2026-09-24-agentic-rag.md) ／ [KB 修正依頼台帳](docs/kb-change-requests.md) |
 | Know-how Knowledge Layer（設計段階・未確定） | [docs/design-2026-10-01-knowhow-flywheel.md](docs/design-2026-10-01-knowhow-flywheel.md) | 調査: [docs/survey-2026-10-01-knowhow-flywheel.md](docs/survey-2026-10-01-knowhow-flywheel.md) |
+| ノウハウ・用語の作成と管理・承認の見直し（設計・mona 確認待ち） | [docs/design-2026-11-11-knowledge-governance.md](docs/design-2026-11-11-knowledge-governance.md) | 正本を S3 に統一、確信度・資格制・双方向の結び付け、AI 支援エディタ、語彙ファイルからのコード生成。実装計画は §6（WP1〜WP9）。PR #200 との優先は確認待ち |
+| 知識マップ（項目台帳・カードの関係・生成物。設計・mona 確認待ち） | [docs/design-2026-11-12-knowledge-map.md](docs/design-2026-11-12-knowledge-map.md) | 役割・範囲・ルール、関係の種類 8 つ、段階 0（質問の種類の測定）〜5 の作り方。親は上の管理設計 |
 
 ### 📖 利用者向け案内
 
