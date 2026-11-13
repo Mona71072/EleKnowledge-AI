@@ -21,7 +21,7 @@ CANDIDATE_KEYS = {"rank", "sourceUri", "documentName", "pageNumber", "chunkId", 
 ATTEMPT_KEYS = {"stage", "query", "searchType", "filters", "scope", "requested", "returned",
                 "afterPostFilter", "latencyMs"}
 TRACE_KEYS = {"schemaVersion", "logicVersion", "promptVersion", "requestId", "kb", "questionRef",
-              "searchAttempts", "rewrite", "rerank", "gate", "candidates", "generation",
+              "searchAttempts", "rewrite", "rerank", "gate", "candidates", "glossary", "generation",
               "latencyMs", "truncatedTrace", "truncationReason"}
 
 
@@ -570,3 +570,13 @@ def test_session_list_reads_only_listing_attributes():
     assert "retrievalTrace" not in projected and "sourceDocuments" not in projected
     assert {"sessionId", "timestamp", "content", "sessionTitle", "role", "ttl", "ragMode"} <= projected
     assert sessions[0]["title"] == "質問"
+
+
+def test_glossary_trace_keeps_ids_and_queries_only():
+    trace = _load_trace().build_retrieval_trace(glossary={
+        "enabled": True, "version": "v1", "matchedIds": ["G1", "G2"], "expandQuery": True,
+        "baseQuery": "ZX の調整", "finalQuery": "ZX の調整 ZX-LINE", "description": "説明は残さない",
+    })
+    assert trace["glossary"] == {"version": "v1", "matchedIds": ["G1", "G2"], "expandQuery": True,
+                                 "baseQuery": "ZX の調整", "finalQuery": "ZX の調整 ZX-LINE"}
+    assert _load_trace().build_retrieval_trace()["glossary"] is None

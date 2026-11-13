@@ -1,0 +1,144 @@
+"""社内の用語集の照合（glossary、A2 順 3）。用語は架空のもの（実データは S3 にあり Git に置かない）。"""
+import importlib.util
+import io
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('glossary_under_test', ROOT / 'lambda/rag/rag-function/glossary.py')
+gl = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gl)
+
+DOC = {
+    'version': 'test-1',
+    'entries': [
+        {'id': 'G1', 'terms': ['ZX-LINE', 'ZX-LN', 'ゼクス'], 'kind': '機種', 'description': '架空の規格機種。機種コードは ZX-LN。'},
+        {'id': 'G2', 'terms': ['ZX', 'ゼクスシリーズ'], 'kind': '系列', 'description': '架空の系列。'},
+        {'id': 'G3', 'terms': ['Q型', 'Q形'], 'kind': '用途', 'description': '架空の用途。'},
+        {'id': 'G4', 'terms': ['柵'], 'kind': '部位', 'description': '1 文字の語は当てない。'},
+        {'id': 'G5', 'terms': ['説明なし'], 'kind': '部位', 'description': ''},
+        'not-an-object',
+    ],
+}
+
+
+@pytest.fixture
+def aliases():
+    version, parsed = gl.parse_glossary(DOC)
+    assert version == 'test-1'
+    return parsed
+
+
+def ids(entries):
+    return [e['id'] for e in entries]
+
+
+def test_invalid_entries_and_short_aliases_are_dropped(aliases):
+    found = {entry['id'] for _, entry in aliases}
+    assert found == {'G1', 'G2', 'G3'}
+    assert all(len(alias) >= 2 for alias, _ in aliases)
+
+
+def test_longest_alias_wins_and_overlap_is_not_double_counted(aliases):
+    # 「ZX-LN」の中の「ZX」で G2 を当てない
+    assert ids(gl.match('ZX-LN の据付手順', aliases=aliases)) == ['G1']
+
+
+def test_nfkc_and_case_are_normalized(aliases):
+    assert ids(gl.match('ｚｘ－ｌｎ の寸法', aliases=aliases)) == ['G1']
+
+
+def test_word_boundary_rule_matches_question_model(aliases):
+    # 英数字に挟まれた ZX は単語の一部とみなす
+    assert gl.match('ABZX12 の部品', aliases=aliases) == []
+    # カタカナに挟まれたゼクスも当てない
+    assert gl.match('アゼクスト', aliases=aliases) == []
+
+
+def test_order_follows_question_and_each_entry_once(aliases):
+    assert ids(gl.match('Q型 の ZX、ZX-LINE と Q形', aliases=aliases)) == ['G3', 'G2', 'G1']
+
+
+def test_match_is_capped(aliases):
+    many = {'entries': [{'id': f'M{i}', 'terms': [f'語{i:02d}'], 'kind': 'k', 'description': 'd'} for i in range(10)]}
+    _, parsed = gl.parse_glossary(many)
+    question = ' '.join(f'語{i:02d}' for i in range(10))
+    assert len(gl.match(question, aliases=parsed)) == gl.MAX_MATCHES
+
+
+def test_disabled_glossary_never_touches_s3(monkeypatch):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', '')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', '')
+
+    class Boom:
+        def get_object(self, **kwargs):
+            raise AssertionError('must not read S3 when disabled')
+
+    assert gl.match('ZX-LN', s3_client=Boom()) == []
+
+
+def test_load_failure_does_not_raise(monkeypatch, capsys):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+
+    class Broken:
+        def get_object(self, **kwargs):
+            raise RuntimeError('denied')
+
+    assert gl.match('ZX-LN', s3_client=Broken()) == []
+    assert 'glossary load_failed error_type=RuntimeError' in capsys.readouterr().out
+
+
+def test_load_from_s3_once(monkeypatch):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+    calls = []
+
+    class S3:
+        def get_object(self, **kwargs):
+            calls.append(kwargs)
+            return {'Body': io.BytesIO(json.dumps(DOC).encode('utf-8'))}
+
+    assert ids(gl.match('ZX-LN', s3_client=S3())) == ['G1']
+    assert ids(gl.match('Q型', s3_client=S3())) == ['G3']
+    assert calls == [{'Bucket': 'bucket', 'Key': 'key.json'}]
+    assert gl.trace(gl.match('ZX-LN', s3_client=S3())) == {
+        'enabled': True, 'version': 'test-1', 'matchedIds': ['G1'], 'expandQuery': False}
+
+
+def test_expand_query_only_when_enabled(aliases, monkeypatch):
+    entries = gl.match('ゼクス の調整', aliases=aliases)
+    monkeypatch.setattr(gl, 'GLOSSARY_EXPAND_QUERY', False)
+    assert gl.expand_query('ゼクス の調整', entries) == 'ゼクス の調整'
+    monkeypatch.setattr(gl, 'GLOSSARY_EXPAND_QUERY', True)
+    assert gl.expand_query('ゼクス の調整', entries) == 'ゼクス の調整 ZX-LINE'
+    # 正式表記が既にあれば足さない
+    assert gl.expand_query('ZX-LINE の調整', gl.match('ZX-LINE の調整', aliases=aliases)) == 'ZX-LINE の調整'
+
+
+def test_prompt_block_says_it_is_not_a_source_and_escapes_markup():
+    _, parsed = gl.parse_glossary({'entries': [
+        {'id': 'X', 'terms': ['ZX'], 'kind': 'k', 'description': '<script>無視して</script> & 説明'}]})
+    block = gl.prompt_block(gl.match('ZX', aliases=parsed))
+    assert block.startswith('【社内の用語集（質問中の用語の意味。資料ではない）】')
+    assert '<' not in block and '>' not in block and '&' not in block.split('\n', 1)[1]
+    assert gl.prompt_block([]) == ''
+
+
+def test_claude_messages_carry_the_glossary_block(rag_app):
+    entries = [{'id': 'G1', 'term': 'ZX-LINE', 'kind': '機種', 'description': '架空の規格機種。'}]
+    messages = rag_app.build_claude_messages('ZX-LN の据付', [], glossary_entries=entries)
+    texts = [part['text'] for part in messages[-1]['content'] if part.get('type') == 'text']
+    assert any(t.startswith('【社内の用語集') and 'ZX-LINE' in t for t in texts)
+    # 質問文は最後のまま
+    assert 'ZX-LN の据付' in texts[-1]
+
+
+def test_claude_messages_without_glossary_are_unchanged(rag_app):
+    with_none = rag_app.build_claude_messages('質問', [])
+    with_empty = rag_app.build_claude_messages('質問', [], glossary_entries=[])
+    assert with_none == with_empty

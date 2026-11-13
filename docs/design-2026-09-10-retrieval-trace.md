@@ -32,6 +32,8 @@ Bedrock の invocation logging は採用しない（Retrieve 結果が記録さ�
 
 ## 3. データ設計
 
+> 最終検証: 2026-11-13 — `glossary` 項目だけを用語集の実装（retrieval_trace.py・単体テスト）と照合（未デプロイ）。他の項目は 2026-09-25 のまま
+
 assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加する。**利用者向け API には返さない**（§5）。第 1 版の範囲・保存項目は本書 §3 を正本とする（mona 決定 2026-09-25）。
 
 ```jsonc
@@ -143,6 +145,12 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 | `candidates[].text` | string \| null | はい | 選択済みで本文が取れない場合 `null`。未選択候補は常に `null` |
 | `candidates[].textTruncated` | boolean | はい | `false` |
 | `candidates[].originalLength` | integer \| null | はい | `null` |
+| `glossary` | object \| null | はい | 用語集が無効、または質問に当たる語が無ければ `null` |
+| `glossary.version` | string \| null | 照合時 | `null` |
+| `glossary.matchedIds` | array of string | 照合時 | `[]`（項目 ID だけ。最大 10 件・各 40 文字） |
+| `glossary.expandQuery` | boolean | 照合時 | `false` |
+| `glossary.baseQuery` | string \| null | 照合時 | 用語集を当てる前の検索語 |
+| `glossary.finalQuery` | string \| null | 照合時 | 用語集を当てた後の検索語（`expandQuery=false` なら `baseQuery` と同じ） |
 | `generation` | object \| null | はい | `clarify` / `not_found` は `null`。生成済みで値が取れなければ子値を `null` |
 | `generation.modelId` | string \| null | 生成時 | `null` |
 | `generation.requestStyle` | string \| null | 生成時 | `null` |
@@ -157,6 +165,8 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 | `latencyMs.total` | integer \| null | はい | `null` |
 | `truncatedTrace` | boolean | はい | `false` |
 | `truncationReason` | string \| null | はい | `null` |
+
+`glossary` は社内の用語集（2026-11-13 追加。`docs/decisions-2026-11-12-issue-focus.md` 10 章 順 3）の照合結果で、通常モードだけで記録する。用語集の中身は社内データのため S3 の 1 オブジェクトに置き、トレースには版と項目 ID・前後の検索語だけを残す（説明文は残さない）。
 
 `excludedBy` は `model_scope` / `below_threshold` / `limit` を記録し、重複候補は次節の規則により候補配列には入れない。全候補を保持できない場合も理由別件数は `gate.excludedCounts` に残し、候補配列の上限超過は `truncatedTrace` と `truncationReason` に記録する。
 
