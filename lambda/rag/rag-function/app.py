@@ -126,9 +126,13 @@ RERANK_MAX_CANDIDATES = int(os.environ.get('RERANK_MAX_CANDIDATES', '30'))
 if RERANK_MAX_CANDIDATES < 1:
     raise ValueError('RERANK_MAX_CANDIDATES must be positive')
 QUERY_REWRITE_MODEL_ID = os.environ.get('QUERY_REWRITE_MODEL_ID', '').strip()
-QUERY_REWRITE_TIMEOUT_SECONDS = float(os.environ.get('QUERY_REWRITE_TIMEOUT_SECONDS', '5'))
+QUERY_REWRITE_TIMEOUT_SECONDS = float(os.environ.get('QUERY_REWRITE_TIMEOUT_SECONDS', '3'))
 if QUERY_REWRITE_TIMEOUT_SECONDS <= 0:
     raise ValueError('QUERY_REWRITE_TIMEOUT_SECONDS must be positive')
+# WHY(2026-11-13): 言い換えは失敗しても元の検索語に戻すだけなので再試行しない。
+# リランクと同じ 2 回・5 秒だと予算判定が 2+5×2+予備18=30 秒 > 応答予算 26 秒となり、
+# 有効にしても常に deadline で省略されていた（A2 の ③ 対策。docs/decisions-2026-11-12-issue-focus.md 10 章）。
+QUERY_REWRITE_MAX_ATTEMPTS = 1
 OPTIONAL_FEATURE_RESERVE_SECONDS = float(
     os.environ.get('OPTIONAL_FEATURE_RESERVE_SECONDS', '18')
 )
@@ -202,7 +206,7 @@ def _get_query_rewrite_client():
             config=Config(
                 connect_timeout=min(2, QUERY_REWRITE_TIMEOUT_SECONDS),
                 read_timeout=QUERY_REWRITE_TIMEOUT_SECONDS,
-                retries={'total_max_attempts': RERANK_MAX_ATTEMPTS},
+                retries={'total_max_attempts': QUERY_REWRITE_MAX_ATTEMPTS},
             ),
         )
     return bedrock_runtime_query_rewrite
@@ -1195,7 +1199,7 @@ def maybe_rewrite_search_query(query: str, chat_history: list = None,
         request_deadline,
         min(2, QUERY_REWRITE_TIMEOUT_SECONDS),
         QUERY_REWRITE_TIMEOUT_SECONDS,
-        RERANK_MAX_ATTEMPTS,
+        QUERY_REWRITE_MAX_ATTEMPTS,
     ):
         log('deadline')
         return result(query)
