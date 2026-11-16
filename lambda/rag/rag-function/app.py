@@ -2843,7 +2843,15 @@ def handle_rag_request(event, context, started_at):
                 return_trace=True,
             )
             # 用語集（A2 順 3）: 質問に出た語の意味を生成に渡し、設定時は正式表記を検索語に足す
-            glossary_entries = glossary.match(composed_query)
+            glossary_entries = glossary.match(
+                composed_query,
+                allow_s3_read=optional_feature_budget_allows(
+                    request_deadline,
+                    glossary.S3_CONNECT_TIMEOUT_SECONDS,
+                    glossary.S3_READ_TIMEOUT_SECONDS,
+                    glossary.S3_MAX_ATTEMPTS,
+                ),
+            )
             if glossary_entries:
                 glossary_base_query = search_query
                 expanded_by_glossary = glossary.expand_query(search_query, glossary_entries)

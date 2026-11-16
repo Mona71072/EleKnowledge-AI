@@ -15,6 +15,8 @@ WHY(2026-11-13): A2（使い続けない主因）で、社内の呼び名・機�
 import json
 import os
 import re
+import threading
+import time
 import unicodedata
 
 GLOSSARY_BUCKET = os.environ.get('GLOSSARY_BUCKET', '').strip()
@@ -26,11 +28,18 @@ MIN_ALIAS_CHARS = 2
 MAX_DESCRIPTION_CHARS = 400
 MAX_ENTRIES = 2000
 MAX_QUESTION_CHARS = 12000
+# The optional S3 lookup should not consume the response budget. The app uses
+# these limits with optional_feature_budget_allows before permitting a cold read.
+S3_CONNECT_TIMEOUT_SECONDS = 1
+S3_READ_TIMEOUT_SECONDS = 2
+S3_MAX_ATTEMPTS = 1
+GLOSSARY_RETRY_INTERVAL_SECONDS = 30
 
 _LATIN = re.compile(r'[0-9a-z]')
 _KATAKANA = re.compile(r'[゠-ヿ]')
 
 _cache = {'loaded': False, 'version': None, 'aliases': []}
+_load_lock = threading.Lock()
 
 
 def enabled() -> bool:
@@ -74,31 +83,73 @@ def parse_glossary(document: dict) -> tuple:
     return str(document.get('version') or '')[:80], aliases
 
 
-def _load(s3_client=None):
+def _load(s3_client=None, allow_s3_read=True):
     if _cache['loaded']:
         return _cache
-    _cache['loaded'] = True
     if not enabled():
         return _cache
+    if not allow_s3_read:
+        return _cache
+
+    if not _load_lock.acquire(blocking=False):
+        return _cache
     try:
-        if s3_client is None:
-            import boto3
-            s3_client = boto3.client('s3')
-        body = s3_client.get_object(Bucket=GLOSSARY_BUCKET, Key=GLOSSARY_KEY)['Body'].read()
-        version, aliases = parse_glossary(json.loads(body.decode('utf-8')))
+        if _cache['loaded']:
+            return _cache
+        now = time.monotonic()
+        if now < _cache.get('retry_after', 0):
+            return _cache
+
+        try:
+            if s3_client is None:
+                import boto3
+                from botocore.config import Config
+
+                s3_client = boto3.client(
+                    's3',
+                    config=Config(
+                        connect_timeout=S3_CONNECT_TIMEOUT_SECONDS,
+                        read_timeout=S3_READ_TIMEOUT_SECONDS,
+                        retries={'total_max_attempts': S3_MAX_ATTEMPTS},
+                    ),
+                )
+            response = s3_client.get_object(Bucket=GLOSSARY_BUCKET, Key=GLOSSARY_KEY)
+            body_stream = response['Body']
+            try:
+                body = body_stream.read()
+            finally:
+                close = getattr(body_stream, 'close', None)
+                if callable(close):
+                    close()
+        except Exception as exc:  # noqa: BLE001 - 用語集が読めなくても回答は止めない
+            # Keep the cache cold after transport/authorization failures so a later
+            # request can recover, while serializing and rate limiting retries.
+            _cache['retry_after'] = time.monotonic() + GLOSSARY_RETRY_INTERVAL_SECONDS
+            print(f'[rag] glossary load_failed error_type={type(exc).__name__}')
+            return _cache
+
+        try:
+            version, aliases = parse_glossary(json.loads(body.decode('utf-8')))
+        except Exception as exc:  # noqa: BLE001 - invalid payloads remain negatively cached
+            _cache['loaded'] = True
+            print(f'[rag] glossary load_failed error_type={type(exc).__name__}')
+            return _cache
+
         _cache['version'], _cache['aliases'] = version, aliases
+        _cache['loaded'] = True
+        _cache.pop('retry_after', None)
         print(f'[rag] glossary loaded version={version} aliases={len(aliases)}')
-    except Exception as exc:  # noqa: BLE001 - 用語集が読めなくても回答は止めない
-        print(f'[rag] glossary load_failed error_type={type(exc).__name__}')
+    finally:
+        _load_lock.release()
     return _cache
 
 
-def match(question, s3_client=None, aliases=None) -> list:
+def match(question, s3_client=None, aliases=None, allow_s3_read=True) -> list:
     """質問に出た用語集の項目を、出現順に最大 MAX_MATCHES 件返す（同じ項目は 1 回）。"""
     if aliases is None:
         if not enabled():
             return []
-        aliases = _load(s3_client)['aliases']
+        aliases = _load(s3_client, allow_s3_read=allow_s3_read)['aliases']
     text = _normalize(question)[:MAX_QUESTION_CHARS]
     if not text or not aliases:
         return []

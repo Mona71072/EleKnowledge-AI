@@ -2,7 +2,9 @@
 import importlib.util
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -123,6 +125,54 @@ def test_transient_load_failure_retries_once_after_backoff(monkeypatch):
     assert client.calls == 2
 
 
+def test_concurrent_cold_load_failure_is_single_s3_request(monkeypatch):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+
+    class Broken:
+        calls = 0
+
+        def get_object(self, **kwargs):
+            self.calls += 1
+            return {'Body': io.BytesIO(b'invalid')}
+
+    client = Broken()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: gl.match('ZX-LN', s3_client=client), range(8)))
+    assert results == [[]] * 8
+    assert client.calls == 1
+
+
+def test_concurrent_caller_does_not_wait_for_optional_s3_read(monkeypatch):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+    entered = Event()
+    release = Event()
+
+    class SlowS3:
+        calls = 0
+
+        def get_object(self, **kwargs):
+            self.calls += 1
+            entered.set()
+            assert release.wait(2)
+            return {'Body': io.BytesIO(json.dumps(DOC).encode('utf-8'))}
+
+    client = SlowS3()
+    first_result = []
+    worker = Thread(target=lambda: first_result.append(gl.match('ZX-LN', s3_client=client)))
+    worker.start()
+    assert entered.wait(2)
+    assert gl.match('Q型', s3_client=client) == []
+    assert client.calls == 1
+    release.set()
+    worker.join(2)
+    assert not worker.is_alive()
+    assert ids(first_result[0]) == ['G1']
+
+
 def test_invalid_payload_remains_negatively_cached(monkeypatch):
     monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
     monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
@@ -139,6 +189,26 @@ def test_invalid_payload_remains_negatively_cached(monkeypatch):
     client = Invalid()
     assert gl.match('ZX-LN', s3_client=client) == []
     assert gl.match('ZX-LN', s3_client=client) == []
+    assert client.calls == 1
+
+
+def test_deadline_skip_does_not_cache_failure_and_cache_hits_remain_available(monkeypatch):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+
+    class S3:
+        calls = 0
+
+        def get_object(self, **kwargs):
+            self.calls += 1
+            return {'Body': io.BytesIO(json.dumps(DOC).encode('utf-8'))}
+
+    client = S3()
+    assert gl.match('ZX-LN', s3_client=client, allow_s3_read=False) == []
+    assert client.calls == 0
+    assert ids(gl.match('ZX-LN', s3_client=client)) == ['G1']
+    assert ids(gl.match('Q型', s3_client=client, allow_s3_read=False)) == ['G3']
     assert client.calls == 1
 
 
