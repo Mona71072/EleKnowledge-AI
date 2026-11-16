@@ -2041,23 +2041,16 @@ IMAGE_REFERENCE_PLACEHOLDER = "[図表] この資料の該当箇所は画像で�
 
 
 def _trace_reference_text(result: dict) -> tuple:
-    """トレースに残す本文（AI に渡した本文の先頭 1,200 字）を返す。
+    """AI に渡す本文と、その本文から作るトレース用プレビューを返す。
 
     AI には最大 RAG_CHUNK_MAX_CHARS 字（法令の全文補完はそれ以上）を渡すが、
-    項目サイズを抑えるためトレースには先頭 1,200 字だけを残す。後から追えるよう、
-    元の文字数・切り詰めの有無に加え、AI に渡した全文の sha256 を
-    `modelInputSha256` に記録する（reference_model_text と同じ文字列から計算）。
+    項目サイズを抑えるためトレースには先頭 1,200 字だけを残す。長さ・切り詰め有無・
+    SHA-256 はすべて、共通の `reference_model_text` が返す実際の生成入力を基準にする。
+    `originalLength` はプレビュー前の生成入力の長さで、検索チャンク原文の長さではない。
     """
-    if '_lawReferenceText' in result:
-        text, truncated, length = retrieval_trace_module.model_input_text(
-            result.get('_lawReferenceText') or '')
-        if not text:
-            return IMAGE_REFERENCE_PLACEHOLDER, False, len(IMAGE_REFERENCE_PLACEHOLDER)
-        return text, truncated, length
-    text, truncated, length = retrieval_trace_module.model_input_text(chunk_text(result))
-    if not text:
-        return IMAGE_REFERENCE_PLACEHOLDER, False, len(IMAGE_REFERENCE_PLACEHOLDER)
-    return text, truncated, length
+    model_input = reference_model_text(result)
+    preview, truncated, length = retrieval_trace_module.model_input_text(model_input)
+    return preview, truncated, length, model_input
 
 
 def _trace_metadata_text(value):
@@ -2135,11 +2128,11 @@ def _trace_candidates(results: list, selected_results: list, excluded_results: l
             'dedupeCount': int((dedupe_counts or {}).get(id(result), 0) or 0),
         }
         if text_source is not None:
-            text, truncated, length = _trace_reference_text(text_source)
+            text, truncated, length, model_input = _trace_reference_text(text_source)
             row.update({'modelInputText': text, 'textTruncated': truncated,
                         'originalLength': length,
                         'modelInputSha256': retrieval_trace_module.text_sha256(
-                            reference_model_text(text_source))})
+                            model_input)})
         rows.append(row)
     return rows, counts
 
