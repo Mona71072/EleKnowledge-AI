@@ -218,6 +218,10 @@ def test_image_candidate_text_matches_references_block(rag_app):
                                         results=[result], selected_results=[result])
     assert trace["candidates"][0]["hasImage"] is True
     assert trace["candidates"][0]["text"] == block.splitlines()[1]
+    model_input = block.partition("\n")[2]
+    assert trace["candidates"][0]["originalLength"] == len(model_input)
+    assert trace["candidates"][0]["modelInputSha256"] == hashlib.sha256(
+        model_input.encode("utf-8")).hexdigest()
 
 
 def test_unselected_candidates_record_reason_and_counts(rag_app):

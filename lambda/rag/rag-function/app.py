@@ -2049,10 +2049,14 @@ def _trace_reference_text(result: dict) -> tuple:
     `modelInputSha256` に記録する（reference_model_text と同じ文字列から計算）。
     """
     if '_lawReferenceText' in result:
-        return retrieval_trace_module.model_input_text(result.get('_lawReferenceText') or '')
+        text, truncated, length = retrieval_trace_module.model_input_text(
+            result.get('_lawReferenceText') or '')
+        if not text:
+            return IMAGE_REFERENCE_PLACEHOLDER, False, len(IMAGE_REFERENCE_PLACEHOLDER)
+        return text, truncated, length
     text, truncated, length = retrieval_trace_module.model_input_text(chunk_text(result))
     if not text:
-        return IMAGE_REFERENCE_PLACEHOLDER, False, 0
+        return IMAGE_REFERENCE_PLACEHOLDER, False, len(IMAGE_REFERENCE_PLACEHOLDER)
     return text, truncated, length
 
 
