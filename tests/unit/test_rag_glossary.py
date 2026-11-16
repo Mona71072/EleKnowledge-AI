@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -90,6 +91,89 @@ def test_load_failure_does_not_raise(monkeypatch, capsys):
 
     assert gl.match('ZX-LN', s3_client=Broken()) == []
     assert 'glossary load_failed error_type=RuntimeError' in capsys.readouterr().out
+
+
+def test_transient_load_failure_retries_once_after_backoff(monkeypatch):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, 'GLOSSARY_RETRY_INTERVAL_SECONDS', 5, raising=False)
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+    now = [10.0]
+    monkeypatch.setattr(gl, 'time', SimpleNamespace(monotonic=lambda: now[0]), raising=False)
+
+    class Recovers:
+        calls = 0
+
+        def get_object(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError('temporary S3 failure')
+            return {'Body': io.BytesIO(json.dumps(DOC).encode('utf-8'))}
+
+    client = Recovers()
+    assert gl.match('ZX-LN', s3_client=client) == []
+    now[0] += 4.9
+    assert gl.match('ZX-LN', s3_client=client) == []
+    assert client.calls == 1
+
+    now[0] += 0.1
+    assert ids(gl.match('ZX-LN', s3_client=client)) == ['G1']
+    assert client.calls == 2
+    assert ids(gl.match('Q型', s3_client=client)) == ['G3']
+    assert client.calls == 2
+
+
+def test_invalid_payload_remains_negatively_cached(monkeypatch):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, 'GLOSSARY_RETRY_INTERVAL_SECONDS', 0, raising=False)
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+
+    class Invalid:
+        calls = 0
+
+        def get_object(self, **kwargs):
+            self.calls += 1
+            return {'Body': io.BytesIO(b'{"version":"bad","entries":null}')}
+
+    client = Invalid()
+    assert gl.match('ZX-LN', s3_client=client) == []
+    assert gl.match('ZX-LN', s3_client=client) == []
+    assert client.calls == 1
+
+
+def test_s3_client_uses_short_timeouts_and_bounded_attempts(monkeypatch):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+    captured = {}
+
+    class Config:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    class S3:
+        def get_object(self, **kwargs):
+            raise RuntimeError('synthetic failure')
+
+    class Boto3:
+        @staticmethod
+        def client(service, **kwargs):
+            captured['service'] = service
+            captured['client_kwargs'] = kwargs
+            return S3()
+
+    import sys
+    monkeypatch.setitem(sys.modules, 'boto3', Boto3)
+    monkeypatch.setitem(sys.modules, 'botocore.config', type('ConfigModule', (), {'Config': Config}))
+
+    assert gl.match('ZX-LN') == []
+    assert captured['service'] == 's3'
+    config = captured['client_kwargs']['config']
+    assert config is not None
+    assert captured['connect_timeout'] == gl.S3_CONNECT_TIMEOUT_SECONDS
+    assert captured['read_timeout'] == gl.S3_READ_TIMEOUT_SECONDS
+    assert captured['retries'] == {'total_max_attempts': gl.S3_MAX_ATTEMPTS}
 
 
 def test_load_from_s3_once(monkeypatch):
