@@ -188,6 +188,21 @@ def test_pinned_results_do_not_repeat_same_document_candidate_or_exceed_document
     assert [item["content"]["text"] for item in combined] == ["s1", "s2", "s3", "new-1"]
 
 
+def test_pinned_results_do_not_duplicate_single_document_chunks_on_second_pass():
+    module = _module()
+    def hit(text, chunk):
+        return {"score": .8, "content": {"text": text}, "metadata": {
+            "uri": "doc-a", "chunk": chunk, "title": "doc-a"}}
+    selected = [hit("normal", "1")]
+
+    for pinned in ([hit("pinned-1", "2")], [hit("pinned-1", "2"), hit("pinned-2", "3")]):
+        combined = module.append_pinned_results(
+            selected, pinned, source_uri_key="uri", chunk_id_key="chunk")
+        additions = combined[len(selected):]
+        assert len(additions) == len(pinned)
+        assert len({item["metadata"]["chunk"] for item in additions}) == len(additions)
+
+
 def test_s3_index_cache_is_bounded_and_uses_only_configured_object():
     import io
 
