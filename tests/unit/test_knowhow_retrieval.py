@@ -122,6 +122,72 @@ def test_kb_hints_are_only_typed_document_numbers_and_filenames():
     assert module.derive_kb_hints([card]) == ["C-6-R56.1", "TI-1335.pdf"]
 
 
+def test_pinned_documents_use_only_resolved_refs_and_never_document_numbers():
+    module = _module()
+    refs = [
+        {"ref_type": "kb_document", "document_number": "A-1", "kb_filename": "A.pdf", "kb_verify_status": "catalog_matched"},
+        {"ref_type": "kb_document", "document_number": "B-1", "kb_filename": "B.pdf", "kb_verify_status": "content_reviewed"},
+        {"ref_type": "kb_document", "document_number": "C-1", "kb_filename": "C.pdf", "kb_verify_status": "pending"},
+        {"ref_type": "kb_document", "document_number": "D-1", "kb_filename": "D.pdf", "kb_verify_status": "catalog_ambiguous"},
+    ]
+    result = module.extract_pinned_documents([_card(status="approved", sourceRefs=refs)], confirmed_filenames={"A.pdf"})
+    assert result == ["A.pdf"]
+    cards = [_card(status="approved", sourceRefs=[{"ref_type": "kb_document", "kb_filename": f"{i}.pdf", "kb_verify_status": "catalog_matched"}]) for i in range(12)]
+    assert len(module.extract_pinned_documents(cards)) == 8
+
+
+def test_pinned_documents_accept_exact_confirmed_kb_filename_with_japanese_punctuation():
+    module = _module()
+    filename = "TI-1080 【再周知】外部インターホン結線不良による誤鳴動について.pdf"
+    card = _card(sourceRefs=[{
+        "ref_type": "kb_document", "kb_verify_status": "catalog_matched", "kb_filename": filename,
+    }])
+    assert module.extract_pinned_documents([card], confirmed_filenames={filename}) == [filename]
+
+
+def test_pinned_filter_composes_without_mutating_existing_filter():
+    module = _module()
+    clause = {"in": {"key": "filename", "value": ["A.pdf"]}}
+    assert module.add_filename_filter(None, ["A.pdf"]) == clause
+    single = {"equals": {"key": "category", "value": "C資料"}}
+    result = module.add_filename_filter(single, ["A.pdf"])
+    assert result == {"andAll": [single, clause]}
+    both = {"andAll": [single]}
+    assert module.add_filename_filter(both, ["A.pdf"]) == {"andAll": [single, clause]}
+    assert both == {"andAll": [single]}
+
+
+def test_pinned_results_append_only_dedupe_threshold_document_preference_and_caps():
+    module = _module()
+    def hit(doc, text, score, chunk):
+        return {"score": score, "content": {"text": text}, "metadata": {
+            "uri": doc, "chunk": chunk, "title": doc}}
+    selected = [hit("doc-a", "already", .9, "1"), hit("doc-a", "existing-2", .8, "2"),
+                hit("doc-a", "existing-3", .8, "3"), hit("doc-a", "existing-4", .8, "4")]
+    extra = [hit("doc-a", "already", .9, "1"), hit("doc-b", "low", .39, "1"),
+             hit("doc-b", "b1", .8, "2"), hit("doc-b", "b2", .7, "3"),
+             hit("doc-c", "c1", .6, "4"), hit("doc-d", "d1", .9, "5")]
+    combined = module.append_pinned_results(selected, extra, source_uri_key="uri", chunk_id_key="chunk")
+    assert combined[:len(selected)] == selected
+    assert [item["content"]["text"] for item in combined[len(selected):]] == ["b1", "c1"]
+    assert module.append_pinned_results(selected, [], source_uri_key="uri", chunk_id_key="chunk") == selected
+    assert module.append_pinned_results(selected, extra, source_uri_key="uri", chunk_id_key="chunk", hints=[]) == selected
+    with pytest.raises(ValueError):
+        module.append_pinned_results(selected, extra, source_uri_key="uri", chunk_id_key="chunk", max_added=3)
+
+
+def test_pinned_results_do_not_repeat_same_document_candidate_or_exceed_document_cap():
+    module = _module()
+    def hit(text, chunk):
+        return {"score": .8, "content": {"text": text}, "metadata": {
+            "uri": "doc-a", "chunk": chunk, "title": "doc-a"}}
+    selected = [hit("s1", "1"), hit("s2", "2"), hit("s3", "3")]
+    extra = [hit("new-1", "4"), hit("new-2", "5")]
+    combined = module.append_pinned_results(
+        selected, extra, source_uri_key="uri", chunk_id_key="chunk")
+    assert [item["content"]["text"] for item in combined] == ["s1", "s2", "s3", "new-1"]
+
+
 def test_s3_index_cache_is_bounded_and_uses_only_configured_object():
     import io
 

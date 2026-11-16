@@ -45,7 +45,7 @@ SOURCE_TYPES = frozenset({"lists_item", "onenote_page", "kb_document", "law_rag"
 # SYNC: must equal SOURCE_REF_KEYS in build-senpai-index.mjs and KNOWHOW_SOURCE_FIELDS in knowledge-research.mjs (tests/unit/test_knowhow_contract_sync.py).
 SOURCE_REF_KEYS = frozenset({
     "ref_type", "source_id", "list_item_id", "onenote_id", "document_number",
-    "kb_filename", "kb_verify_status", "page_role", "law_id", "law_title",
+    "kb_filename", "kb_verify_status", "kb_resolved_at", "page_role", "law_id", "law_title",
     "locator", "knowhow_id", "origin",
 })
 SOURCE_ID_KEYS = {
@@ -145,6 +145,9 @@ def _validate_source_refs(source_refs: Any) -> None:
             raise KnowhowIndexError("source reference identity type is invalid")
         if (ref_type == "knowhow") != ("origin" in ref) or ref.get("origin", "editor") not in KNOWHOW_ORIGINS:
             raise KnowhowIndexError("source reference origin is invalid")
+        if ref_type == "kb_document":
+            if "kb_resolved_at" in ref and not SCOPE_DATE_PATTERN.fullmatch(ref["kb_resolved_at"]):
+                raise KnowhowIndexError("KB resolution date is invalid")
         for key, value in ref.items():
             if not isinstance(value, str) or not _safe_text(value, 500):
                 raise KnowhowIndexError("source reference value is invalid")
@@ -701,7 +704,7 @@ def search_index(index: dict, query: str, model_type: str | None = None, *, max_
 
 
 def derive_kb_hints(matches: list[dict], *, max_hints: int = 8) -> list[str]:
-    """Extract only typed KB document numbers / filenames as query hints."""
+    """Legacy query-term hint path; retained until caller wiring moves to pinned retrieval."""
     hints = []
     seen = set()
     for card in matches:
@@ -724,6 +727,122 @@ def derive_kb_hints(matches: list[dict], *, max_hints: int = 8) -> list[str]:
                     if len(hints) >= max_hints:
                         return hints
     return hints
+
+
+def extract_pinned_documents(matches: list[dict], *, confirmed_filenames=None, max_hints: int = 8) -> list[str]:
+    """Extract filenames from cards already validated against their published version.
+
+    The caller must pass only cards that passed the published-version guard. ``document_number``
+    is intentionally ignored. When a confirmed KB inventory is supplied, exact membership is
+    the filename check so legitimate catalog names with non-ASCII punctuation remain eligible.
+    Without that inventory, a conservative filename pattern rejects path separators, control
+    characters, and overlong values before they can become retrieval filter inputs.
+    """
+    if type(max_hints) is not int or not 1 <= max_hints <= 8:
+        raise ValueError("max_hints must be between 1 and 8")
+    confirmed = set(confirmed_filenames) if confirmed_filenames is not None else None
+    filenames = []
+    seen = set()
+    for card in matches or []:
+        for ref in card.get("sourceRefs", []):
+            if ref.get("ref_type") != "kb_document" or ref.get("kb_verify_status") not in {"catalog_matched", "content_reviewed"}:
+                continue
+            filename = ref.get("kb_filename")
+            if not isinstance(filename, str):
+                continue
+            if confirmed is not None:
+                if filename not in confirmed:
+                    continue
+            elif not re.fullmatch(r"[\w .()（）-]{1,200}\.pdf", filename, re.I):
+                continue
+            key = _normalize(filename)
+            if key in seen:
+                continue
+            seen.add(key)
+            filenames.append(filename)
+            if len(filenames) >= max_hints:
+                return filenames
+    return filenames
+
+
+def add_filename_filter(existing_filter: dict | None, filenames: list[str]) -> dict:
+    """Return a fresh Bedrock filter with a filename ``in`` clause joined by ``andAll``."""
+    if not filenames:
+        return dict(existing_filter) if isinstance(existing_filter, dict) else {}
+    filename_clause = {"in": {"key": "filename", "value": list(filenames)}}
+    if not existing_filter:
+        return filename_clause
+    if isinstance(existing_filter, dict) and set(existing_filter) == {"andAll"} and isinstance(existing_filter["andAll"], list):
+        return {"andAll": [*existing_filter["andAll"], filename_clause]}
+    return {"andAll": [dict(existing_filter), filename_clause]}
+
+
+def append_pinned_results(selected_results: list, pinned_results: list, *, source_uri_key: str,
+                          chunk_id_key: str, hints=None, minimum_score: float = 0.40,
+                          max_added: int = 2, max_chunks_per_doc: int = 4) -> list:
+    """Append up to two pinned chunks without altering normal selection or its not_found result.
+
+    The caller must run the same model/scope post-filter over pinned results before calling this
+    function; that prevents out-of-scope equipment documents from re-entering through the side search.
+    Failures, timeouts, no candidates, and no hints are represented by an empty pinned_results/hints.
+    This function never changes the normal search's weak-search or ``not_found`` decision.
+    """
+    if (type(max_added) is not int or not 0 <= max_added <= 2
+            or type(max_chunks_per_doc) is not int or not 1 <= max_chunks_per_doc <= 4
+            or type(minimum_score) not in (int, float) or not math.isfinite(minimum_score) or minimum_score < 0.40):
+        raise ValueError("pinned retrieval limits cannot exceed the agreed safety bounds")
+    original = list(selected_results or [])
+    if not original or not pinned_results or hints is not None and not hints or max_added <= 0:
+        return original
+    selected_keys = set()
+    per_doc = {}
+    for result in original:
+        metadata = result.get("metadata", {}) or {}
+        doc_key = metadata.get(source_uri_key, "") or metadata.get("title") or "unknown"
+        text = _chunk_body_text(result)
+        chunk_id = metadata.get(chunk_id_key, "") or ""
+        selected_keys.add((doc_key, text, chunk_id))
+        per_doc[doc_key] = per_doc.get(doc_key, 0) + 1
+    candidates = []
+    seen_keys = set(selected_keys)
+    for result in pinned_results:
+        score = result.get("score", 0)
+        if type(score) not in (int, float) or not math.isfinite(score) or score < minimum_score:
+            continue
+        metadata = result.get("metadata", {}) or {}
+        doc_key = metadata.get(source_uri_key, "") or metadata.get("title") or "unknown"
+        chunk_id = metadata.get(chunk_id_key, "") or ""
+        key = (doc_key, _chunk_body_text(result), chunk_id)
+        if key in seen_keys or per_doc.get(doc_key, 0) >= max_chunks_per_doc:
+            continue
+        seen_keys.add(key)
+        candidates.append((doc_key, result))
+    additions = []
+    represented = set()
+    # Prefer one distinct source document before using a second slot on any document.
+    for distinct_pass in (True, False):
+        for doc_key, result in candidates:
+            if len(additions) >= max_added:
+                break
+            if distinct_pass and doc_key in represented:
+                continue
+            if not distinct_pass and doc_key not in represented:
+                continue
+            if per_doc.get(doc_key, 0) >= max_chunks_per_doc:
+                continue
+            additions.append(result)
+            represented.add(doc_key)
+            per_doc[doc_key] = per_doc.get(doc_key, 0) + 1
+        if len(additions) >= max_added:
+            break
+    return [*original, *additions]
+
+
+def _chunk_body_text(result: dict) -> str:
+    content = result.get("content", {}) or {}
+    if content.get("type") == "IMAGE":
+        return ""
+    return content.get("text", "") or ""
 
 
 def retrieve_cards(index: dict, query: str, model_type: str | None = None,
