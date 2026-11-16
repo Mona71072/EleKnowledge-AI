@@ -819,11 +819,14 @@ def append_pinned_results(selected_results: list, pinned_results: list, *, sourc
         candidates.append((doc_key, result))
     additions = []
     represented = set()
+    added_ids = set()
     # Prefer one distinct source document before using a second slot on any document.
     for distinct_pass in (True, False):
         for doc_key, result in candidates:
             if len(additions) >= max_added:
                 break
+            if id(result) in added_ids:
+                continue
             if distinct_pass and doc_key in represented:
                 continue
             if not distinct_pass and doc_key not in represented:
@@ -831,6 +834,7 @@ def append_pinned_results(selected_results: list, pinned_results: list, *, sourc
             if per_doc.get(doc_key, 0) >= max_chunks_per_doc:
                 continue
             additions.append(result)
+            added_ids.add(id(result))
             represented.add(doc_key)
             per_doc[doc_key] = per_doc.get(doc_key, 0) + 1
         if len(additions) >= max_added:
