@@ -481,6 +481,12 @@ def test_law_path_saves_law_kb_and_truncated_full_text(rag_app, monkeypatch, han
     assert row["selected"] is True
     assert row["text"] == "法" * 1200 + "…"
     assert row["textTruncated"] is True and row["originalLength"] == 3000
+    reference_block = rag_app.build_references_block([
+        {**article, "_lawReferenceText": full_text, "_lawReferenceCoverage": "full",
+         "_lawReferenceReason": "complete"}
+    ])
+    model_input = reference_block.partition("\n")[2]
+    assert row["modelInputSha256"] == hashlib.sha256(model_input.encode("utf-8")).hexdigest()
 
 
 def test_law_trace_marks_only_selected_source_chunks(rag_app):
@@ -504,6 +510,38 @@ def test_law_trace_marks_only_selected_source_chunks(rag_app):
     assert rows[1]["excludedBy"] == "below_threshold"
     assert "modelInputText" not in rows[1]
     assert counts["below_threshold"] == 1
+
+
+def test_law_trace_body_and_hash_match_normalized_model_input(rag_app):
+    source = _kb_result(uri="s3://law/kb/egov/123.txt", text="raw source chunk")
+    reference = {
+        **source,
+        "_lawReferenceText": "  第一条\n第二条  ",
+        "_lawSourceResultIds": [id(source)],
+    }
+
+    rows, _ = rag_app._trace_candidates([source], [reference], [], {}, "law")
+    model_input = rag_app.build_references_block([reference]).partition("\n")[2]
+
+    assert rows[0]["modelInputText"] == model_input
+    assert rows[0]["modelInputSha256"] == hashlib.sha256(model_input.encode("utf-8")).hexdigest()
+
+
+def test_empty_law_reference_trace_matches_fallback_guidance(rag_app):
+    source = _kb_result(uri="s3://law/kb/egov/123.txt", text="raw source chunk")
+    reference = {
+        **source,
+        "_lawReferenceText": " \n ",
+        "_lawSourceResultIds": [id(source)],
+    }
+
+    rows, _ = rag_app._trace_candidates([source], [reference], [], {}, "law")
+    model_input = rag_app.build_references_block([reference]).partition("\n")[2]
+
+    assert model_input == rag_app.IMAGE_REFERENCE_PLACEHOLDER
+    assert rows[0]["modelInputText"] == model_input
+    assert rows[0]["originalLength"] == len(model_input)
+    assert rows[0]["modelInputSha256"] == hashlib.sha256(model_input.encode("utf-8")).hexdigest()
 
 
 def test_law_trace_marks_all_contributing_chunks_once_per_reference(rag_app):
@@ -539,6 +577,9 @@ def test_law_trace_marks_all_contributing_chunks_once_per_reference(rag_app):
 
     assert trace["gate"]["selectedCount"] == 2
     assert sum(row.get("text") is not None for row in trace["candidates"]) == 1
+    model_input = rag_app.build_references_block([reference]).partition("\n")[2]
+    assert trace["candidates"][0]["modelInputSha256"] == hashlib.sha256(
+        model_input.encode("utf-8")).hexdigest()
 
 
 # --- 露出制御・ログ ---
