@@ -204,9 +204,25 @@ def test_request_trace_hash_covers_text_beyond_model_cap(rag_app):
                                         results=[result], selected_results=[result])
     supplied = block.splitlines()[1]
     assert supplied == "y" * rag_app.RAG_CHUNK_MAX_CHARS + "…"
-    assert trace["candidates"][0]["originalLength"] == 3500
+    assert trace["candidates"][0]["originalLength"] == len(supplied)
     assert trace["candidates"][0]["modelInputSha256"] == hashlib.sha256(
         supplied.encode("utf-8")).hexdigest()
+
+
+def test_request_trace_preview_and_length_use_exact_capped_model_input(rag_app, monkeypatch):
+    monkeypatch.setattr(rag_app, "RAG_CHUNK_MAX_CHARS", 50)
+    result = _kb_result(text=" x " + "y" * 100 + " ", score=0.9)
+    block = rag_app.build_references_block([result])
+    trace = rag_app.build_request_trace(event={}, mode="normal", response_type="pages", query="q",
+                                        results=[result], selected_results=[result])
+    model_input = block.partition("\n")[2]
+
+    assert model_input == "x " + "y" * 48 + "…"
+    assert trace["candidates"][0]["text"] == model_input
+    assert trace["candidates"][0]["originalLength"] == len(model_input)
+    assert trace["candidates"][0]["textTruncated"] is False
+    assert trace["candidates"][0]["modelInputSha256"] == hashlib.sha256(
+        model_input.encode("utf-8")).hexdigest()
 
 
 def test_image_candidate_text_matches_references_block(rag_app):
