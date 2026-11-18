@@ -60,6 +60,19 @@ def test_word_boundary_rule_matches_question_model(aliases):
     assert gl.match('アゼクスト', aliases=aliases) == []
 
 
+def test_katakana_middle_dot_is_a_separator_not_part_of_the_word():
+    _, parsed = gl.parse_glossary({'entries': [{'id': 'K', 'terms': ['ボックス'], 'description': '架空'}]})
+    assert [e['id'] for e in gl.match('ボックス・ケース', aliases=parsed)] == ['K']
+    assert [e['id'] for e in gl.match('ケース・ボックス', aliases=parsed)] == ['K']
+    assert gl.match('ボックスケース', aliases=parsed) == []
+
+
+def test_entries_without_id_are_not_merged():
+    _, parsed = gl.parse_glossary({'entries': [
+        {'terms': ['ZX'], 'description': '架空 1'}, {'terms': ['QQ'], 'description': '架空 2'}]})
+    assert [e['description'] for e in gl.match('ZX と QQ', aliases=parsed)] == ['架空 1', '架空 2']
+
+
 def test_order_follows_question_and_each_entry_once(aliases):
     assert ids(gl.match('Q型 の ZX、ZX-LINE と Q形', aliases=aliases)) == ['G3', 'G2', 'G1']
 

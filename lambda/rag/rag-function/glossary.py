@@ -36,7 +36,8 @@ S3_MAX_ATTEMPTS = 1
 GLOSSARY_RETRY_INTERVAL_SECONDS = 30
 
 _LATIN = re.compile(r'[0-9a-z]')
-_KATAKANA = re.compile(r'[゠-ヿ]')
+# WHY: 中黒（・ U+30FB）は語の区切りに使うので同じ種類に含めない（含めると「ボックス・ケース」の「ボックス」が当たらない）。
+_KATAKANA = re.compile(r'[ァ-ヺー-ヿ]')
 
 _cache = {'loaded': False, 'version': None, 'aliases': []}
 _load_lock = threading.Lock()
@@ -182,9 +183,10 @@ def match(question, s3_client=None, aliases=None, allow_s3_read=True) -> list:
     found.sort(key=lambda pair: pair[0])
     result, seen = [], set()
     for _, entry in found:
-        if entry['id'] in seen:
+        # WHY: id 未設定（空文字）の項目どうしを同一視しないよう、項目の同一性で重複を除く。
+        if id(entry) in seen:
             continue
-        seen.add(entry['id'])
+        seen.add(id(entry))
         result.append(entry)
         if len(result) >= MAX_MATCHES:
             break
