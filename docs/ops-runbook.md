@@ -248,7 +248,7 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 > 最終検証: 2026-10-14 — npm auditとNext ESLintプラグインの依存・呼出し箇所を照合。後続PRでの変更であり、#179のcritical修正とは分離する。
 
-`@next/eslint-plugin-next`がルートディレクトリ探索に使う`fast-glob`は、`micromatch`経由で未修正版の`braces`を取り込む（[GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)）。この依存経路だけをnpmのscoped overrideで`glob@13.0.6`へ置き換える。Nextプラグインが使う`globSync`の絶対パス・配列・braceパターン・Windowsパスと、内部リンクのlint検出が維持されることを合成ディレクトリと実ESLintで検証する。lint規則は削除・無効化しない。
+`@next/eslint-plugin-next`がルートディレクトリ探索に使う`fast-glob`は、`micromatch`経由で未修正版の`braces`を取り込む（[GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)）。この依存経路だけをnpmのscoped overrideで`glob@14.0.6`へ置き換える。Nextプラグインが使う`globSync`の絶対パス・配列・braceパターン・Windowsパスと、内部リンクのlint検出が維持されることを合成ディレクトリと実ESLintで検証する。lint規則は削除・無効化しない。glob 14 は minimatch 11 系を使い、minimatch の GHSA-g3hv-75wg-m249（11.0.1 で修正）を解消するため 13.0.6 から上げた。glob 14 の Node 要件は `18 || 20 || >=22` で、CI（`.github/workflows/ci.yml`）と Amplify（`amplify.yml`）はどちらも Node 22 のため満たす（`.nvmrc` はなし）。
 
 これはfast-glob全APIの互換置換ではない。`glob`は`onlyDirectories`を解釈せず一致ファイルも返すが、Nextの呼出し側は存在するpages/appディレクトリだけを利用する。ファイルが混在するrootDirパターンでも内部リンク違反を検出できることをテストする。Nextプラグイン更新時は`get-root-dirs`の呼出しAPIと利用側を再確認する。他の依存へこのoverrideを広げない。
 
@@ -260,7 +260,7 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 今回の台帳は空。仕組みの追加自体は脆弱性の使用許可ではなく、将来の実例外の登録にはAGENTS.mdとの整合と人の明示承認を別途確認する。例外中は修正済みと表示せず、修正版採用後に台帳から削除する。本番依存の監査は別途従来どおり実行する。
 
-2026-11-18 に初めての例外を登録した（[#224](https://github.com/yukiworkspace/EleKnowledge-AI/issues/224)）。修正版のない `picomatch` の GHSA-fc5q-39xc-vjpf（high）と、同じ lint の依存経路にある `minimatch` の GHSA-g3hv-75wg-m249（moderate）で、期限は 2026-12-18。どちらも `eslint-config-next` 経由の開発用の依存で、本番の依存監査には含まれない。修正版が出たら依存を更新し、台帳から外す。
+2026-11-18 に初めての例外を登録した（[#224](https://github.com/yukiworkspace/EleKnowledge-AI/issues/224)）。修正版のない `picomatch` の GHSA-fc5q-39xc-vjpf（high）で、期限は 2026-12-18。`eslint-config-next` 経由の開発用の依存で、本番の依存監査には含まれない。同じ時に登録した `minimatch` の GHSA-g3hv-75wg-m249 は、typescript-eslint 8.73.0 と glob 14.0.6 で minimatch 11 系になり解消したため台帳から外した。picomatch は修正版が出たら依存を更新し、台帳から外す。
 
 ## 11. 変更履歴
 
