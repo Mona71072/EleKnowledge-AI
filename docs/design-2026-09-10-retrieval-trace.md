@@ -43,6 +43,8 @@ Bedrock の invocation logging は採用しない（Retrieve 結果が記録さ�
 
 ## 3. データ設計
 
+> 最終検証: 2026-11-18 — #211 のコードと照合（`text` / `originalLength` / `textTruncated` / `modelInputSha256` の説明のみ。他の部分は未検証）
+
 assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加する。**利用者向け API には返さない**（§5）。第 1 版の範囲・保存項目は本書 §3 を正本とする（mona 決定 2026-09-25）。
 
 ```jsonc
@@ -174,7 +176,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 
 `searchAttempts` は実行された Retrieve ごとに検索語・検索方式・フィルタ・スコープ・件数・時間を持つ。固定の `count1/count2` や `usedAbbrevExpansion` は置かない。`rewrite` / `rerank` は実効設定と適用・スキップ・フォールバック結果を記録する。`gate` は応答種別、弱検索の判定材料、閾値、ランクキー、選別数を持つ。質問本文は複製せず、user メッセージへの参照と必要な `composedQuery` のみを保存する。
 
-本文は `selected` 候補だけに保存し、**AI に渡した抜粋の先頭 1,200 文字**を `text` に入れる。切り詰め前の文字数を `originalLength`、切り詰めの有無を `textTruncated` に記録する。候補全件の本文・画像 base64 は保存しない。
+本文は `selected` 候補だけに保存し、**AI に渡した本文（`RAG_CHUNK_MAX_CHARS` で切った後）の先頭 1,200 文字**を `text` に入れる。AI に渡した本文の文字数を `originalLength`、そこから 1,200 文字で切ったかを `textTruncated` に記録する。`RAG_CHUNK_MAX_CHARS` で切ったかどうかはトレースに残さない（元のチャンクは `sourceUri`・`chunkId` で KB から引き直す）。候補全件の本文・画像 base64 は保存しない。
 
 （2026-11-13）通常モードの文脈拡大（C1、#211）で、AI に渡す本文は 1 件最大 3,000 文字（`RAG_CHUNK_MAX_CHARS`）になった。法令の全文補完はそれ以上を渡す。トレースの `text` は項目サイズを抑えるため 1,200 文字のままとし、AI に渡した本文と一致しない。後から追えるよう、AI に渡した 1 件分の本文全体の SHA-256 を `modelInputSha256` に記録する。`sourceUri`・`chunkId` で KB のチャンクを引き直し、同じ切り詰め（`reference_model_text`）をかけてハッシュを比べれば、渡した本文を確かめられる。ハッシュはプロンプトの組み立てと同じ関数から計算する。項目サイズの上限で本文を落とした場合（`truncatedTrace`）もハッシュは残す。
 
@@ -209,6 +211,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 ### 3.1 法令モード（2026-11-12 追加）
 
 > 最終検証: 2026-11-12 — develop `bea56ee7` の `query_law_knowledge_base`・`prepare_law_references`・`build_references_block` の照合
+> 最終検証: 2026-11-18 — #211 のコードと照合（`candidates[].text` の行のみ）
 
 法令モード（`ragMode=law`）も同じスキーマで保存する。項目は増やさず、値で区別する。
 
@@ -219,7 +222,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 | `searchAttempts[].returned` / `afterPostFilter` | Retrieve の件数 / 現行条文に絞った後の件数 |
 | `rewrite` / `rerank` | 使わないため `status=skipped`、`reason=law_mode` |
 | `candidates[].selected` | 原文を補って AI に渡した資料（資料の URI で突き合わせる） |
-| `candidates[].text` | AI に渡した全文補完済みの本文の**先頭 1,200 字**。`originalLength` に全文の文字数、`textTruncated` に切り詰めの有無を入れる（全文は保存しない） |
+| `candidates[].text` | AI に渡した全文補完済みの本文の**先頭 1,200 字**。`originalLength` に AI に渡した本文（全文補完済み）の文字数、`textTruncated` に 1,200 字で切ったかを入れる（全文は保存しない。`modelInputSha256` で照合する） |
 
 同じ資料の候補が複数あるときは、本文は最初の 1 件にだけ入れる（法令は資料ごとに 1 本へまとめて渡すため）。
 
