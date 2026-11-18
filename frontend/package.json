@@ -30,7 +30,7 @@
   },
   "overrides": {
     "@next/eslint-plugin-next": {
-      "fast-glob": "npm:glob@13.0.6"
+      "fast-glob": "npm:glob@14.0.6"
     }
   },
   "devDependencies": {
