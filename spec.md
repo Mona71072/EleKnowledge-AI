@@ -76,6 +76,7 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 | コスト配分タグ | 2026-10-15に3キーを104リソースへ付与・再読取確認。管理部門での有効化・請求への反映は未確認 | [タグ運用](docs/ops-cost-allocation-tags.md) ／ [リソース別台帳](docs/cost-allocation-resource-register.md) |
 | 日次 KPI v2 | 設計。AWS の毎時ルールは確認したが、現在の aggregator は日次 UTC 集計 | [KPI v2 設計](docs/design-2026-09-10-metrics-v2.md) |
 | 検索トレース | 設計・実装前 | [検索トレース設計](docs/design-2026-09-10-retrieval-trace.md) |
+| ノウハウのヒントの別枠検索 | 設計（mona の確認待ち）。カード根拠の KB ファイル名の解決を含む | [ノウハウのヒントを別枠の検索にする](docs/design-2026-11-13-knowhow-pinned-retrieval.md) |
 | RAG 検索評価 | v2 候補はラベル確認前。正解資料・ページ確定前に採点しない | [評価セット v2](docs/eval-2026-09-25-golden-set-v2.md) ／ [評価運用の注意](docs/decisions-2026-07-29-layer1-eval-ops.md) |
 
 ### 📐 アーキテクチャ
