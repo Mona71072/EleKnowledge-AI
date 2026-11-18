@@ -91,7 +91,7 @@ related-code:
 **1 回答と根拠**
 
 - 回答を最上部に置く。いまの「該当頁候補」は回答の下の「根拠」にまとめ、同じ資料を二度出さない。
-- 回答の文中の根拠は、画面には番号を出さず、資料名とページのリンクで示す（#206 D9 に合わせる）。リンクを押すと `WorkPane` にその資料の該当ページが開く。番号は内部（生成プロンプトと `citations` の対応付け）だけで使い、リンクの文字はコードが `citations` から組み立てる。
+- 回答の文中の根拠は、画面には番号を出さず、資料名とページのリンクで示す（#206 D9 に合わせる）。リンクを押すと `WorkPane` にその資料の該当ページが開く。番号は内部（生成プロンプトと `references` の対応付け）だけで使い、リンクの文字はコードが `references` から組み立てる。
 - 資料は正式名称で出す。名称がない資料はファイル名で出す（資料台帳ができるまでの暫定）。
 - 関連の強さを百分率で出さない。弱い候補だけ「関連は弱い」と出す。
 - 種類の印を付ける。正式資料、法令、ノウハウ。ノウハウには「正規文書ではない。正規文書で確かめる」旨を添える（#206 D16。検索の対象は検証済みのカードだけ）。色だけでなく文字でも区別する。
@@ -169,11 +169,14 @@ related-code:
 |---|---|---|
 | `assumptions` | `{ "modelType": { "value", "source": "user" \| "question" \| null }, "categories": [...] }`。`itai` の `modelFromQuestion` をここに含める | 1 |
 | `notFound` | `responseType=not_found` のときだけ。`{ "searched": { "categories", "modelTypes", "documentCount" }, "likelyMissing": [{ "topic" }], "nearDocuments": [...] }` | 1 |
-| `citations` | `[{ "n", "uri", "title", "pageNumber", "excerpt", "sourceType", "isCurrent", "scopeVerified" }]`。回答本文の内部の印 `[n]` と対応する。画面ではコードが資料名とページのリンクに置き換え、番号は見せない | 2 |
+| `references` | `[{ "n", "uri", "title", "pageNumber", "excerpt", "sourceType", "isCurrent", "scopeVerified" }]`。回答本文の内部の印 `[n]` と対応する。画面ではコードが資料名とページのリンクに置き換え、番号は見せない | 2 |
 | `stages` | `[{ "key", "label", "count", "ms" }]`。同期応答では結果と一緒に返す | 2 |
 
+- **名前の衝突:** 応答と chatlogs にはすでに `citations`（資料名の文字列の配列。`docs/data-model.md` では「レガシー」）があり、`app.py` が返している。同じ名前でオブジェクトの配列にすると型が変わり、旧データと既存の読み手が壊れるので、新しい項目は `references` とし、`citations` は変えない。
+- `notFound.nearDocuments` は、いまの `pageCandidates`（`not_found` 時の最大 2 件・`lowConfidence`）と重なる。同じ内容を二重に返さず、1c では `pageCandidates` を再利用して `nearDocuments` は足さないことを実装 PR で決める。
+- 応答に足す項目は、どれも追加のモデル呼び出しや検索を伴わない（すでにある検索結果から作る）。応答の時間は増やさない。
 - `likelyMissing` はモデルに作らせない。設定データ（対象外の資料の種類と、当てる語の一覧）と照合して決める。イシューの絞り込み A5 の「決まった文で伝える」に合わせる。
-- `citations` の番号は、生成に渡した候補（`select_retrieval_results` の結果）の番号だけを許す。本文に対応しない番号があれば、サーバーで取り除く。番号が 1 つも残らない回答は、いまの「参考資料」の表示に戻す。
+- `references` の番号は、生成に渡した候補（`select_retrieval_results` の結果）の番号だけを許す。本文に対応しない番号があれば、サーバーで取り除く。番号が 1 つも残らない回答は、いまの「参考資料」の表示に戻す。
 - `sourceType`・`isCurrent`・`scopeVerified` は、資料台帳とカードの属性ができるまで省略してよい。
 - `excerpt` は画面表示用の短い抜粋にする。chatlogs には短い抜粋だけを残し、根拠の断片の全文は残さない（#206 D14）。
 
@@ -276,7 +279,7 @@ related-code:
 
 | 場所 | 追加 | 段階 |
 |---|---|---|
-| chatlogs（assistant の行） | `assumptions`、`citations`（`excerpt` は短い抜粋に限る。上限は 2a の実装 PR で決め、資料の全文や長い断片は保存しない。#206 D14） | 1・2 |
+| chatlogs（assistant の行） | `assumptions`、`references`（`excerpt` は短い抜粋に限る。上限は 2a の実装 PR で決め、資料の全文や長い断片は保存しない。#206 D14） | 1・2 |
 | chatlogs（`product_wish` の行） | `kind`、`topic`、`messageId` | 1 |
 | chatlogs の `triage` | `route`、`topic` | 3 |
 | metrics（日次行） | `retention`、`firstSession`、`documentRequests`、カードの利用回数 | 3・4 |
@@ -320,7 +323,7 @@ CSV（BOM つき UTF-8）とクリップボードへのコピーから始める�
 | 1a | `chat/page.tsx` の分割（挙動は同じ） | 実装 | #195 の取り込み範囲が決まった後に、`develop` の上で行う（#195 は同じファイルに約 450 行を足しているため）。判断が長引く場合は期限を決め、分割を先に入れて #195 の載せ直しを手伝う形に切り替える |
 | 1b | 回答を先に。スコア表示の廃止、文言、質問例の差し替え、`/` を `/chat` へ | 実装（フロント） | 1a、質問例の正答確認 |
 | 1c | 見つからない時の画面、資料の依頼、`missing_doc`、`assumptions`・`notFound` | 実装（フロント＋Lambda） | `docs/api/*.md` の事前確認。質問から機種を判断する処理（`itai` の t25、`modelFromQuestion`）を先に `develop` へ入れる |
-| 2a | `citations` と文中の根拠リンク（番号は内部のみ） | 実装（Lambda） | 評価セットで回答の質を確認 |
+| 2a | `references` と文中の根拠リンク（番号は内部のみ） | 実装（Lambda） | 評価セットで回答の質を確認 |
 | 2b | 作業面での資料表示、`ContextBar`、進捗の段階表示 | 実装（フロント） | 2a、埋め込み表示の確認 |
 | 3a | 受付の拡張（`request`、`route`、トレースの表示、監査ログ） | 実装 | 検索トレースの dev 反映 |
 | 3b | 今週の 1 枚（`retention`・`firstSession`・`deployment`、admin の除外） | 実装 | — |
@@ -336,7 +339,7 @@ CSV（BOM つき UTF-8）とクリップボードへのコピーから始める�
 | 1a | 既存のフロントの検査とビルドが通る。画面の見た目と API の呼び出しが変わらない |
 | 1b | 回答本文が、候補の一覧より上に出る。利用者画面に百分率が出ない。質問例の全件が評価セットで正答 |
 | 1c | `not_found` の画面に、探した範囲と 3 つのボタン（「じっくり調べる」は出さない。#206 D11）が出る。資料の依頼が受付に届く。他人のセッションへの依頼は保存されない |
-| 2a | 本文の内部番号が、すべて `citations` に対応する。対応しない番号はサーバーで除かれ、画面に番号は出ない（単体テスト）。評価セットの正答が段階 1 より悪化しない |
+| 2a | 本文の内部番号が、すべて `references` に対応する。対応しない番号はサーバーで除かれ、画面に番号は出ない（単体テスト）。評価セットの正答が段階 1 より悪化しない |
 | 2b | 根拠リンクから 1 回の操作で該当ページが出る。埋め込めない環境では別タブ表示に戻る |
 | 3a | admin 以外は 403。トレースの閲覧が監査ログに残り、本文は残らない。振り分けの `route` が保存され、アーカイブに流れる |
 | 3b | admin グループの利用が数字に入らない。稼働中の版とフラグが、Lambda の設定と一致する |

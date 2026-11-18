@@ -41,7 +41,7 @@ related-code: []
 | 届く量 | 2026-10-20 以降、`lambda/`・`frontend/src/`・`infrastructure/` を触るコミットは `develop` に 4。`develop` に無いものは `mona` 67、`itai` 30 | `git log`（2026-11-16） |
 | 作業の配分 | 2026-09-01 以降の全ブランチの変更ファイル数は `knowledge/` 3,212、`docs/` 1,261、`lambda/` 567 | `git log --name-only`（同上） |
 | 統合 | PR #195 は 229,479 行追加・2,629 ファイル、2026-10-20 から open、`develop` と衝突 | GitHub（同上） |
-| 分岐 | `mona` と `itai` は互いに 563 対 63 コミット離れ、`knowledge/` 以外で 238 ファイルが異なる | `git rev-list`・`git diff`（同上） |
+| 分岐 | `mona` と `itai` は互いに 37 対 63 コミット離れ、`knowledge/` 以外で 238 ファイルが異なる | `git rev-list`・`git diff`（同上） |
 | 評価 | 採点できる正解付きの質問は 10 問。v2 候補 24 問はすべて `skip: true` | `tests/eval/*.jsonl` |
 | 速度 | RAG の日次 p90 の中央値 14.1 秒。AGENTS.md の目標は p95 3 秒未満 | イシューの絞り込み 1.1 |
 | 環境 | 試行利用者は dev（`develop`）上。`main` は 2026-07-23 で停止 | Issue #162、`git log` |
