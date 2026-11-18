@@ -92,7 +92,9 @@ def test_load_failure_does_not_raise(monkeypatch, capsys):
             raise RuntimeError('denied')
 
     assert gl.match('ZX-LN', s3_client=Broken()) == []
-    assert 'glossary load_failed error_type=RuntimeError' in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert 'glossary load_failed error_type=RuntimeError' in out
+    assert f'retry_in={gl.GLOSSARY_RETRY_INTERVAL_SECONDS}s' in out
 
 
 def test_transient_load_failure_retries_once_after_backoff(monkeypatch):
@@ -190,6 +192,21 @@ def test_invalid_payload_remains_negatively_cached(monkeypatch):
     assert gl.match('ZX-LN', s3_client=client) == []
     assert gl.match('ZX-LN', s3_client=client) == []
     assert client.calls == 1
+
+
+def test_invalid_payload_log_says_it_will_not_retry(monkeypatch, capsys):
+    monkeypatch.setattr(gl, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(gl, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(gl, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+
+    class Invalid:
+        def get_object(self, **kwargs):
+            return {'Body': io.BytesIO(b'not json')}
+
+    assert gl.match('ZX-LN', s3_client=Invalid()) == []
+    out = capsys.readouterr().out
+    assert 'glossary load_failed error_type=JSONDecodeError retry_in=permanent' in out
+    assert 'not json' not in out
 
 
 def test_deadline_skip_does_not_cache_failure_and_cache_hits_remain_available(monkeypatch):
@@ -296,3 +313,15 @@ def test_claude_messages_without_glossary_are_unchanged(rag_app):
     with_none = rag_app.build_claude_messages('質問', [])
     with_empty = rag_app.build_claude_messages('質問', [], glossary_entries=[])
     assert with_none == with_empty
+
+
+def test_real_boto3_s3_client_has_short_timeouts_and_single_attempt(monkeypatch):
+    # WHY: 偽物の Config ではキー名の誤り（例: total_max_attempts の綴り）を捕まえられないため、実物の boto3 で確かめる。
+    pytest.importorskip('boto3')
+    monkeypatch.setenv('AWS_DEFAULT_REGION', 'ap-northeast-1')
+    monkeypatch.setenv('AWS_ACCESS_KEY_ID', 'testing')
+    monkeypatch.setenv('AWS_SECRET_ACCESS_KEY', 'testing')
+    config = gl._s3_client().meta.config
+    assert config.connect_timeout == gl.S3_CONNECT_TIMEOUT_SECONDS
+    assert config.read_timeout == gl.S3_READ_TIMEOUT_SECONDS
+    assert config.retries['total_max_attempts'] == gl.S3_MAX_ATTEMPTS

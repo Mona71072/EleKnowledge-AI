@@ -83,6 +83,24 @@ def parse_glossary(document: dict) -> tuple:
     return str(document.get('version') or '')[:80], aliases
 
 
+def _s3_client():
+    """用語集の読み取り専用の S3 クライアントを作る（短いタイムアウト・再試行なし）。
+
+    WHY: 設定のキー名の誤りは偽物のクライアントでは見つからないため、実物の boto3 で確かめられるように関数に分ける。
+    """
+    import boto3
+    from botocore.config import Config
+
+    return boto3.client(
+        's3',
+        config=Config(
+            connect_timeout=S3_CONNECT_TIMEOUT_SECONDS,
+            read_timeout=S3_READ_TIMEOUT_SECONDS,
+            retries={'total_max_attempts': S3_MAX_ATTEMPTS},
+        ),
+    )
+
+
 def _load(s3_client=None, allow_s3_read=True):
     if _cache['loaded']:
         return _cache
@@ -102,17 +120,7 @@ def _load(s3_client=None, allow_s3_read=True):
 
         try:
             if s3_client is None:
-                import boto3
-                from botocore.config import Config
-
-                s3_client = boto3.client(
-                    's3',
-                    config=Config(
-                        connect_timeout=S3_CONNECT_TIMEOUT_SECONDS,
-                        read_timeout=S3_READ_TIMEOUT_SECONDS,
-                        retries={'total_max_attempts': S3_MAX_ATTEMPTS},
-                    ),
-                )
+                s3_client = _s3_client()
             response = s3_client.get_object(Bucket=GLOSSARY_BUCKET, Key=GLOSSARY_KEY)
             body_stream = response['Body']
             try:
@@ -125,14 +133,16 @@ def _load(s3_client=None, allow_s3_read=True):
             # Keep the cache cold after transport/authorization failures so a later
             # request can recover, while serializing and rate limiting retries.
             _cache['retry_after'] = time.monotonic() + GLOSSARY_RETRY_INTERVAL_SECONDS
-            print(f'[rag] glossary load_failed error_type={type(exc).__name__}')
+            # WHY: 一時的な失敗か、直すまで読まない失敗かを運用で見分けるため、再試行の扱いをログに出す。
+            print(f'[rag] glossary load_failed error_type={type(exc).__name__} '
+                  f'retry_in={GLOSSARY_RETRY_INTERVAL_SECONDS}s')
             return _cache
 
         try:
             version, aliases = parse_glossary(json.loads(body.decode('utf-8')))
         except Exception as exc:  # noqa: BLE001 - invalid payloads remain negatively cached
             _cache['loaded'] = True
-            print(f'[rag] glossary load_failed error_type={type(exc).__name__}')
+            print(f'[rag] glossary load_failed error_type={type(exc).__name__} retry_in=permanent')
             return _cache
 
         _cache['version'], _cache['aliases'] = version, aliases
