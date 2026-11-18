@@ -199,7 +199,7 @@ s3://eleknowledge-documents/
 
 ## RAG処理フロー
 
-> 最終検証: 2026-11-13 — コード照合（手順 5 の選別件数・字数のみ。他の手順は未検証）
+> 最終検証: 2026-11-18 — コード照合（手順 5 の選別件数・字数・合計上限のみ。他の手順は未検証）
 
 **処理ステップ:**
 ```
@@ -214,7 +214,7 @@ s3://eleknowledge-documents/
 4. メタデータフィルター適用
    ↓
 5. Knowledge Base検索（ベクトル検索）
-   ├─ 30 件を取得し、生成に渡すのは最大 20 件（1 資料 4 件・1 件 3,000 字まで。環境変数 RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS で変更可。2026-11-13 C1 採用）
+   ├─ 30 件を取得し、生成に渡すのは最大 20 件（1 資料 4 件・1 件 3,000 字まで。AI に渡す本文の合計は 20,000 字までで、超える分は順位の低いものから外し、境目の 1 件は残り字数まで切り詰める。環境変数 RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS / RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS で変更可。2026-11-13 C1 採用、合計上限は 2026-11-18 追加）
    ↓
 6. Claude 4による回答生成
    ├─ プロンプト: システム指示 + 検索結果 + 履歴 + 質問

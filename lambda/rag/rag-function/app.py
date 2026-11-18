@@ -77,8 +77,13 @@ LAW_REFERENCE_MAX_TOTAL_CHARS = 20000
 RAG_NORMAL_SELECT_LIMIT = int(os.environ.get('RAG_NORMAL_SELECT_LIMIT', '20'))
 RAG_NORMAL_MAX_CHUNKS_PER_DOC = int(os.environ.get('RAG_NORMAL_MAX_CHUNKS_PER_DOC', '4'))
 RAG_CHUNK_MAX_CHARS = int(os.environ.get('RAG_CHUNK_MAX_CHARS', '3000'))
-if min(RAG_NORMAL_SELECT_LIMIT, RAG_NORMAL_MAX_CHUNKS_PER_DOC, RAG_CHUNK_MAX_CHARS) <= 0:
-    raise ValueError('RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS must be positive')
+# 通常モードで AI に渡す参照本文の合計字数の上限。最悪 20 件 × 3,000 字 = 6 万字になるのを防ぐ。
+# 法令モードの LAW_REFERENCE_MAX_TOTAL_CHARS と同じ 20,000 字。普段のチャンク（約 300 字 × 20 件）は超えない。
+RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS = int(os.environ.get('RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS', '20000'))
+if min(RAG_NORMAL_SELECT_LIMIT, RAG_NORMAL_MAX_CHUNKS_PER_DOC, RAG_CHUNK_MAX_CHARS,
+       RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS) <= 0:
+    raise ValueError('RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS / '
+                     'RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS must be positive')
 LAW_FULL_TEXT_TIME_BUDGET_SECONDS = 2.0
 LAW_UNIT_KEY_PATTERN = re.compile(
     r'^kb/egov/([A-Z0-9]+)/\1_[0-9]{8}_[A-Z0-9]+/'
@@ -1899,7 +1904,49 @@ def select_retrieval_results(retrieval_results: list, mode: str = "normal",
     Unified selection logic to ensure:
     - what Claude sees as references == what API returns as sourceDocuments/citations
     - deduplicate per document and per identical text chunks
+    - 通常モードは AI に渡す本文の合計を RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS 字までにする
+      （法令は prepare_law_references が LAW_REFERENCE_MAX_TOTAL_CHARS で、spec は対象外）
     """
+    selected = _select_before_char_budget(retrieval_results, mode, rank_key)
+    if mode in ('spec', 'law'):
+        return selected
+    return apply_reference_char_budget(selected)[0]
+
+
+def apply_reference_char_budget(selected: list) -> tuple:
+    """順位の高い順に本文を積み、合計が上限を超えたところで止める。(採用, 外した) を返す。
+
+    法令の prepare_law_references と同じ方針: 上限を超える 1 件は残り字数まで切り詰めて
+    渡し、それより下位は外す。切り詰めた 1 件は `_modelTextLimit` を持つコピーにし
+    （元の検索結果は変えない）、`_sourceResultId` で元の結果と対応づける。
+    reference_model_text が同じ値を使うので、生成入力・引用・トレースは一致する。
+    1 件目は常に残る（上限が 1 件の本文より小さいときは上限まで切り詰める）。
+    """
+    kept, dropped, used, full = [], [], 0, False
+    for result in selected:
+        remaining = RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS - used
+        if full or remaining <= 0:
+            full = True
+            dropped.append(result)
+            continue
+        length = len(reference_model_text(result))
+        if length > remaining:
+            full = True
+            if not chunk_text(result).strip():
+                # 画像チャンクの案内文は切れない
+                dropped.append(result)
+                continue
+            result = {**result, '_modelTextLimit': remaining,
+                      '_sourceResultId': id(result)}
+            length = remaining
+        kept.append(result)
+        used += length
+    return kept, dropped
+
+
+def _select_before_char_budget(retrieval_results: list, mode: str = "normal",
+                               rank_key: str = None) -> list:
+    """件数・1 資料あたりの件数・重複・最低スコアによる選別（字数の上限をかける前）。"""
     if not retrieval_results:
         return []
 
@@ -1962,13 +2009,18 @@ def reference_model_text(r: dict) -> str:
     """AI に渡す 1 件分の本文（build_references_block と検索トレースで共通）。
 
     法令の全文補完は `_lawReferenceText` をそのまま、それ以外は先頭
-    RAG_CHUNK_MAX_CHARS 字。本文を持たない画像チャンクは案内文を渡す。
+    RAG_CHUNK_MAX_CHARS 字（通常モードの合計上限で切り詰めた 1 件は `_modelTextLimit` 字）。本文を持たない画像チャンクは案内文を渡す。
     """
     if '_lawReferenceText' in r:
         text = (r.get('_lawReferenceText') or '').strip()
     else:
         text = chunk_text(r).strip()
-        if len(text) > RAG_CHUNK_MAX_CHARS:
+        budget = r.get('_modelTextLimit')
+        if budget is not None:
+            # 通常モードの合計上限で切り詰めた 1 件（… を含めて budget 字）
+            if len(text) > budget:
+                text = text[:max(budget - 1, 0)].rstrip() + "…"
+        elif len(text) > RAG_CHUNK_MAX_CHARS:
             text = text[:RAG_CHUNK_MAX_CHARS].rstrip() + "…"
     return text if text else IMAGE_REFERENCE_PLACEHOLDER
 
@@ -2077,7 +2129,13 @@ def _trace_candidates(results: list, selected_results: list, excluded_results: l
                       dedupe_counts: dict, mode: str, rank_key: str = None) -> tuple:
     """候補行と理由別の除外件数を返す。"""
     min_score = selection_min_score(mode)
-    selected_ids = {id(r) for r in (selected_results or [])}
+    # 合計字数の上限で切り詰めたコピーは、元の検索結果の id で対応づける
+    selected_by_id = {r.get('_sourceResultId', id(r)): r for r in (selected_results or [])}
+    budget_dropped_ids = set()
+    if mode not in ('spec', 'law') and not any('_lawReferenceText' in r for r in (selected_results or [])):
+        budget_dropped_ids = {
+            id(r) for r in apply_reference_char_budget(
+                _select_before_char_budget(results or [], mode, rank_key))[1]}
     # Map each law source chunk to the prepared document reference that includes it.
     law_references_by_source_id = {}
     for reference in selected_results or []:
@@ -2088,7 +2146,7 @@ def _trace_candidates(results: list, selected_results: list, excluded_results: l
     law_text_used = set()
     counts = {'model_scope': len(excluded_results or []),
               'dedupe': sum((dedupe_counts or {}).values()),
-              'below_threshold': 0, 'limit': 0}
+              'below_threshold': 0, 'limit': 0, 'total_chars': 0}
     rows = []
     ordered = [(r, None) for r in _trace_sorted(results or [], rank_key)]
     ordered += [(r, 'model_scope') for r in (excluded_results or [])]
@@ -2106,11 +2164,16 @@ def _trace_candidates(results: list, selected_results: list, excluded_results: l
                 text_source = law_reference
                 law_text_used.add(reference_id)
         else:
-            selected = id(result) in selected_ids
-            text_source = result if selected else None
+            selected = id(result) in selected_by_id
+            text_source = selected_by_id[id(result)] if selected else None
         score = result.get('score')
         if not selected and not excluded_by:
-            excluded_by = 'below_threshold' if (score or 0.0) < min_score else 'limit'
+            if (score or 0.0) < min_score:
+                excluded_by = 'below_threshold'
+            elif id(result) in budget_dropped_ids:
+                excluded_by = 'total_chars'
+            else:
+                excluded_by = 'limit'
             counts[excluded_by] += 1
         row = {
             'rank': rank,

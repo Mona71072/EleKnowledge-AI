@@ -189,6 +189,7 @@ def build_retrieval_trace(*, logic_version=None, prompt_version_value=None,
                 "dedupe": int(excluded.get("dedupe", 0) or 0),
                 "below_threshold": int(excluded.get("below_threshold", 0) or 0),
                 "limit": int(excluded.get("limit", 0) or 0),
+                "total_chars": int(excluded.get("total_chars", 0) or 0),
             },
         },
         "candidates": [_candidate(row, index) for index, row in
