@@ -247,6 +247,7 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 ## 10. 開発用依存のhigh脆弱性（#173）
 
 > 最終検証: 2026-10-14 — npm auditとNext ESLintプラグインの依存・呼出し箇所を照合。後続PRでの変更であり、#179のcritical修正とは分離する。
+> 最終検証: 2026-11-18 — glob 14.0.6 への置換後に lint・`tests/dependencies` の互換テスト・`audit:all` を再実行
 
 `@next/eslint-plugin-next`がルートディレクトリ探索に使う`fast-glob`は、`micromatch`経由で未修正版の`braces`を取り込む（[GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)）。この依存経路だけをnpmのscoped overrideで`glob@14.0.6`へ置き換える。Nextプラグインが使う`globSync`の絶対パス・配列・braceパターン・Windowsパスと、内部リンクのlint検出が維持されることを合成ディレクトリと実ESLintで検証する。lint規則は削除・無効化しない。glob 14 は minimatch 11 系を使い、minimatch の GHSA-g3hv-75wg-m249（11.0.1 で修正）を解消するため 13.0.6 から上げた。glob 14 の Node 要件は `18 || 20 || >=22` で、CI（`.github/workflows/ci.yml`）と Amplify（`amplify.yml`）はどちらも Node 22 のため満たす（`.nvmrc` はなし）。
 
