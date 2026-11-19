@@ -18,6 +18,7 @@ import { getAnnouncements, Announcement } from '@/lib/announcements';
 import { NoticeBanner } from '@/components/announcements/NoticeBanner';
 import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { resolveAssistantDisplayText } from '@/lib/chat-display-text.mjs';
+import { shouldSubmitChatOnKeyDown } from '@/lib/chat-submit-key.mjs';
 import {
   BadFeedbackReasonId,
   FEEDBACK_COMMENT_MAX,
@@ -1508,7 +1509,7 @@ const normalizeTableMarkdown = (text: string): string => {
                       target.style.height = `${Math.min(target.scrollHeight, 200)}px`;
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
+                      if (shouldSubmitChatOnKeyDown(e)) {
                         e.preventDefault();
                         handleSendMessage();
                       }

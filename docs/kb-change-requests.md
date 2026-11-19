@@ -4,7 +4,9 @@ last-verified: 2026-08-26
 related-code: lambda/rag/rag-function/app.py, infrastructure/sam/phase2-template.yaml
 ---
 
-# KB 修正依頼の台帳（共有 KB `VQV81CNYU4`）
+# KB 修正依頼の台帳（共有 KB `VQV81CNYU4` → 2026-11-19 から `Y8CYI3385E`）
+
+> **2026-11-19 注記:** 共有 KB は MAI-Box 側の移行で `Y8CYI3385E`（OpenSearch Serverless NextGen）に変わった。資料は同じ KB バケット `docs/` を読んでおり、以下の事例の多くはそのまま当てはまる。旧 KB `VQV81CNYU4` はデータソースが削除され使えない。経緯は [decisions-2026-11-19-kb-nextgen-switch.md](./decisions-2026-11-19-kb-nextgen-switch.md)
 
 > **目的:** RAG が使う Knowledge Base は別部門のスタック（`RagKnowledgeBaseStackINSTD`、GenU 由来の共有 KB）が所有し、本システムは読み取り専用で使っている（[decisions-2026-08-26-kb-selection.md](./decisions-2026-08-26-kb-selection.md)）。この KB（`VQV81CNYU4`）は EleKnowledge と昇降機の据付チャットボットが共同で使っているため、KB を変更するともう一方のアプリにも影響する。
 >

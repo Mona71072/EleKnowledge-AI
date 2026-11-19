@@ -331,3 +331,19 @@ def test_archive_and_metrics_roles_match_their_data_paths():
     assert any(statement["Resource"] == ["${MetricsTable.Arn}/index/scope-metricDate-index"] for statement in reader_queries)
     assert any("index/status-publishAt-index" in str(statement["Resource"]) for statement in reader_queries)
     assert all("index/*" not in str(statement["Resource"]) for statement in reader_queries)
+
+
+def test_glossary_read_is_limited_to_configured_object_and_current_account():
+    template = _template("phase2-template.yaml")
+    rag_role = _role_for_function(template, "RagFunction")
+    glossary = next(
+        statement
+        for statement in _policy_statements(_policies(template, rag_role))
+        if statement.get("Action") == ["s3:GetObject"]
+        and statement.get("Resource") == "arn:aws:s3:::${GlossaryBucket}/${GlossaryKey}"
+    )
+
+    assert glossary["Condition"] == {
+        "StringEquals": {"aws:ResourceAccount": "AWS::AccountId"}
+    }
+    assert "SSE-S3" in template["Parameters"]["GlossaryBucket"]["Description"]

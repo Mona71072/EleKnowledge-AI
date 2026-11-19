@@ -137,6 +137,18 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
   4. 恒久対策は SES への切替（送信元ドメイン検証 + 本番アクセス申請 + Cognito の `DEVELOPER` 設定）。issue #99
 - 初回に到達したときは、SNS 本文のエラーコードと本文を issue #99 に記録し、画面側の判定（`classifyAuthError`）と一致しているか確認する
 
+### 5.7 社内用語集（S3）を差し替えたとき
+
+> 最終検証: 2026-11-18 — コード（`lambda/rag/rag-function/glossary.py`）の読み込み・再試行の規則を確認。実環境での操作は未実施
+
+用語集は RAG Lambda のコンテナごとに 1 回だけ S3 から読み、結果を保持する。差し替えても、すでに動いているコンテナは古い内容のままになる。
+
+1. 一時的な失敗（権限・通信・タイムアウト）は、ログの `glossary load_failed ... retry_in=30s` で分かる。30 秒おきに読み直すので、S3 や権限を直せば待つだけでよい。
+2. 形式の不正（JSON が壊れている・`entries` が無い）は `retry_in=permanent` と出る。**そのコンテナは S3 を直しても読み直さない**。直したあとは、RAG Lambda のコンテナを入れ替える（環境変数 `GLOSSARY_KEY` などを変えない更新でも、関数のコードか設定を更新すれば新しいコンテナになる。デプロイ手順は §8）。
+3. 正常に読めた用語集の差し替えも同じで、コンテナが入れ替わるまで古い版が使われる。反映したいときは 2. と同じく入れ替える。
+4. 確認は、ログの `glossary loaded version=... aliases=...` の版と件数、または検索トレースの `glossary.version` と `matchedIds`（項目 ID のみ。説明文は残らない）で行う。
+5. 用語集を無効にするときは `GlossaryBucket` または `GlossaryKey` を空にして更新する（S3 にも触らない）。
+
 ### 5.8 KB 0 件アラーム（kb-zero-hit）
 
 - 意味: 通常検索（`mode=normal`）で `responseType=not_found` の回答が 15 分内に 5 件以上出た。not_found は「検索 0 件」だけでなく「弱い検索ゲートで根拠が足りない」も含む。法令モード（`mode=law`）は数えない。エラーではないため 5XX のアラームは鳴らない（2026-11-19 の KB 切替では、これが約 2 時間気づかれなかった原因）。
@@ -261,8 +273,9 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 ## 10. 開発用依存のhigh脆弱性（#173）
 
 > 最終検証: 2026-10-14 — npm auditとNext ESLintプラグインの依存・呼出し箇所を照合。後続PRでの変更であり、#179のcritical修正とは分離する。
+> 最終検証: 2026-11-18 — glob 14.0.6 への置換後に lint・`tests/dependencies` の互換テスト・`audit:all` を再実行
 
-`@next/eslint-plugin-next`がルートディレクトリ探索に使う`fast-glob`は、`micromatch`経由で未修正版の`braces`を取り込む（[GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)）。この依存経路だけをnpmのscoped overrideで`glob@13.0.6`へ置き換える。Nextプラグインが使う`globSync`の絶対パス・配列・braceパターン・Windowsパスと、内部リンクのlint検出が維持されることを合成ディレクトリと実ESLintで検証する。lint規則は削除・無効化しない。
+`@next/eslint-plugin-next`がルートディレクトリ探索に使う`fast-glob`は、`micromatch`経由で未修正版の`braces`を取り込む（[GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm)）。この依存経路だけをnpmのscoped overrideで`glob@14.0.6`へ置き換える。Nextプラグインが使う`globSync`の絶対パス・配列・braceパターン・Windowsパスと、内部リンクのlint検出が維持されることを合成ディレクトリと実ESLintで検証する。lint規則は削除・無効化しない。glob 14 は minimatch 11 系を使い、minimatch の GHSA-g3hv-75wg-m249（11.0.1 で修正）を解消するため 13.0.6 から上げた。glob 14 の Node 要件は `18 || 20 || >=22` で、CI（`.github/workflows/ci.yml`）と Amplify（`amplify.yml`）はどちらも Node 22 のため満たす（`.nvmrc` はなし）。
 
 これはfast-glob全APIの互換置換ではない。`glob`は`onlyDirectories`を解釈せず一致ファイルも返すが、Nextの呼出し側は存在するpages/appディレクトリだけを利用する。ファイルが混在するrootDirパターンでも内部リンク違反を検出できることをテストする。Nextプラグイン更新時は`get-root-dirs`の呼出しAPIと利用側を再確認する。他の依存へこのoverrideを広げない。
 
@@ -274,7 +287,7 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 今回の台帳は空。仕組みの追加自体は脆弱性の使用許可ではなく、将来の実例外の登録にはAGENTS.mdとの整合と人の明示承認を別途確認する。例外中は修正済みと表示せず、修正版採用後に台帳から削除する。本番依存の監査は別途従来どおり実行する。
 
-2026-11-18 に初めての例外を登録した（[#224](https://github.com/yukiworkspace/EleKnowledge-AI/issues/224)）。修正版のない `picomatch` の GHSA-fc5q-39xc-vjpf（high）と、同じ lint の依存経路にある `minimatch` の GHSA-g3hv-75wg-m249（moderate）で、期限は 2026-12-18。どちらも `eslint-config-next` 経由の開発用の依存で、本番の依存監査には含まれない。修正版が出たら依存を更新し、台帳から外す。
+2026-11-18 に初めての例外を登録した（[#224](https://github.com/yukiworkspace/EleKnowledge-AI/issues/224)）。修正版のない `picomatch` の GHSA-fc5q-39xc-vjpf（high）で、期限は 2026-12-18。`eslint-config-next` 経由の開発用の依存で、本番の依存監査には含まれない。同じ時に登録した `minimatch` の GHSA-g3hv-75wg-m249 は、typescript-eslint 8.73.0 と glob 14.0.6 で minimatch 11 系になり解消したため台帳から外した。picomatch は修正版が出たら依存を更新し、台帳から外す。
 
 ## 11. 変更履歴
 
