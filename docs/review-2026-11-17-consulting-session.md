@@ -38,13 +38,18 @@ related-code: []
 | 観点 | 事実 | 出典 |
 |---|---|---|
 | 利用 | 64 日で開発者を除く利用者 32 人、うち 21 人（66%）が 1 日だけ。登録 48 人、想定約 300 人 | [イシューの絞り込み](./decisions-2026-11-12-issue-focus.md) 1.1・9.1 |
-| 届く量 | 2026-10-20 以降、`lambda/`・`frontend/src/`・`infrastructure/` を触るコミットは `develop` に 4。`develop` に無いものは `mona` 67、`itai` 30 | `git log`（2026-11-16） |
-| 作業の配分 | 2026-09-01 以降の全ブランチの変更ファイル数は `knowledge/` 3,212、`docs/` 1,261、`lambda/` 567 | `git log --name-only`（同上） |
-| 統合 | PR #195 は 229,479 行追加・2,629 ファイル、2026-10-20 から open、`develop` と衝突 | GitHub（同上） |
-| 分岐 | `mona` と `itai` は互いに 37 対 63 コミット離れ、`knowledge/` 以外で 238 ファイルが異なる | `git rev-list`・`git diff`（同上） |
+| 届く量 | 2026-10-20 以降、`lambda/`・`frontend/src/`・`infrastructure/` を触るマージ以外のコミットは `develop` に 5。`develop` に無いものは `mona` 65、`itai` 63 | `git rev-list`（2026-11-19 再計測。下の注） |
+| 作業の配分 | 2026-09-01 以降の全ブランチの変更ファイル数は `knowledge/` 3,212、`docs/` 1,261、`lambda/` 567 | `git log --name-only`（2026-11-16） |
+| 統合 | PR #195 は 229,479 行追加・2,629 ファイル、2026-10-20 から open、`develop` と衝突 | GitHub（2026-11-16） |
+| 分岐 | `mona` にだけあるコミット 72、`itai` にだけあるコミット 34。`knowledge/` 以外で 261 ファイルが異なる | `git rev-list`・`git diff`（2026-11-19 再計測。下の注） |
 | 評価 | 採点できる正解付きの質問は 10 問。v2 候補 24 問はすべて `skip: true` | `tests/eval/*.jsonl` |
 | 速度 | RAG の日次 p90 の中央値 14.1 秒。AGENTS.md の目標は p95 3 秒未満 | イシューの絞り込み 1.1 |
 | 環境 | 試行利用者は dev（`develop`）上。`main` は 2026-07-23 で停止 | Issue #162、`git log` |
+
+注（届く量・分岐の数え方）: ブランチが進むと数が変わるため、2026-11-19 に次の SHA で数え直した（初版の 2026-11-16 の値は再現できなかった。#229 の指摘）。`develop` `fca01881`、`mona` `35bf65d7`、`itai` `14f1afca`。
+
+- 届く量: `git rev-list --count --no-merges --since=2026-10-20 <範囲> -- lambda frontend/src infrastructure`。範囲は `develop`、`develop..mona`、`develop..itai`
+- 分岐: `git rev-list --count itai..mona` と `mona..itai`、`git diff --name-only mona itai -- . ':(exclude)knowledge' | wc -l`
 
 ### 2.2 提言
 
