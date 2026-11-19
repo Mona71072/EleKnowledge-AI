@@ -205,6 +205,29 @@ Parameters:
       QueryRewriteModelId の種別（BedrockModelIdType と同じ意味）。QueryRewriteModelId が空なら無視される。
       種別と値の組み合わせはテンプレートでは検証できないため、運用で必ず合わせる。
 
+  # 社内の用語集（A2 順 3、docs/decisions-2026-11-12-issue-focus.md 10 章）。中身は社内データなので
+  # Git に置かず、既存の非公開バケットの 1 オブジェクトを読む。どちらかが空なら無効（権限も付けない）。
+  GlossaryBucket:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    Description: Existing private SSE-S3 bucket containing the single glossary JSON object (empty disables)
+
+  GlossaryKey:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^[A-Za-z0-9._/-]{1,512}$'
+    Description: Fixed key of the glossary JSON object; no prefix listing is granted
+
+  GlossaryExpandQuery:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'false'
+      - 'true'
+    Description: When true, append canonical glossary terms to the normal-mode search query
+
+
   GenerationThinking:
     Type: String
     Default: disabled
@@ -347,6 +370,9 @@ Conditions:
     - !Not [!Equals [!Ref LawDataBucketKmsKeyArn, '']]
   BedrockModelIdIsApplicationProfile: !Equals [!Ref BedrockModelIdType, application-profile]
   HasQueryRewriteModelId: !Not [!Equals [!Ref QueryRewriteModelId, '']]
+  HasGlossary: !And
+    - !Not [!Equals [!Ref GlossaryBucket, '']]
+    - !Not [!Equals [!Ref GlossaryKey, '']]
   QueryRewriteModelIdIsApplicationProfile: !Equals [!Ref QueryRewriteModelIdType, application-profile]
 
 Globals:
@@ -570,6 +596,16 @@ Resources:
                       aws:ResourceAccount: !Ref AWS::AccountId
                 - !Ref AWS::NoValue
               - !If
+                - HasGlossary
+                - Effect: Allow
+                  Action:
+                    - s3:GetObject
+                  Resource: !Sub arn:aws:s3:::${GlossaryBucket}/${GlossaryKey}
+                  Condition:
+                    StringEquals:
+                      aws:ResourceAccount: !Ref AWS::AccountId
+                - !Ref AWS::NoValue
+              - !If
                 - HasLawDataBucketKmsKey
                 - Effect: Allow
                   Action: kms:Decrypt
@@ -656,6 +692,9 @@ Resources:
           RERANK_MODEL_ARN: !Ref RerankModelArn
           RERANK_MAX_CANDIDATES: !Ref RerankMaxCandidates
           QUERY_REWRITE_MODEL_ID: !Ref QueryRewriteModelId
+          GLOSSARY_BUCKET: !Ref GlossaryBucket
+          GLOSSARY_KEY: !Ref GlossaryKey
+          GLOSSARY_EXPAND_QUERY: !Ref GlossaryExpandQuery
           GENERATION_THINKING: !Ref GenerationThinking
           GENERATION_EFFORT: !Ref GenerationEffort
           KB_SOURCE_BUCKET: !Ref KnowledgeBaseDataSourceBucket
