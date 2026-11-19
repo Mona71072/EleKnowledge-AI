@@ -37,7 +37,7 @@ related-issues:
 | 共通 | `schemaVersion`、`event`、`requestId`、`route`、`statusCode`、`latencyMs`、`ragLogicVersion` | API Gateway と Lambda、版変更前後の比較 |
 | 検索 | `filterKinds`、`retrievedCount`、`selectedCount`、`excludedByModelScope`、`scoreBand`、`retrieveLatencyMs`、`priorityExpanded` | 絞り込み・候補不足・低スコアを生成不良と区別 |
 | 生成 | `modelId`、`generationLatencyMs`、`inputTokens`、`outputTokens`、`stopReason`、`retryCount` | モデル、コスト、遅延、停止を比較 |
-| 結果 | `responseType`、`mode`（`normal` / `law` の 2 値のみ）、`pageCandidateCount`、`sourceDocumentCount`、`documentOpened`、`feedback`、`reformulated` | 到達と暗黙の失敗を集計。`mode` は 0 件アラーム（`responseType=not_found` かつ `mode=normal`）で法令モードを除外するため |
+| 結果 | `responseType`、`mode`（`normal` / `law` の 2 値のみ）、`pageCandidateCount`、`sourceDocumentCount`、`documentOpened`、`feedback`、`reformulated` | 到達と暗黙の失敗を集計。`mode` は法令モードと通常検索を分析で区別するため（KB 0 件アラームは全モードを数える） |
 | エラー | `stage`、`errorCode`、`exceptionClass`、`errorFingerprint` | 失敗経路と同一原因の集約。本文を使わない |
 
 `scoreBand` は個別スコアではなく `none`、`low`、`medium`、`high` とする。閾値と意味は検索選択ロジックと同じ版で管理する。

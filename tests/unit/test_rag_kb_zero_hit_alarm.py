@@ -78,43 +78,70 @@ def test_rag_request_line_carries_mode_without_question_text(capsys):
 
 
 # ------------------------------------------------------------------ 監視スタックのテンプレート
-def test_zero_hit_metric_filter_counts_normal_not_found_on_rag_log_group():
+def test_zero_hit_metric_filter_counts_all_modes_not_found_on_rag_log_group():
     res = _monitoring()["Resources"]["KbZeroHitFilter"]
     assert res["Type"] == "AWS::Logs::MetricFilter"
     props = res["Properties"]
     assert props["LogGroupName"] == {"Fn::Sub": "/aws/lambda/${RagFunctionName}"}
-    assert props["FilterPattern"] == (
-        '{ $.event = "rag_request" && $.responseType = "not_found" && $.mode = "normal" }'
-    )
+    # 全モードを数える（mode で絞らない）
+    assert props["FilterPattern"] == '{ $.event = "rag_request" && $.responseType = "not_found" }'
     metric = props["MetricTransformations"][0]
-    assert metric["MetricName"] == "KbNormalNotFoundRequests"
+    assert metric["MetricName"] == "KbNotFoundRequests"
     assert metric["MetricNamespace"] == {"Fn::Sub": "${ProjectName}/Rag"}
     assert metric["MetricValue"] == "1"
 
 
-def test_zero_hit_alarm_watches_the_filter_metric_and_notifies_alert_topic():
-    alarm = _monitoring()["Resources"]["KbZeroHitAlarm"]
-    assert alarm["Type"] == "AWS::CloudWatch::Alarm"
-    props = alarm["Properties"]
-    assert props["AlarmName"] == {"Fn::Sub": "${ProjectName}-${Environment}-P1-kb-zero-hit"}
-    assert props["MetricName"] == "KbNormalNotFoundRequests"
+def _assert_zero_hit_alarm_common(props):
+    assert props["MetricName"] == "KbNotFoundRequests"
     assert props["Namespace"] == {"Fn::Sub": "${ProjectName}/Rag"}
     assert props["Statistic"] == "Sum"
-    assert props["Period"] == {"Ref": "KbZeroHitWindowSeconds"}
+    assert props["Period"] == 86400
     assert props["EvaluationPeriods"] == 1
-    assert props["Threshold"] == {"Ref": "KbZeroHitThreshold"}
     assert props["ComparisonOperator"] == "GreaterThanOrEqualToThreshold"
     assert props["TreatMissingData"] == "notBreaching"
     assert props["AlarmActions"] == [{"Ref": "AlertTopic"}]
     assert props["OKActions"] == [{"Ref": "AlertTopic"}]
 
 
-def test_zero_hit_threshold_and_window_have_sensible_defaults():
+def test_zero_hit_warning_alarm_is_p2_with_warning_threshold():
+    alarm = _monitoring()["Resources"]["KbZeroHitWarningAlarm"]
+    assert alarm["Type"] == "AWS::CloudWatch::Alarm"
+    props = alarm["Properties"]
+    assert props["AlarmName"] == {"Fn::Sub": "${ProjectName}-${Environment}-P2-warning-kb-zero-hit"}
+    assert props["Threshold"] == {"Ref": "KbZeroHitWarningThreshold"}
+    assert "【警告】" in props["AlarmDescription"]
+    assert "§5.8" in props["AlarmDescription"]
+    _assert_zero_hit_alarm_common(props)
+
+
+def test_zero_hit_incident_alarm_is_p1_with_incident_threshold():
+    alarm = _monitoring()["Resources"]["KbZeroHitAlarm"]
+    assert alarm["Type"] == "AWS::CloudWatch::Alarm"
+    props = alarm["Properties"]
+    assert props["AlarmName"] == {"Fn::Sub": "${ProjectName}-${Environment}-P1-kb-zero-hit"}
+    assert props["Threshold"] == {"Ref": "KbZeroHitIncidentThreshold"}
+    assert "【インシデント】" in props["AlarmDescription"]
+    assert "§5.8" in props["AlarmDescription"]
+    _assert_zero_hit_alarm_common(props)
+
+
+def test_zero_hit_alarm_names_are_distinct():
+    resources = _monitoring()["Resources"]
+    names = {
+        resources["KbZeroHitWarningAlarm"]["Properties"]["AlarmName"]["Fn::Sub"],
+        resources["KbZeroHitAlarm"]["Properties"]["AlarmName"]["Fn::Sub"],
+    }
+    assert len(names) == 2
+
+
+def test_zero_hit_thresholds_have_warning_one_and_incident_two():
     params = _monitoring()["Parameters"]
-    assert params["KbZeroHitThreshold"]["Default"] == 5
-    assert params["KbZeroHitThreshold"]["MinValue"] == 1
-    assert params["KbZeroHitWindowSeconds"]["Default"] == 900
-    assert 900 in params["KbZeroHitWindowSeconds"]["AllowedValues"]
+    assert params["KbZeroHitWarningThreshold"]["Default"] == 1
+    assert params["KbZeroHitWarningThreshold"]["MinValue"] == 1
+    assert params["KbZeroHitIncidentThreshold"]["Default"] == 2
+    assert params["KbZeroHitIncidentThreshold"]["MinValue"] == 1
+    assert "KbZeroHitWindowSeconds" not in params
+    assert "KbZeroHitThreshold" not in params
 
 
 def test_no_hardcoded_account_ids_or_sns_arns_in_zero_hit_resources():
