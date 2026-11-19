@@ -235,7 +235,8 @@ CATEGORY_MAP = {
 }
 
 # 全検索（カテゴリ未指定）時にも常時適用するカテゴリ許可リスト。
-# WHY(2026-08-26): KB VQV81CNYU4 には S3 本命 docs/ 以外に web-crawler（GenU ドキュメント）と
+# WHY(2026-08-26、当時の KB VQV81CNYU4。2026-11-19 以降の Y8CYI3385E も fmp の辞書が同じく category なし):
+# KB には S3 本命 docs/ 以外に web-crawler（GenU ドキュメント）と
 # quick-start（引用 presign 不能バケット）のデータソースが紐付いており、これらのノイズ文書は
 # category メタデータを持たない／実カテゴリ外。加えて docs/ 内に TEST 文書（ゴミ）が1件ある。
 # category の in 許可リストを常時掛けることで、これら全てを検索母集団から遮断する
