@@ -319,6 +319,32 @@ def test_rag_rejects_plain_or_different_conversation_on_tagged_session(rag_app, 
         assert response["statusCode"] == 409
 
 
+def test_plain_request_outside_dev_skips_senpai_session_scan(rag_app, monkeypatch):
+    """本番の通常チャットでは先輩の印を探す全行読みをしない（印は dev でしか付かない）。"""
+    monkeypatch.setattr(rag_app, "ENVIRONMENT", "prod")
+    monkeypatch.setattr(rag_app, "owns_session", lambda *_args: True)
+    monkeypatch.setattr(rag_app, "get_session_rag_mode", lambda *_args: "normal")
+    monkeypatch.setattr(
+        rag_app,
+        "get_session_senpai_conversation_id",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("senpai scan in prod")),
+    )
+
+    reached = []
+
+    def _stop_at_history(*_args, **_kwargs):
+        reached.append("history")
+        raise RuntimeError("stop after session checks")
+
+    monkeypatch.setattr(rag_app, "get_chat_history", _stop_at_history)
+    response = rag_app.handle_rag_request(
+        test_knowhow_api._event({"query": "続き", "sessionId": "normal-1"}),
+        None,
+        0,
+    )
+    assert reached == ["history"], response
+
+
 def test_tagged_rag_request_requires_verified_admin(rag_app, monkeypatch):
     monkeypatch.setattr(rag_app, "ENVIRONMENT", "dev")
     monkeypatch.setattr(rag_app, "KNOWHOW_ENABLED", True, raising=False)

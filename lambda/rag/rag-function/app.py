@@ -3094,7 +3094,11 @@ def handle_rag_request(event, context, started_at):
                         'message': 'このチャットモードでは既存セッションを再利用できません',
                     }, ensure_ascii=False),
                 }
-            stored_tagged, stored_conversation_id = get_session_senpai_conversation_id(session_id)
+            # 先輩の印は dev でしか付かない。本番の通常チャットで毎回の全行読みを避ける
+            if senpai_tagged or ENVIRONMENT == 'dev':
+                stored_tagged, stored_conversation_id = get_session_senpai_conversation_id(session_id)
+            else:
+                stored_tagged, stored_conversation_id = False, None
             if (
                 (senpai_tagged and (not stored_tagged or stored_conversation_id != senpai_conversation_id))
                 or (not senpai_tagged and stored_tagged)
