@@ -89,6 +89,19 @@ def _attempt(source: dict) -> dict:
     }
 
 
+def _glossary(source):
+    """用語集の照合結果（版と項目 ID だけ。説明文は残さない）。"""
+    if not source:
+        return None
+    return {
+        "version": source.get("version"),
+        "matchedIds": [str(x)[:40] for x in (source.get("matchedIds") or [])][:10],
+        "expandQuery": bool(source.get("expandQuery", False)),
+        "baseQuery": source.get("baseQuery"),
+        "finalQuery": source.get("finalQuery"),
+    }
+
+
 def _feature(source: dict, *, rewrite=False) -> dict:
     source = source or {}
     return {
@@ -143,7 +156,8 @@ def build_retrieval_trace(*, logic_version=None, prompt_version_value=None,
                           composed_query=None, search_attempts=None, rewrite=None,
                           rerank=None, gate=None, candidates=None,
                           generation=None, generation_config=None,
-                          total_ms=None, max_item_bytes=DYNAMODB_ITEM_LIMIT_BYTES,
+                          total_ms=None, glossary=None,
+                          max_item_bytes=DYNAMODB_ITEM_LIMIT_BYTES,
                           base_item_bytes=0):
     """Build a JSON/DynamoDB-safe trace containing only the design's schema."""
     gate = gate or {}
@@ -194,6 +208,7 @@ def build_retrieval_trace(*, logic_version=None, prompt_version_value=None,
         },
         "candidates": [_candidate(row, index) for index, row in
                        enumerate(candidate_rows[:MAX_CANDIDATES], start=1)],
+        "glossary": _glossary(glossary),
         "generation": generation_value,
         "latencyMs": {"total": total_ms},
         "truncatedTrace": candidates_truncated,

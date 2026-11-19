@@ -406,3 +406,17 @@ def test_retrieve_warns_once_when_all_results_omit_model_type_key(rag_app, monke
     assert output.count("model_type") == 1
     assert "count=2" in output
     assert "共通資料" not in output
+
+
+def test_query_rewrite_fits_the_response_budget_by_default(rag_app):
+    # 履歴の取得などで 0.5 秒使った後でも、既定の言い換えは予算判定を通る（以前は常に deadline で省略）
+    now = 1000.0
+    deadline = now + rag_app.RESPONSE_TIME_BUDGET_SECONDS - 0.5
+    assert rag_app.QUERY_REWRITE_MAX_ATTEMPTS == 1
+    assert rag_app.optional_feature_budget_allows(
+        deadline,
+        min(2, rag_app.QUERY_REWRITE_TIMEOUT_SECONDS),
+        rag_app.QUERY_REWRITE_TIMEOUT_SECONDS,
+        rag_app.QUERY_REWRITE_MAX_ATTEMPTS,
+        now=now,
+    )
