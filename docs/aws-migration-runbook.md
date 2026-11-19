@@ -129,6 +129,13 @@ This stack **no longer creates an OpenSearch Serverless collection or a Knowledg
 > the environment (see section 4). Facts and rationale:
 > `docs/verification-2026-08-26-kb-vqv-metadata.md`.
 
+> **Update 2026-11-19: the KB is now `Y8CYI3385E`.** The MAI-Box side moved the shared KB to
+> OpenSearch Serverless NextGen (`generative-ai-use-cases-jpinstd-nextgen`) and deleted every data
+> source of `VQV81CNYU4`, which now returns zero results — never point back to it. `EleKnowledge-dev-phase2`
+> was switched with a parameter-only change set, and the template default now matches. NextGen scales to
+> zero after ~10 min idle, so the first query afterwards waits ~10 s longer. See
+> `docs/decisions-2026-11-19-kb-nextgen-switch.md`.
+
 ```powershell
 # Confirm the currently deployed KB ID first (cross-check the rag-dev
 # KNOWLEDGE_BASE_ID environment variable if in doubt)
@@ -213,15 +220,15 @@ For everything other than the Phase 2 exception above: create brand-new Knowledg
 
 At minimum, collect these IDs:
 
-- General RAG Knowledge Base ID — **Phase 2: `VQV81CNYU4` as deployed at the 2026-08-26 verification (reused, see the note above)**
+- General RAG Knowledge Base ID — **Phase 2: `Y8CYI3385E` since 2026-11-19 (reused, see the 2026-11-19 update in section 3; `VQV81CNYU4` until then)**
 - Trouble cases Knowledge Base ID
 - Troubleshooting manuals Knowledge Base ID
 - C-materials Knowledge Base ID
 - Bedrock Agent ID
 - Bedrock Agent Alias ID
 
-For Phase 2 nothing further is needed: the Knowledge Base ID (`VQV81CNYU4` as deployed — see the
-2026-08-26 note above) is passed at deploy time and the stack writes it to the `rag-dev` environment
+For Phase 2 nothing further is needed: the Knowledge Base ID (`Y8CYI3385E` since 2026-11-19 — see the
+2026-11-19 update in section 3) is passed at deploy time and the stack writes it to the `rag-dev` environment
 variable. (The Lambda reads the environment variable, not SSM. Note: as of 2026-08-26 the SSM
 parameter `/eleknowledge/dev/knowledge-base-id` does **not** exist in the account — this paragraph
 previously overstated it; whether to recreate it or drop it from the template is an open item.)
