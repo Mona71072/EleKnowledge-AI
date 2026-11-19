@@ -43,6 +43,8 @@ Bedrock の invocation logging は採用しない（Retrieve 結果が記録さ�
 
 ## 3. データ設計
 
+> 最終検証: 2026-11-18 — #211 のコードと照合（`text` / `originalLength` / `textTruncated` / `modelInputSha256` の説明のみ。他の部分は未検証）
+
 assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加する。**利用者向け API には返さない**（§5）。第 1 版の範囲・保存項目は本書 §3 を正本とする（mona 決定 2026-09-25）。
 
 ```jsonc
@@ -71,7 +73,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
      "pageNumber": 12, "chunkId": "…", "score": 0.61, "rerankScore": null,
      "modelType": "AXIEZ", "category": "spec", "hasImage": false,
      "selected": true, "excludedBy": null, "dedupeCount": 0, "text": "…",
-     "textTruncated": false, "originalLength": 640}
+     "textTruncated": false, "originalLength": 640, "modelInputSha256": "…"}
   ],
   "generation": {"modelId": "global.anthropic.claude-sonnet-5", "requestStyle": "new",
                  "thinking": {"type": "disabled", "effort": null},
@@ -154,6 +156,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 | `candidates[].text` | string \| null | はい | 選択済みで本文が取れない場合 `null`。未選択候補は常に `null` |
 | `candidates[].textTruncated` | boolean | はい | `false` |
 | `candidates[].originalLength` | integer \| null | はい | `null` |
+| `candidates[].modelInputSha256` | string \| null | はい | AI に渡した 1 件分の本文全体の SHA-256（16 進 64 桁）。未選択候補は `null` |
 | `generation` | object \| null | はい | `clarify` / `not_found` は `null`。生成済みで値が取れなければ子値を `null` |
 | `generation.modelId` | string \| null | 生成時 | `null` |
 | `generation.requestStyle` | string \| null | 生成時 | `null` |
@@ -173,9 +176,11 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 
 `searchAttempts` は実行された Retrieve ごとに検索語・検索方式・フィルタ・スコープ・件数・時間を持つ。固定の `count1/count2` や `usedAbbrevExpansion` は置かない。`rewrite` / `rerank` は実効設定と適用・スキップ・フォールバック結果を記録する。`gate` は応答種別、弱検索の判定材料、閾値、ランクキー、選別数を持つ。質問本文は複製せず、user メッセージへの参照と必要な `composedQuery` のみを保存する。
 
-本文は `selected` 候補だけに保存し、**AI に渡した抜粋だけ**を `text` に入れる。現行の 1,200 文字切り詰め後の文字列とし、切り詰め前の文字数を `originalLength`、切り詰めの有無を `textTruncated` に記録する。候補全件の本文・画像 base64 は保存しない。
+本文は `selected` 候補だけに保存し、**AI に渡した本文（`RAG_CHUNK_MAX_CHARS` で切った後）の先頭 1,200 文字**を `text` に入れる。AI に渡した本文の文字数を `originalLength`、そこから 1,200 文字で切ったかを `textTruncated` に記録する。`RAG_CHUNK_MAX_CHARS` で切ったかどうかはトレースに残さない（元のチャンクは `sourceUri`・`chunkId` で KB から引き直す）。候補全件の本文・画像 base64 は保存しない。
 
-サイズ見積: 選択済み抜粋 10 件 × 1,200 文字 × 最大約 3 byte/文字で **約 36 KB**。候補メタデータとその他のトレース情報が加わる。DynamoDB 項目サイズを実測し、400 KB に近づいた場合は本文を黙って落とさず `truncatedTrace: true` と理由を記録する。S3 退避は後続とする。
+（2026-11-13）通常モードの文脈拡大（C1、#211）で、AI に渡す本文は 1 件最大 3,000 文字（`RAG_CHUNK_MAX_CHARS`）になった。法令の全文補完はそれ以上を渡す。トレースの `text` は項目サイズを抑えるため 1,200 文字のままとし、AI に渡した本文と一致しない。後から追えるよう、AI に渡した 1 件分の本文全体の SHA-256 を `modelInputSha256` に記録する。`sourceUri`・`chunkId` で KB のチャンクを引き直し、同じ切り詰め（`reference_model_text`）をかけてハッシュを比べれば、渡した本文を確かめられる。ハッシュはプロンプトの組み立てと同じ関数から計算する。項目サイズの上限で本文を落とした場合（`truncatedTrace`）もハッシュは残す。
+
+サイズ見積: 選択済み抜粋 20 件（C1 以降）× 1,200 文字 × 最大約 3 byte/文字で **約 72 KB**（ハッシュは 1 件 64 byte）。候補メタデータとその他のトレース情報が加わる。DynamoDB 項目サイズを実測し、400 KB に近づいた場合は本文を黙って落とさず `truncatedTrace: true` と理由を記録する。S3 退避は後続とする。
 
 `clarify` / `not_found` 応答でも `retrievalTrace` を保存する（not_found は実際に存在する検索試行・候補・gate を記録する。どちらも `generation` は null）。
 
@@ -197,7 +202,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 | `rewrite`、`rerank` | U1、U2、U3、U4 |
 | `gate` | U1、U2、U4 |
 | `candidates[]` の順位・資料・スコア・選択／除外情報 | U1、U2、U4 |
-| 選択済み候補の `text`、`textTruncated`、`originalLength` | U1、U2 |
+| 選択済み候補の `text`、`textTruncated`、`originalLength`、`modelInputSha256` | U1、U2 |
 | `generation` | U1、U2、U3、U4 |
 | `latencyMs.total` | U3 |
 
@@ -206,6 +211,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 ### 3.1 法令モード（2026-11-12 追加）
 
 > 最終検証: 2026-11-12 — develop `bea56ee7` の `query_law_knowledge_base`・`prepare_law_references`・`build_references_block` の照合
+> 最終検証: 2026-11-18 — #211 のコードと照合（`candidates[].text` の行のみ）
 
 法令モード（`ragMode=law`）も同じスキーマで保存する。項目は増やさず、値で区別する。
 
@@ -216,7 +222,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 | `searchAttempts[].returned` / `afterPostFilter` | Retrieve の件数 / 現行条文に絞った後の件数 |
 | `rewrite` / `rerank` | 使わないため `status=skipped`、`reason=law_mode` |
 | `candidates[].selected` | 原文を補って AI に渡した資料（資料の URI で突き合わせる） |
-| `candidates[].text` | AI に渡した全文補完済みの本文の**先頭 1,200 字**。`originalLength` に全文の文字数、`textTruncated` に切り詰めの有無を入れる（全文は保存しない） |
+| `candidates[].text` | AI に渡した全文補完済みの本文の**先頭 1,200 字**。`originalLength` に AI に渡した本文（全文補完済み）の文字数、`textTruncated` に 1,200 字で切ったかを入れる（全文は保存しない。`modelInputSha256` で照合する） |
 
 同じ資料の候補が複数あるときは、本文は最初の 1 件にだけ入れる（法令は資料ごとに 1 本へまとめて渡すため）。
 
@@ -277,7 +283,7 @@ retrievaltrace: struct<
               excludedcounts:string>,
   candidates:array<struct<rank:int, sourceuri:string, documentname:string, pagenumber:int, chunkid:string,
                           score:double, rerankscore:double, modeltype:string, category:string, hasimage:boolean,
-                          selected:boolean, excludedby:string, dedupecount:int, text:string, texttruncated:boolean, originallength:int>>,
+                          selected:boolean, excludedby:string, dedupecount:int, text:string, texttruncated:boolean, originallength:int, modelinputsha256:string>>,
   generation:struct<modelid:string, requeststyle:string, thinking:string, inputtokens:int, outputtokens:int,
                     stopreason:string, latencyms:int>,
   latencyms:struct<total:int>, truncatedtrace:boolean, truncationreason:string
@@ -332,6 +338,7 @@ ORDER BY a.newimage.messageid, c.rank;
 - （2026-11-12 itai）法令モードも第 1 版の対象にする（§3.1）。本文は他と同じく 1,200 字まで
 - （2026-11-12 itai）失敗一覧の `traceSummary` は出す（§5）。会話一覧は属性を絞って読む
 - （2026-11-12 itai）再発防止は指標を足さず、全経路のテスト（§8）と配備後の 1 件確認（§11）で行う
+- （2026-11-13 itai 案、#211 で mona 確認中）C1 で AI に渡す本文が 1 件 3,000 文字になっても、トレースの本文は 1,200 文字のままとする。代わりに AI に渡した本文全体の `modelInputSha256` を残し、後から照合できるようにする（§3）
 
 ## 11. 配備後の確認（2026-11-12 追加）
 

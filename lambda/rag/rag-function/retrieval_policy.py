@@ -9,10 +9,20 @@ unit-tested without AWS.
 tests/unit/test_rag_retrieval_policy.py のパリティテストも同時に更新すること。
 """
 
+import os
+
 from kb_profile import load_kb_profile
 
 KB_PROFILE = load_kb_profile()
 PAGE_NUMBER_META_KEYS = KB_PROFILE.page_number_keys
+# 通常モードで生成に渡す断片の件数・1 資料あたりの件数・1 断片の字数（2026-11-13 C1 採用）。
+# 根拠: 手元評価 30 問で C0（10/2/1200）に 14 勝 1 敗、p90 15.9 秒（応答予算 26 秒内）。
+# 既定チャンクは約 300 字と短く、10 件では生成に渡る本文が合計約 4,000 字しかなかった。
+RAG_NORMAL_SELECT_LIMIT = int(os.environ.get('RAG_NORMAL_SELECT_LIMIT', '20'))
+RAG_NORMAL_MAX_CHUNKS_PER_DOC = int(os.environ.get('RAG_NORMAL_MAX_CHUNKS_PER_DOC', '4'))
+RAG_CHUNK_MAX_CHARS = int(os.environ.get('RAG_CHUNK_MAX_CHARS', '3000'))
+if min(RAG_NORMAL_SELECT_LIMIT, RAG_NORMAL_MAX_CHUNKS_PER_DOC, RAG_CHUNK_MAX_CHARS) <= 0:
+    raise ValueError('RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS must be positive')
 
 
 def chunk_text(result: dict) -> str:
@@ -82,8 +92,8 @@ def select_retrieval_results(
         max_chunks_per_doc = 3
     else:
         min_score = 0.3
-        limit = 10
-        max_chunks_per_doc = 2
+        limit = RAG_NORMAL_SELECT_LIMIT
+        max_chunks_per_doc = RAG_NORMAL_MAX_CHUNKS_PER_DOC
 
     if rank_key is None:
         sorted_results = sorted(
