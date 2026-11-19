@@ -9,7 +9,7 @@ related-code:
 
 # 決定: 先輩チャットの機種フィルタで AXIEZ と AXIEZ-LINKs を別機種として扱う
 
-> **再提案の注記（2026-11-19）:** 本記録は、PR #198（CLOSED・未マージ。ブランチ `docs/先輩機種フィルタのAXIEZ区別`、commit `9cc63f1`）に載せたものを、本ブランチへ移し替えたもの。機種フィルタの実装は PR #195（OPEN）で develop に入るため、有効になる前に共同確認を取り直す。コードの参照行は `origin/mona` で確認した（`knowhow_retrieval.py` の `_rank` 595、`_conflicts_with_model` 628-643、`search_index` 671、`retrieve_cards` 808）。確認者欄は、itai が Yes を出すまで未確認のまま。
+> **再提案の注記（2026-11-19）:** 本記録は、PR #198（CLOSED・未マージ。ブランチ `docs/先輩機種フィルタのAXIEZ区別`、commit `9cc63f1`）に載せたものを、本ブランチへ移し替えたもの。機種フィルタの実装は PR #195（OPEN）で develop に入るため、有効になる前に共同確認を取り直す。コードの参照行は `origin/mona` で確認した（`knowhow_retrieval.py` の `_rank` 595、`_conflicts_with_model` 628-643、`search_index` 671、`retrieve_cards` 808）。確認者は itai（2026-11-19 に Yes。確認日 2026-11-19）。
 
 > **状態:** ドラフト（共同確認用）
 >
@@ -17,7 +17,9 @@ related-code:
 >
 > **決定者:** mona（業務の説明にもとづく製品判断）
 >
-> **確認者:** itai（未確認）
+> **確認者:** itai
+>
+> **確認日:** 2026-11-19
 >
 > **実装:** `mona` ブランチ（dev 試行中の先輩チャット。`develop` には未マージ）
 
@@ -60,5 +62,5 @@ related-code:
 
 ## 6. 相手に確認したいこと
 
-1. D1（AXIEZ と AXIEZ-LINKs を別機種として扱う）でよいか。Yes / No
-2. D3（未確認カードは除外せず、別機種の事例であることを表示する）でよいか。Yes / No
+1. D1（AXIEZ と AXIEZ-LINKs を別機種として扱う）でよいか。 → **Yes**（itai、2026-11-19）
+2. D3（未確認カードは除外せず、別機種の事例であることを表示する）でよいか。 → **Yes**（itai、2026-11-19）
