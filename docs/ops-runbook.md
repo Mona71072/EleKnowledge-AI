@@ -260,6 +260,8 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 今回の台帳は空。仕組みの追加自体は脆弱性の使用許可ではなく、将来の実例外の登録にはAGENTS.mdとの整合と人の明示承認を別途確認する。例外中は修正済みと表示せず、修正版採用後に台帳から削除する。本番依存の監査は別途従来どおり実行する。
 
+2026-11-18 に初めての例外を登録した（[#224](https://github.com/yukiworkspace/EleKnowledge-AI/issues/224)）。修正版のない `picomatch` の GHSA-fc5q-39xc-vjpf（high）と、同じ lint の依存経路にある `minimatch` の GHSA-g3hv-75wg-m249（moderate）で、期限は 2026-12-18。どちらも `eslint-config-next` 経由の開発用の依存で、本番の依存監査には含まれない。修正版が出たら依存を更新し、台帳から外す。
+
 ## 11. 変更履歴
 
 - 2026-09-10 初版（issue #86 の P0 反映後）
