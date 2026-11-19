@@ -60,6 +60,19 @@ def test_word_boundary_rule_matches_question_model(aliases):
     assert gl.match('アゼクスト', aliases=aliases) == []
 
 
+def test_katakana_middle_dot_is_a_separator_not_part_of_the_word():
+    _, parsed = gl.parse_glossary({'entries': [{'id': 'K', 'terms': ['ボックス'], 'description': '架空'}]})
+    assert [e['id'] for e in gl.match('ボックス・ケース', aliases=parsed)] == ['K']
+    assert [e['id'] for e in gl.match('ケース・ボックス', aliases=parsed)] == ['K']
+    assert gl.match('ボックスケース', aliases=parsed) == []
+
+
+def test_entries_without_id_are_not_merged():
+    _, parsed = gl.parse_glossary({'entries': [
+        {'terms': ['ZX'], 'description': '架空 1'}, {'terms': ['QQ'], 'description': '架空 2'}]})
+    assert [e['description'] for e in gl.match('ZX と QQ', aliases=parsed)] == ['架空 1', '架空 2']
+
+
 def test_order_follows_question_and_each_entry_once(aliases):
     assert ids(gl.match('Q型 の ZX、ZX-LINE と Q形', aliases=aliases)) == ['G3', 'G2', 'G1']
 
@@ -325,3 +338,64 @@ def test_real_boto3_s3_client_has_short_timeouts_and_single_attempt(monkeypatch)
     assert config.connect_timeout == gl.S3_CONNECT_TIMEOUT_SECONDS
     assert config.read_timeout == gl.S3_READ_TIMEOUT_SECONDS
     assert config.retries['total_max_attempts'] == gl.S3_MAX_ATTEMPTS
+
+
+# --- app の呼び出し経路: 応答の予算が足りないとき S3 を読ませない ---
+
+class _CountingS3:
+    def __init__(self):
+        self.calls = 0
+
+    def get_object(self, **kwargs):
+        self.calls += 1
+        return {'Body': io.BytesIO(json.dumps(DOC).encode('utf-8'))}
+
+
+@pytest.fixture
+def handler_with_glossary(monkeypatch, rag_app):
+    app_glossary = rag_app.glossary
+    s3 = _CountingS3()
+    monkeypatch.setattr(app_glossary, 'GLOSSARY_BUCKET', 'bucket')
+    monkeypatch.setattr(app_glossary, 'GLOSSARY_KEY', 'key.json')
+    monkeypatch.setattr(app_glossary, '_cache', {'loaded': False, 'version': None, 'aliases': []})
+    monkeypatch.setattr(app_glossary, '_s3_client', lambda: s3)
+    monkeypatch.setattr(rag_app, 'get_caller_id', lambda event: 'user-1')
+    monkeypatch.setattr(rag_app, 'get_chat_history', lambda *a, **k: [])
+    monkeypatch.setattr(rag_app, 'enqueue_session_title', lambda *a: None)
+    monkeypatch.setattr(rag_app.telemetry, 'stamp_reformulation', lambda *a, **k: None)
+    monkeypatch.setattr(rag_app, 'save_message_to_dynamodb', lambda **kw: 'message-1')
+    monkeypatch.setattr(rag_app, 'needs_clarify', lambda *a: (False, []))
+    monkeypatch.setattr(rag_app, 'retrieve_for_normal_query', lambda *a, **k: {
+        'retrievalResults': [{'score': 0.9, 'content': {'text': '本文'},
+                              'metadata': {'x-amz-bedrock-kb-source-uri': 's3://kb/a.pdf',
+                                           'x-amz-bedrock-kb-chunk-id': 'c1'}}]})
+    seen = {}
+
+    def fake_generate(query, kb_results, *args, **kwargs):
+        seen['glossary'] = kb_results.get('_glossary')
+        return '回答'
+
+    monkeypatch.setattr(rag_app, 'generate_response_with_claude', fake_generate)
+    return s3, seen
+
+
+def _glossary_event():
+    return {'body': json.dumps({'query': 'ZX-LN の据付'}, ensure_ascii=False), 'httpMethod': 'POST',
+            'requestContext': {'requestId': 'api-req', 'authorizer': {'claims': {'sub': 'user-1'}}}}
+
+
+def test_handler_does_not_read_glossary_s3_when_budget_is_short(monkeypatch, rag_app, handler_with_glossary):
+    s3, seen = handler_with_glossary
+    # 予備 18 秒 + 接続 1 秒 + 読み取り 2 秒 = 21 秒に満たない予算
+    monkeypatch.setattr(rag_app, 'RESPONSE_TIME_BUDGET_SECONDS', 10.0)
+    assert rag_app.handle_rag_request(_glossary_event(), None, 1.0)['statusCode'] == 200
+    assert s3.calls == 0
+    assert not seen['glossary']
+
+
+def test_handler_reads_glossary_s3_when_budget_is_enough(monkeypatch, rag_app, handler_with_glossary):
+    s3, seen = handler_with_glossary
+    monkeypatch.setattr(rag_app, 'RESPONSE_TIME_BUDGET_SECONDS', 60.0)
+    assert rag_app.handle_rag_request(_glossary_event(), None, 1.0)['statusCode'] == 200
+    assert s3.calls == 1
+    assert ids(seen['glossary']) == ['G1']
