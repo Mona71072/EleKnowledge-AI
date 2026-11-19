@@ -54,7 +54,8 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 | トラブルシューティング | [docs/features/development/phase3-troubleshooting-spec.md](docs/features/development/phase3-troubleshooting-spec.md) | AWS リソースは存在するが利用者向け E2E 未確認。既存の[処理シーケンス](docs/features/production/troubleshooting-sequence.md)は現行との照合が必要。PoC 設計: [docs/agent-spec.md](docs/agent-spec.md) ／ [実装ガイド](docs/features/development/phase3-troubleshooting-implementation-guide.md) |
 | 品質書類チェック（Claude 4 Vision） | [docs/features/development/phase3-quality-check-spec.md](docs/features/development/phase3-quality-check-spec.md) | 開発仕様のみ。実装・E2E は未確認。 |
 | 法令チャット（developプレリリース） | [法令RAG設計](docs/features/development/legal-rag-design.md) ／ [法令API補足](docs/api/legal-chat.md) | Amplify job 64でdevelopへ公開反映済み。法令カードと法令画面への遷移を実確認。itai配信版の実アカウント操作はユーザー確認済み。対象はdev全ユーザー、実費は今後確認。[対象一覧](docs/features/development/legal-rag-target-laws.md) ／ [公開・受入手順](docs/legal-chat-prerelease.md) ／ [確認記録](docs/verification-2026-10-09-legal-chat-prerelease.md) |
-| RAG の 2 モード化（通常モード＋じっくりモード。設計段階） | [設計（合意済み・未実装）](docs/design-2026-09-24-rag-two-modes.md) | 決定: [docs/decisions-2026-09-24-rag-two-modes.md](docs/decisions-2026-09-24-rag-two-modes.md) ／ 調査: [docs/survey-2026-09-24-agentic-rag.md](docs/survey-2026-09-24-agentic-rag.md) ／ [KB 修正依頼台帳](docs/kb-change-requests.md)（資料の移管・復元 2026-11-13: [決定記録](docs/decisions-2026-11-13-kb-document-migration.md)） |
+| RAG の 2 モード化（通常モード＋じっくりモード。設計段階） | [設計（§1〜§10 合意済み。§11 一本化・根拠保持・先輩チャットの役割の改訂案は確認待ち。第 1 版の実装は `itai` ブランチのみで develop 未統合）](docs/design-2026-09-24-rag-two-modes.md) | 決定: [docs/decisions-2026-09-24-rag-two-modes.md](docs/decisions-2026-09-24-rag-two-modes.md) ／ 調査: [docs/survey-2026-09-24-agentic-rag.md](docs/survey-2026-09-24-agentic-rag.md) ／ [KB 修正依頼台帳](docs/kb-change-requests.md)（資料の移管・復元 2026-11-13: [決定記録](docs/decisions-2026-11-13-kb-document-migration.md)） |
+| 利用者画面・管理者画面の完成イメージ（設計案・未合意） | [docs/design-2026-11-17-target-experience.md](docs/design-2026-11-17-target-experience.md) | 経緯: [AI による診断と提言の記録](docs/review-2026-11-17-consulting-session.md)。共同確認前の提案で、実装・デプロイの承認ではない。 |
 | Know-how Knowledge Layer（設計段階・未確定） | [docs/design-2026-10-01-knowhow-flywheel.md](docs/design-2026-10-01-knowhow-flywheel.md) | 調査: [docs/survey-2026-10-01-knowhow-flywheel.md](docs/survey-2026-10-01-knowhow-flywheel.md) |
 | 製品用語・基礎知識のAI共有（開発中・実装受入前） | [初期構想](docs/concept-2026-10-21-product-domain-knowledge.md) ／ [ノウハウ設計](docs/design-2026-10-01-knowhow-flywheel.md) | 決定: 2026-11-05からブレーキ（BK）系1単元の試行を開始し、開発中の内容確認・承認者と読者はmona・itaiのみ。公開版は版ごと無期限、草案は60日保持（暫定）。Git→S3切替はitaiが担当し、1単元試行後・運用開始直前に全カードを移行（暫定。運用開始日は未定）。Git側に承認記録がないため引継ぎせず、試行単元は二段階承認を新規実施。共通知識実装は#195に含めず別PR。管理者識別はCognito `admin`＋認可表の分野制約、停止はadmin全員（暫定）。AWS共有環境・KB取込・両AIの本番参照は未受入。 |
 
@@ -76,6 +77,7 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 | コスト配分タグ | 2026-10-15に3キーを104リソースへ付与・再読取確認。管理部門での有効化・請求への反映は未確認 | [タグ運用](docs/ops-cost-allocation-tags.md) ／ [リソース別台帳](docs/cost-allocation-resource-register.md) |
 | 日次 KPI v2 | 設計。AWS の毎時ルールは確認したが、現在の aggregator は日次 UTC 集計 | [KPI v2 設計](docs/design-2026-09-10-metrics-v2.md) |
 | 検索トレース | 設計・実装前 | [検索トレース設計](docs/design-2026-09-10-retrieval-trace.md) |
+| ノウハウのヒントの別枠検索 | 設計（mona の確認待ち）。カード根拠の KB ファイル名の解決を含む | [ノウハウのヒントを別枠の検索にする](docs/design-2026-11-13-knowhow-pinned-retrieval.md) |
 | RAG 検索評価 | v2 候補はラベル確認前。正解資料・ページ確定前に採点しない | [評価セット v2](docs/eval-2026-09-25-golden-set-v2.md) ／ [評価運用の注意](docs/decisions-2026-07-29-layer1-eval-ops.md) |
 
 ### 📐 アーキテクチャ

@@ -85,6 +85,8 @@ def test_selection_limits_chunks_per_document(rag):
         _result("s3://bucket/a.pdf", 0.91, "a1", chunk_id="1"),
         _result("s3://bucket/a.pdf", 0.90, "a2", chunk_id="2"),
         _result("s3://bucket/a.pdf", 0.89, "a3", chunk_id="3"),
+        _result("s3://bucket/a.pdf", 0.885, "a4", chunk_id="5"),
+        _result("s3://bucket/a.pdf", 0.884, "a5", chunk_id="6"),
         _result("s3://bucket/b.pdf", 0.88, "b1", chunk_id="4"),
     ]
 
@@ -94,7 +96,8 @@ def test_selection_limits_chunks_per_document(rag):
         r for r in selected
         if r["metadata"]["x-amz-bedrock-kb-source-uri"] == "s3://bucket/a.pdf"
     ]
-    assert len(a_results) == 2
+    # 1 資料あたりの上限（2026-11-13 C1 採用で 2 → 4）
+    assert len(a_results) == rag.RAG_NORMAL_MAX_CHUNKS_PER_DOC == 4
     assert any(
         r["metadata"]["x-amz-bedrock-kb-source-uri"] == "s3://bucket/b.pdf"
         for r in selected

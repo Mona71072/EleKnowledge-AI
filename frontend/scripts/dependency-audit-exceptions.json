@@ -4,6 +4,6 @@
     "reason": "picomatch の ReDoS。修正版なし（4.0.7 が最新）。eslint-config-next 経由の開発用の lint の依存だけで、本番の成果物に入らず、利用者の入力も渡らない。修正版が出たら更新して削除する。",
     "expires": "2026-12-18",
     "issue": "https://github.com/yukiworkspace/EleKnowledge-AI/issues/224",
-    "approvalUrl": "https://github.com/yukiworkspace/EleKnowledge-AI/issues/224"
+    "approvalUrl": "https://github.com/yukiworkspace/EleKnowledge-AI/pull/225#issuecomment-6977963248"
   }
 ]
