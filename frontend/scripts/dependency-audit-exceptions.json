@@ -4,13 +4,13 @@
     "reason": "picomatch の ReDoS。修正版なし（4.0.7 が最新）。eslint-config-next 経由の開発用の lint の依存だけで、本番の成果物に入らず、利用者の入力も渡らない。修正版が出たら更新して削除する。",
     "expires": "2026-12-18",
     "issue": "https://github.com/yukiworkspace/EleKnowledge-AI/issues/224",
-    "approvalUrl": "https://github.com/yukiworkspace/EleKnowledge-AI/issues/224"
+    "approvalUrl": "https://github.com/yukiworkspace/EleKnowledge-AI/pull/225#issuecomment-6977963248"
   },
   {
     "id": "GHSA-g3hv-75wg-m249",
     "reason": "minimatch の DoS（moderate）。@typescript-eslint/typescript-estree 8.71.0 が minimatch ^10.2.2 を要求し、修正版の 11 系に上げられない。high の picomatch と同じ lint の依存経路にあるため、同じ期限で扱う。",
     "expires": "2026-12-18",
     "issue": "https://github.com/yukiworkspace/EleKnowledge-AI/issues/224",
-    "approvalUrl": "https://github.com/yukiworkspace/EleKnowledge-AI/issues/224"
+    "approvalUrl": "https://github.com/yukiworkspace/EleKnowledge-AI/pull/225#issuecomment-6977963248"
   }
 ]
