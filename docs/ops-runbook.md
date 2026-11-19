@@ -60,6 +60,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-rag-throttles** / **P1-chat-throttles** / **P1-login-throttles** | Lambda 同時実行の上限 | CloudWatch Lambda メトリクス `ConcurrentExecutions` | 同時利用が想定（20 人）を超えた。アカウントの同時実行上限を確認 |
 | **P1-rag-duration-max** | 1 回の RAG が 25 秒超（API Gateway の 29 秒制限の手前） | 保存クエリ `rag-slow-requests` | Bedrock の遅延。利用者には 504 が出た可能性。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
 | **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない） | 同上の保存クエリ | 5XX アラームと同時に鳴るのが普通。単独で鳴ったらログ本文を読む |
+| **kb-zero-hit**（未デプロイ・phase2 テンプレート） | 通常検索の not_found（KB 検索 0 件を含む）が 15 分で 5 件以上 | 保存クエリ `rag-error-lines` と rag の `rag_request` 行（`responseType`・`mode`）。手順は §5.8 | KB の切替・同期失敗・Retrieve 権限。§5.8 の順で確認 |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
 | P2-rag-duration-p90 | 15 分間の p90 が 20 秒超 | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
@@ -135,6 +136,19 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
   3. 登録が集中する見込みなら **事前発行**（`scripts/ops/provision_users.py`、CSV から招待メールなしで作成し初期パスワードを配布。PR #101）
   4. 恒久対策は SES への切替（送信元ドメイン検証 + 本番アクセス申請 + Cognito の `DEVELOPER` 設定）。issue #99
 - 初回に到達したときは、SNS 本文のエラーコードと本文を issue #99 に記録し、画面側の判定（`classifyAuthError`）と一致しているか確認する
+
+### 5.8 KB 0 件アラーム（kb-zero-hit）
+
+- 意味: 通常検索（`mode=normal`）で `responseType=not_found` の回答が 15 分内に 5 件以上出た。not_found は「検索 0 件」だけでなく「弱い検索ゲートで根拠が足りない」も含む。法令モード（`mode=law`）は数えない。エラーではないため 5XX のアラームは鳴らない（2026-11-19 の KB 切替では、これが約 2 時間気づかれなかった原因）。
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`（MetricFilter `KbZeroHitFilter`、Alarm `KbZeroHitAlarm`）。通知先は既存の `AlertTopic`（メール購読）。新しいパラメータは不要
+- 数える元: rag の `rag_request` 行の `responseType` と `mode`（`lambda/rag/rag-function/telemetry.py`）。メトリクス `EleKnowledge/Rag` の `KbNormalNotFoundRequests`。閾値は `KbZeroHitThreshold`（既定 5）、期間は `KbZeroHitWindowSeconds`（既定 900 秒）
+- 最初の確認（上から順に）:
+  1. 直近の `rag_request` 行で `responseType` が `not_found` に偏っているか。質問の内容は見ず、件数と `mode` だけを見る
+  2. スタックのパラメータ `KnowledgeBaseId` と、共有 KB の現在の ID が一致するか（SSM `/eleknowledge/dev/knowledge-base-id` の値も比べる）。KB を切り替えたのに RAG 側を更新していない、または逆の場合がある
+  3. `rag-error-lines` の保存クエリで Retrieve 系のエラー（`stage=retrieve`）が出ていないか。出ていれば権限・KB 状態を確認
+  4. KB のデータソース同期が直近で失敗していないか（Bedrock コンソールの Knowledge Base → データソース）
+- 対処: 原因が KB ID の不一致なら、スタックの `KnowledgeBaseId` を正しい ID に戻して再デプロイ（§8 のロールバック手順に準じる）。同期失敗なら同期を再実行する。業務上の判断（対象資料の追加・除外）が絡む場合は勝手に KB を切り替えず、関係者で決める
+- 既知の限界: 件数だけで判定する。平日の日中に業務上の答えにくい質問が続くと誤検知しうる。件数と比率（総質問数に対する割合）を組み合わせる改善は後続課題
 
 ## 6. データ保全と保持期間
 

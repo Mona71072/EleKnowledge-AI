@@ -128,6 +128,20 @@ Parameters:
   RagDurationMaxThresholdMs:
     Type: Number
     Default: 25000
+  KbZeroHitThreshold:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: Normal-mode not_found requests (KB 0 件を含む) within the window that trigger the alarm
+  KbZeroHitWindowSeconds:
+    Type: Number
+    Default: 900
+    AllowedValues:
+      - 300
+      - 600
+      - 900
+      - 1800
+    Description: Evaluation window for the KB zero-hit alarm (seconds); the alarm uses one period of this length
 
 Conditions:
   HasSecondaryEmail: !Not [!Equals [!Ref AlertEmailSecondary, '']]
@@ -937,6 +951,49 @@ Resources:
       Period: 300
       EvaluationPeriods: 1
       Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # ------------------------------------------------------------------
+  # KB 0 件（検索が 0 件続く）の検知
+  # WHY: 2026-11-19 の KB 切替では検索が 0 件になってもエラーにならず、5XX・エラー行のアラームは
+  # 鳴らなかった。rag_request 行の responseType=not_found（弱い検索ゲート。0 件を含む）を、
+  # 法令モード（mode=law）を除いて数える。監視スタックは別スタックなので、RAG のロググループは
+  # 既存の前提（RagFunction の初回起動後）で作られている。
+  # 件数だけで判定する。「件数 AND 比率」は総数のフィルタと metric math が要るため後続課題。
+  # ------------------------------------------------------------------
+  KbZeroHitFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.responseType = "not_found" && $.mode = "normal" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Rag
+          MetricName: KbNormalNotFoundRequests
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  KbZeroHitAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P1-kb-zero-hit
+      AlarmDescription: !Sub "通常検索の not_found（0 件を含む）が ${KbZeroHitWindowSeconds} 秒内に閾値以上 → 最初に見る場所: ランブック §5.8（KB ID の不一致、Retrieve エラー）"
+      Namespace: !Sub ${ProjectName}/Rag
+      MetricName: KbNormalNotFoundRequests
+      Statistic: Sum
+      Period: !Ref KbZeroHitWindowSeconds
+      EvaluationPeriods: 1
+      Threshold: !Ref KbZeroHitThreshold
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
