@@ -82,6 +82,14 @@ LAW_FULL_TEXT_MAX_DOCUMENTS = 6
 LAW_FULL_TEXT_MAX_BYTES = 32 * 1024
 LAW_FULL_TEXT_MAX_CHARS = 8000
 LAW_REFERENCE_MAX_TOTAL_CHARS = 20000
+# 通常モードで生成に渡す断片の件数・1 資料あたりの件数・1 断片の字数（2026-11-13 C1 採用）。
+# 根拠: 手元評価 30 問で C0（10/2/1200）に 14 勝 1 敗、p90 15.9 秒（応答予算 26 秒内）。
+# 既定チャンクは約 300 字と短く、10 件では生成に渡る本文が合計約 4,000 字しかなかった。
+RAG_NORMAL_SELECT_LIMIT = int(os.environ.get('RAG_NORMAL_SELECT_LIMIT', '20'))
+RAG_NORMAL_MAX_CHUNKS_PER_DOC = int(os.environ.get('RAG_NORMAL_MAX_CHUNKS_PER_DOC', '4'))
+RAG_CHUNK_MAX_CHARS = int(os.environ.get('RAG_CHUNK_MAX_CHARS', '3000'))
+if min(RAG_NORMAL_SELECT_LIMIT, RAG_NORMAL_MAX_CHUNKS_PER_DOC, RAG_CHUNK_MAX_CHARS) <= 0:
+    raise ValueError('RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS must be positive')
 LAW_FULL_TEXT_TIME_BUDGET_SECONDS = 2.0
 LAW_UNIT_KEY_PATTERN = re.compile(
     r'^kb/egov/([A-Z0-9]+)/\1_[0-9]{8}_[A-Z0-9]+/'
@@ -1374,7 +1382,7 @@ def prepare_law_references(selected_results: list, request_deadline=None,
                     if stream is not None:
                         stream.close()
         if coverage != 'full':
-            limit = min(1200, remaining)
+            limit = min(RAG_CHUNK_MAX_CHARS, remaining)
             if len(text) > limit:
                 text = text[:limit - 1].rstrip() + '…'
         if not text:
@@ -1921,8 +1929,8 @@ def select_retrieval_results(retrieval_results: list, mode: str = "normal",
         limit = 30
         max_chunks_per_doc = 3
     else:
-        limit = 10
-        max_chunks_per_doc = 2
+        limit = RAG_NORMAL_SELECT_LIMIT
+        max_chunks_per_doc = RAG_NORMAL_MAX_CHUNKS_PER_DOC
 
     if rank_key is None:
         sorted_results = sorted(
@@ -1971,13 +1979,27 @@ def select_retrieval_results(retrieval_results: list, mode: str = "normal",
     return selected
 
 
+def reference_model_text(r: dict) -> str:
+    """AI に渡す 1 件分の本文（build_references_block と検索トレースで共通）。
+
+    法令の全文補完は `_lawReferenceText` をそのまま、それ以外は先頭
+    RAG_CHUNK_MAX_CHARS 字。本文を持たない画像チャンクは案内文を渡す。
+    """
+    if '_lawReferenceText' in r:
+        text = (r.get('_lawReferenceText') or '').strip()
+    else:
+        text = chunk_text(r).strip()
+        if len(text) > RAG_CHUNK_MAX_CHARS:
+            text = text[:RAG_CHUNK_MAX_CHARS].rstrip() + "…"
+    return text if text else IMAGE_REFERENCE_PLACEHOLDER
+
+
 def build_references_block(selected_results: list) -> str:
     """Create a structured references block for Claude."""
     if not selected_results:
         return ""
 
     lines = []
-    max_chars_per_chunk = 1200
 
     for idx, r in enumerate(selected_results, start=1):
         score = r.get("score", 0.0) or 0.0
@@ -2000,9 +2022,7 @@ def build_references_block(selected_results: list) -> str:
             category = metadata.get(KB_PROFILE.category_key, "") or ""
             model_type = metadata.get(KB_PROFILE.model_type_key, "") or ""
 
-        text = r.get('_lawReferenceText', chunk_text(r)).strip()
-        if '_lawReferenceText' not in r and len(text) > max_chars_per_chunk:
-            text = text[:max_chars_per_chunk].rstrip() + "…"
+        text = reference_model_text(r)
 
         header_parts = [
             f"[{idx}]",
@@ -2028,8 +2048,8 @@ def build_references_block(selected_results: list) -> str:
 
         lines.append(" ".join(header_parts))
         # IMAGE チャンクは本文を持たない。画像そのものは別途 image ブロックとして
-        # Claude に渡すため、ここでは所在だけ知らせる。
-        lines.append(text if text else "[図表] この資料の該当箇所は画像です。添付画像を参照してください。")
+        # Claude に渡すため、ここでは所在だけ知らせる（reference_model_text の案内文）。
+        lines.append(text)
         lines.append("")  # blank line between entries
 
     return "\n".join(lines).strip()
@@ -2042,17 +2062,16 @@ IMAGE_REFERENCE_PLACEHOLDER = "[図表] この資料の該当箇所は画像で�
 
 
 def _trace_reference_text(result: dict) -> tuple:
-    """AI に渡した本文（build_references_block と同じ文字列）を最大 1,200 字で返す。
+    """AI に渡す本文と、その本文から作るトレース用プレビューを返す。
 
-    法令は全文補完した本文をそのまま渡すが、トレースには先頭 1,200 字だけを残し、
-    元の文字数と切り詰めの有無を記録する。
+    AI には最大 RAG_CHUNK_MAX_CHARS 字（法令の全文補完はそれ以上）を渡すが、
+    項目サイズを抑えるためトレースには先頭 1,200 字だけを残す。長さ・切り詰め有無・
+    SHA-256 はすべて、共通の `reference_model_text` が返す実際の生成入力を基準にする。
+    `originalLength` はプレビュー前の生成入力の長さで、検索チャンク原文の長さではない。
     """
-    if '_lawReferenceText' in result:
-        return retrieval_trace_module.model_input_text(result.get('_lawReferenceText') or '')
-    text, truncated, length = retrieval_trace_module.model_input_text(chunk_text(result))
-    if not text:
-        return IMAGE_REFERENCE_PLACEHOLDER, False, 0
-    return text, truncated, length
+    model_input = reference_model_text(result)
+    preview, truncated, length = retrieval_trace_module.model_input_text(model_input)
+    return preview, truncated, length, model_input
 
 
 def _trace_metadata_text(value):
@@ -2130,9 +2149,11 @@ def _trace_candidates(results: list, selected_results: list, excluded_results: l
             'dedupeCount': int((dedupe_counts or {}).get(id(result), 0) or 0),
         }
         if text_source is not None:
-            text, truncated, length = _trace_reference_text(text_source)
+            text, truncated, length, model_input = _trace_reference_text(text_source)
             row.update({'modelInputText': text, 'textTruncated': truncated,
-                        'originalLength': length})
+                        'originalLength': length,
+                        'modelInputSha256': retrieval_trace_module.text_sha256(
+                            model_input)})
         rows.append(row)
     return rows, counts
 
