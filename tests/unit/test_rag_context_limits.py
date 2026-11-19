@@ -108,6 +108,15 @@ def test_total_cap_does_not_change_spec_mode(modules):
         assert all("_modelTextLimit" not in r for r in selected)
 
 
+def test_spec_request_is_normalized_to_normal_so_total_cap_applies(rag_app):
+    # API の mode=spec は handler で normal に正規化される（UI の spec 選択は廃止済み）。
+    # そのため字数の上限は spec 指定の要求にも掛かる。直接呼び出しの spec 分岐とは別経路。
+    mode, _ = rag_app.normalize_mode_and_filters("spec", {})
+    assert mode == "normal"
+    selected = rag_app.select_retrieval_results(_long_results(20, 3000), mode=mode)
+    assert sum(len(rag_app.reference_model_text(r)) for r in selected) == 20000
+
+
 def test_total_cap_not_applied_to_law_selection(rag_app):
     results = _long_results(20, 3000)
     selected = rag_app.select_retrieval_results(results, mode="law")

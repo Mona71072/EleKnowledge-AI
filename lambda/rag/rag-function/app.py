@@ -1927,7 +1927,7 @@ def select_retrieval_results(retrieval_results: list, mode: str = "normal",
     - what Claude sees as references == what API returns as sourceDocuments/citations
     - deduplicate per document and per identical text chunks
     - 通常モードは AI に渡す本文の合計を RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS 字までにする
-      （法令は prepare_law_references が LAW_REFERENCE_MAX_TOTAL_CHARS で、spec は対象外）
+      （法令は prepare_law_references が LAW_REFERENCE_MAX_TOTAL_CHARS で扱う。API の spec は normal に正規化されるため上限の対象）
     """
     selected = _select_before_char_budget(retrieval_results, mode, rank_key)
     if mode in ('spec', 'law'):
