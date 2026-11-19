@@ -214,7 +214,7 @@ s3://eleknowledge-documents/
 4. メタデータフィルター適用
    ↓
 5. Knowledge Base検索（ベクトル検索）
-   ├─ 30 件を取得し、生成に渡すのは最大 20 件（1 資料 4 件・1 件 3,000 字まで。AI に渡す本文の合計は 20,000 字までで、超える分は順位の低いものから外し、境目の 1 件は残り字数まで切り詰める。環境変数 RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS / RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS で変更可。2026-11-13 C1 採用、合計上限は 2026-11-18 追加）
+   ├─ 30 件を取得し、生成に渡すのは最大 20 件（1 資料 4 件・1 件 3,000 字まで。AI に渡す本文の合計は 20,000 字までで、超える分は順位の低いものから外し、境目の 1 件は残り字数まで切り詰める。環境変数 RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS / RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS で変更可。2026-11-13 C1 採用、合計上限は 2026-11-18 追加）。この上限は通常モードの検索経路にかけ、29 秒の壁がないじっくり（深掘り・研究）の経路には掛けない。じっくりを develop に入れるときは、この選別を通るなら、そこで外す。KB の分割（チャンクの長さ）を変えるときは、この上限を見直す（階層チャンクの試算では評価 28 問すべてが 2 万字を超えた）。API の mode=spec は normal に正規化されるため、この上限は spec 指定にも掛かる。法令モードは対象外。
    ↓
 6. Claude 4による回答生成
    ├─ プロンプト: システム指示 + 検索結果 + 履歴 + 質問
