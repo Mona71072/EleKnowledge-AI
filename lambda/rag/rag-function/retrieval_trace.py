@@ -16,8 +16,21 @@ def prompt_version(system_prompt: str) -> str:
     return hashlib.sha256((system_prompt or "").encode("utf-8")).hexdigest()[:12]
 
 
+def text_sha256(text: str) -> str:
+    """Full SHA-256 hex of the exact reference text supplied to the model."""
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
 def model_input_text(text: str):
-    """Match build_references_block's strip and truncation behavior."""
+    """Return the chunk text stored in the trace (strip, then first 1,200 chars).
+
+    The trace keeps only the first MAX_CHUNK_TEXT_CHARS characters to bound the
+    DynamoDB item size. This intentionally differs from build_references_block,
+    which may pass up to 3,000 characters per chunk to the model in normal mode
+    (2026-11-13 C1). The original length is returned so the gap stays visible,
+    and the caller records text_sha256 of the full model input so the supplied
+    text can be verified later against the KB chunk (sourceUri / chunkId).
+    """
     original = (text or "").strip()
     truncated = len(original) > MAX_CHUNK_TEXT_CHARS
     supplied = original[:MAX_CHUNK_TEXT_CHARS].rstrip() + "…" if truncated else original
@@ -107,7 +120,9 @@ def _candidate(source: dict, rank: int) -> dict:
     text = None
     text_truncated = False
     original_length = None
+    model_input_sha256 = None
     if selected:
+        model_input_sha256 = source.get("modelInputSha256")
         if "modelInputText" in source:
             text = source.get("modelInputText")
             text_truncated = bool(source.get("textTruncated", False))
@@ -131,6 +146,7 @@ def _candidate(source: dict, rank: int) -> dict:
         "text": text,
         "textTruncated": text_truncated,
         "originalLength": original_length,
+        "modelInputSha256": model_input_sha256,
     }
 
 

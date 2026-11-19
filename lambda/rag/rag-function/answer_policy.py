@@ -9,7 +9,7 @@ app.py 側のコピーで動作している。app.py の該当ロジックを変
 本モジュールと tests/unit/test_rag_answer_policy.py のパリティテストも同時に
 更新すること。
 """
-from retrieval_policy import chunk_image_b64, chunk_text
+from retrieval_policy import RAG_CHUNK_MAX_CHARS, chunk_image_b64, chunk_text
 
 
 MAX_IMAGE_BLOCKS = 3
@@ -53,7 +53,7 @@ def build_references_block(selected_results: list) -> str:
         return ""
 
     lines = []
-    max_chars_per_chunk = 1200
+    max_chars_per_chunk = RAG_CHUNK_MAX_CHARS
 
     for index, result in enumerate(selected_results, start=1):
         score = result.get("score", 0.0) or 0.0
