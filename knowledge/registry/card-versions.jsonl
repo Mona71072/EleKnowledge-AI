@@ -50,7 +50,7 @@
 {"knowledgeId":"KH-ALL-HYOGO-TRUNK-SW-331","cardVersion":1,"sha256":"4aad55ff93cf269501d03e11d53baeef164a7e9aed85a0816d010be46bce70c7"}
 {"knowledgeId":"KH-ALL-INADEN-ORDER-CODE-279","cardVersion":1,"sha256":"258afab28b0fe2bd2159d2ff2ba13c4b01d8bed24d3e901dbceec773af7dc68b"}
 {"knowledgeId":"KH-ALL-INSPECTION-LOCK-TYPES-270","cardVersion":1,"sha256":"b2d1ee96367ac066eca944a2ee77283944f172046a70e6c0301ae50bb66fba4e"}
-{"knowledgeId":"KH-ALL-INSTALL-TEST-ADJUST-HUB","cardVersion":1,"sha256":"d4d31e25ebb38d02b045060cf840683474e8385c778c09e3afc91cdc7ea6c61d"}
+{"knowledgeId":"KH-ALL-INSTALL-TEST-ADJUST-HUB","cardVersion":2,"sha256":"0edaa1fb0e00e2091b93bc82753fad32653654dfd6ff3e3c46cd4a38eb48dfc1"}
 {"knowledgeId":"KH-ALL-INTERCOM-CMODE-CPD-K-239","cardVersion":1,"sha256":"850e8d218242c80c529e14f0f38662053f664f1ca39261f7a969afc6b2269a70"}
 {"knowledgeId":"KH-ALL-IPHONE-VIB-NOISE-APP-341","cardVersion":1,"sha256":"4b80effa858f38655c3ee77115e6046c291211037e880397d1ce106c9cb301b2"}
 {"knowledgeId":"KH-ALL-ITV-VOUT1-NOISE-323","cardVersion":1,"sha256":"dce04df1b7b59b854247c8ac3c67c5cc827edde0e7e17de66fe8f508e4b26d25"}
@@ -361,7 +361,7 @@
 {"knowledgeId":"KH-VFGLF-GROUP-WIRING-SAVE-MODE-253","cardVersion":1,"sha256":"c2417348263fab85773afa399ab63b2c081558f82c33ca3649c200cc68416be0"}
 {"knowledgeId":"KH-VFGLF-HA-MONITOR-0V-225","cardVersion":1,"sha256":"cb2f31f127d1bfa31d79df332dfe0feb0b859e0528dbcf07bb2ea59d0be94f83"}
 {"knowledgeId":"KH-VFGLF-HOIST-RESOLVER-WIRE-411","cardVersion":1,"sha256":"514f1f151127b8999c0c1933bfb132f69d97824ab612f5390e6e906b2899719f"}
-{"knowledgeId":"KH-VFGLF-ICAN-HALL-BACKUP-417","cardVersion":3,"sha256":"45f33450a809a708fad4d8cd5489d2d5827492183ed5d562d4a7855bb0d5c183"}
+{"knowledgeId":"KH-VFGLF-ICAN-HALL-BACKUP-417","cardVersion":4,"sha256":"4d2946149acc85e5686c1a8c94df7d64f19677abf5fc97552bd180ce0e1eed30"}
 {"knowledgeId":"KH-VFGLF-IND-FLOOR-OFFSET-107","cardVersion":1,"sha256":"74aebcea543300736c3470481e8ea35923cd08cfce3e446b4c61cd8367565879"}
 {"knowledgeId":"KH-VFGLF-INSTALL-FLAG-361","cardVersion":1,"sha256":"6e4bc196077b6ecdb83cbff45ad6700db6f68345be272733f598d0e6961f9da0"}
 {"knowledgeId":"KH-VFGLF-KCD-P1-COMPAT-156","cardVersion":1,"sha256":"52c29d468240559e3aa7b0101870a16c6a011480b0f166dfc360566de93816b1"}

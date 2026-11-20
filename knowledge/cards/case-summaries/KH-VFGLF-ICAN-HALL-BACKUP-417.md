@@ -2,7 +2,7 @@
 knowledge_id: KH-VFGLF-ICAN-HALL-BACKUP-417
 kind: case_summary
 status: draft
-card_version: 3
+card_version: 4
 title: "VFGLFで乗場バックアップができない"
 symptoms:
   - "I-CAN"
@@ -72,7 +72,7 @@ cloud_approval: not_reviewed
 | --- | --- | --- |
 | `a8c15103-95f4-4d08-897a-403d412bffb5:119` | `onenote-bbfe4d1e1e0ed4ed9ede888e.md` | **乗場バックアップ**一般: マルチカー点検時に他号機へ影響させない回路。乗場直電源 DC12V・直伝 DIH/DOH・C-8-S450.1-J P10。2C-2BC / ΣAI 等の群管理通信 |
 
-→ I-CAN 未接続・E30 とは **別問題**。417 の統合回答には **載せない**（将来別カード候補。[onenote-merge-coverage](../validation/onenote-merge-coverage-wave1-2.md)）
+→ I-CAN 未接続・E30 とは **別問題**。417 の統合回答には **載せない**（将来別カード候補。onenote-merge-coverage-wave1-2.md（リポジトリ外で管理））
 
 ## 統合した回答・ノウハウ
 

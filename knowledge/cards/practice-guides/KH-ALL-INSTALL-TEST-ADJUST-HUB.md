@@ -2,7 +2,7 @@
 knowledge_id: KH-ALL-INSTALL-TEST-ADJUST-HUB
 kind: practice_guide
 status: draft
-card_version: 1
+card_version: 2
 title: "据付・試験・調整 — 横断入口（Lists 事例 ↔ 要領・索引）"
 symptoms:
   - "据付"
@@ -117,7 +117,7 @@ source_refs:
 | 種別 | 参照 |
 | --- | --- |
 | INDEX | [§据付・試験・調整](../INDEX.md#据付試験調整横断入口) |
-| OneNote | frontmatter の 5 頁。開き方は [ONENOTE-JUMP.md](../../validation/ONENOTE-JUMP.md)（`:99` は子 content、`:98` `:110` は引用カード） |
+| OneNote | frontmatter の 5 頁。開き方は ONENOTE-JUMP.md（リポジトリ外で管理）（`:99` は子 content、`:98` `:110` は引用カード） |
 | Lists | 各 `list_item_id` カード |
 
 ## 未確認事項
