@@ -257,3 +257,9 @@ $chat_history$
 
 ユーザーの質問: $user_query$
 ```
+
+## 運用監視
+
+> 最終検証: 2026-11-20 — 監視テンプレート（`infrastructure/sam/monitoring-template.yaml` の `KbZeroHit*`）と手順 §5.8 の照合。デプロイ後の動作は未確認
+
+KB 0 件アラームあり（1 件で警告・2 件でインシデント、期間 1 日、全モード）。手順は ops-runbook §5.8
