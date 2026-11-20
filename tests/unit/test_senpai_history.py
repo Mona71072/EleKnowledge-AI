@@ -488,6 +488,20 @@ def test_senpai_detail_ignores_model_type_without_filters_and_in_law_lane():
     assert all("modelType" not in row for row in messages)
 
 
+def test_senpai_detail_strips_retrieval_trace_and_keeps_model_type():
+    """検索トレースは先輩チャット履歴の応答に出さない（通常履歴と同じ）。modelType は残す。"""
+    mod, table = _load_chat_app()
+    messages = _read_detail(mod, table, [
+        _tagged_message(retrievalTrace={"gate": {"selectedCount": 1}, "generation": {}}),
+        _tagged_message(role="assistant", content="回答", queryFilters={"modelType": "AXIEZ-LINKs"},
+                        retrievalTrace={"gate": {"selectedCount": 1}, "generation": {}}),
+    ])
+
+    by_role = {row["role"]: row for row in messages}
+    assert by_role["assistant"]["modelType"] == "AXIEZ-LINKs"
+    assert all("retrievalTrace" not in row for row in messages)
+
+
 def test_senpai_detail_drops_orphan_assistants_and_marks_partial_turns():
     mod, table = _load_chat_app()
     conversation_id = "11111111-1111-4111-8111-111111111111"

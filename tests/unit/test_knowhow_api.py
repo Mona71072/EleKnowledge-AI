@@ -2,6 +2,7 @@
 import hashlib
 import json
 import types
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -445,3 +446,20 @@ def test_knowhow_only_is_validated(rag_app, monkeypatch):
     _knowhow_only(rag_app, monkeypatch)
     for body in ({"query": "かご", "knowhowOnly": True}, {"query": "かご", "includeKnowhow": True, "knowhowOnly": "true"}):
         assert rag_app.handle_rag_request(_event(body), None, 0)["statusCode"] == 400
+
+
+def test_knowhow_only_saves_the_card_ids_it_answered_from(rag_app, monkeypatch):
+    """G10: ノウハウだけで答えた行にも、使ったカードの knowledgeId を残す（通常の回答と同じ）。"""
+    writer = rag_app.save_message_to_dynamodb
+    _knowhow_only(rag_app, monkeypatch)
+    monkeypatch.setattr(rag_app, "save_message_to_dynamodb", writer)
+    table = MagicMock()
+    monkeypatch.setattr(rag_app, "chatlogs_table", table)
+    response = rag_app.handle_rag_request(
+        _event({"query": "かごの走行中振動", "includeKnowhow": True, "knowhowOnly": True}), None, 0)
+    assert response["statusCode"] == 200
+    items = [call.kwargs["Item"] for call in table.put_item.call_args_list]
+    assistant = next(item for item in items if item["role"] == "assistant")
+    user = next(item for item in items if item["role"] == "user")
+    assert assistant["knowhowCardIds"] == ["KH-SYN-001"]
+    assert "knowhowCardIds" not in user

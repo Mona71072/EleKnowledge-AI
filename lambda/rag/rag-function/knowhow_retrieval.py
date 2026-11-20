@@ -353,7 +353,6 @@ def confirm_published(cards: list[dict], *, s3_client=None, now: float | None = 
                 and isinstance(bundle.get("expiresAt"), int) and bundle["expiresAt"] > wall):
             kept.append(card)
     return kept
-    _validated.update(index=None, fingerprint=None)
 
 
 def canonical_index_version(index: dict) -> str:

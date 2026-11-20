@@ -632,6 +632,9 @@ def get_senpai_messages_by_user(user_id: str, conversation_id: str) -> tuple[lis
             model_type = _saved_senpai_model_type(row)
             if model_type:
                 row['modelType'] = model_type
+            # SECURITY: 検索トレース（検索語・候補本文）は利用者向け応答に含めない（設計 §5）。
+            # modelType の取り出しで使うため、その後で外す。
+            row.pop('retrievalTrace', None)
         newest_time = max((row.get('timestamp') or '') for row in rows)
         turn_groups.append((newest_time, key, rows))
 
