@@ -133,6 +133,43 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 
 ---
 
+## POST /rag/query/stream
+
+> 最終検証: 2026-11-20 — `itai` 環境（`rag-stream-itai`、`194f7cb3`）で、単体テスト・同じ質問 30 問の実測・画面からの確認。`develop` へのマージと dev・本番への SAM デプロイは前。設計は [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md)。
+
+`POST /rag/query` と同じ処理を行い、回答を届いた順に返す。スタックのパラメータ `RagStreamingEnabled` が `true` のときだけ存在する（既定は `false`）。
+
+**対象:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。これらは `POST /rag/query` を使う。
+
+**Request:** `POST /rag/query` と同じ（`sessionId`・`query`・`mode`・`filters`・`omitNotices`）。メソッドは POST だけ。
+
+**Response（200）:** `Content-Type: text/event-stream`。1 つのイベントは `event: 名前` と `data: JSON` の 2 行と空行。
+
+| 順 | event | data | 出る時 |
+|---|---|---|---|
+| 1 | `stage` | `{ "key": "accepted", "sessionId" }` | 入力の検査と所有者の確認の直後 |
+| 2 | `context` | `{ "modelFromQuestion" }` | 同上 |
+| 3 | `stage` | `{ "key": "search", "state": "start" }` → `{ "key": "search", "state": "done", "count" }` | 検索の前後。`count` は生成に渡す資料の件数（見つからないときは 0） |
+| 4 | `sources` | `{ "pageCandidates", "sourceDocuments", "citations", "assumptions" }` | 生成の前。回答（`responseType: pages`）のときだけ |
+| 5 | `stage` | `{ "key": "answer", "state": "start" }` | 生成の開始 |
+| 6 | `delta` | `{ "text" }` | 回答本文の続き。何回も届く |
+| 7 | `done` | `POST /rag/query` の 200 の本文と同じ JSON | 保存の後 |
+| — | `error` | `POST /rag/query` の 500 の本文と同じ JSON | 始まった後に失敗した時。`done` の代わり |
+
+- `delta` の `text` を順につないだものは、`done` の `content` と一致する。
+- 聞き返し（`clarify`）と見つからない（`not_found`）は `delta` を送らない。
+- 送るものが無い間は、10 秒おきに空のコメント行（`: ping`）を送る。イベントではない。
+- 入力の誤り・認証の失敗・所有者の不一致は、ストリームを始めずに `POST /rag/query` と同じ 400・401・403・404・409 を返す。
+- 始まった後の失敗は、ステータスが 200 のまま `error` が届く。`done` も `error` も届かずに終わったら、通信が途切れている。
+
+**呼び出し側の決まり**
+
+- 200 が返った後は、同じ質問を自動で送り直さない（サーバーは最後まで走って回答を保存するので、2 回保存される）。途切れたときは、`GET /chat/sessions/{sessionId}/messages` で保存済みの回答を読む。
+- 読み取りを途中でやめても、サーバーの処理は止まらない。回答は保存される。
+- `userId` は ID トークンから決まる。要求の本文の `userId` は使わない（`POST /rag/query` と同じ）。
+
+**ログ:** `rag_request` の 1 行に `streamed: true`・`firstEventMs`・`firstDeltaMs` が付く（`route` は `/rag/query/stream`）。本文と `delta` の中身は出さない。
+
 ## GET /rag/document
 
 > 最終検証: 2026-09-25 — document_open の記録条件・失敗時の継続を #111 実装と照合（未デプロイ。#111 のマージ・デプロイ後に有効）
@@ -201,7 +238,8 @@ CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文�
 
 | event | 主な項目（共通項目に加えて） | 用途 |
 |---|---|---|
-| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
+| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`。ストリーミング（`POST /rag/query/stream`。`itai` 環境のみ、develop マージ前）のときは `streamed`（`true`）・`firstEventMs`・`firstDeltaMs` が付く。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
+| `stream_emit_failed` | `name`（イベントの名前）, `errorType`（例外の種類）。共通項目は付かない | ストリーミングの途中経過を 1 件組み立てられなかった（回答は続ける）。`itai` 環境のみ、develop マージ前 |
 | `rag_error` | `statusCode`（500）, `stage`（retrieve / generate / save / history / `unknown`）, `errorCode`, `exceptionClass`, `errorFingerprint` | 500 の段階と原因。同一原因の集約は `errorFingerprint` で行う |
 | `document_open` | `statusCode`（200）, `documentName` | 資料到達の追跡 |
 | `reformulation` | `statusCode` は `null`（共通項目のみ） | 直前の回答に言い換えの印（`reformulatedAt`）を付けた |
