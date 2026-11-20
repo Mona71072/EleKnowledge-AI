@@ -75,7 +75,7 @@ def test_trace_has_only_design_schema_and_all_required_nested_keys():
     assert set(trace["gate"]) == {
         "responseType", "weak", "scores", "thresholds", "rankKey", "selectedCount", "excludedCounts",
     }
-    assert set(trace["gate"]["excludedCounts"]) == {"model_scope", "dedupe", "below_threshold", "limit"}
+    assert set(trace["gate"]["excludedCounts"]) == {"model_scope", "dedupe", "below_threshold", "limit", "total_chars"}
     assert trace["latencyMs"] == {"total": 100}
 
 
@@ -261,7 +261,7 @@ def test_unselected_candidates_record_reason_and_counts(rag_app):
     assert rows[0]["dedupeCount"] == 2
     assert rows[1]["text"] is None
     assert trace["gate"]["excludedCounts"] == {
-        "model_scope": 1, "dedupe": 2, "below_threshold": 1, "limit": 1}
+        "model_scope": 1, "dedupe": 2, "below_threshold": 1, "limit": 1, "total_chars": 0}
     assert trace["gate"]["thresholds"] == [0.22, 0.3]
     assert trace["gate"]["selectedCount"] == 1
     assert trace["kb"]["kbId"] == "KB1"
