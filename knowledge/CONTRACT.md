@@ -133,6 +133,7 @@ Lists の機種欄は信頼できない（例: VFGH と書かれたカードが�
 - OneNote §3 同期・拡張 hit: `sync_onenote_sections.py` → `lists-onenote-extended-hits.jsonl`。**カード書込は `--apply` のみ**
 - frontmatter 閉じ `---` 修復: `scripts/knowledge/fix_card_frontmatter_closing.py`
 - draft 経由 OneNote: `attach_onenote_from_drafts.py` → `lists-onenote-draft-hits.jsonl`。**カード書込は `--apply` のみ**
+- 上の OneNote 整理スクリプトが作った途中ファイルのうち 10 本（`lists-onenote-*` の draft / extended / residual、`onenote-attach-candidates-title.jsonl`、`onenote-card-audit*`、`onenote-wave61-63-audit.jsonl`、`onenote-page-catalog-summary.json`）も 2026-11-20 に削除した。読むコードが無いため。履歴から戻せる。`lists-onenote-title-hits.jsonl`・`onenote-page-catalog.jsonl`・`onenote-id-index.json`・ジャンプ表・KB 図番候補は、文書から参照されるので残す。
 - `registry/card-versions.jsonl`: `knowledge_id` → `card_version` + 内容 sha256 の台帳（`build-senpai-index.mjs ledger .` が生成。カードを直したら版を上げて再生成）
 - `registry/card-source-links.jsonl`: `knowledge_id` → 上記 `source_refs` の展開
 - `registry/onenote-id-index.json`: 生成物（`scripts/knowledge/build_registry.py`）
