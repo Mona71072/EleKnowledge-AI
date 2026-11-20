@@ -11,6 +11,8 @@
 | `queues/repair/` | frontmatter不正など、回答から隔離 | 使わない |
 | `validation/` | ナビゲーション・更新循環の確認記録 | 運用 |
 
+※ `source-snapshots/`・`drafts/`・`validation/`・`queues/` の実体はリポジトリに含めず、リポジトリ外で管理する（`.gitignore` 済み）。上の表はその前提での説明で、オフライン処理（`scripts/knowledge/`）はローカルに置いた写しを読む。
+
 契約の正本: [CONTRACT.md](./CONTRACT.md)  
 機種・制御方式・Vault 棚: [registry/APPLICABILITY-TAXONOMY.md](./registry/APPLICABILITY-TAXONOMY.md)  
 出典3種・照合手順: [docs/decisions-2026-10-19-knowledge-evidence-sources.md](../docs/decisions-2026-10-19-knowledge-evidence-sources.md)  
