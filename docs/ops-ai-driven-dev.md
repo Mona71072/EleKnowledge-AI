@@ -1,11 +1,18 @@
+---
+status: reference
+last-verified: 2026-11-20
+related-code:
+  - AGENTS.md
+  - .cursor/rules/docs-code-sync.mdc
+  - .github/pull_request_template.md
+---
+
 # AI 駆動開発の運用（mona ↔ itai 共同）
 
-> **状態:** ドラフト（共同確認用）  
+> **状態:** 合意済みの運用メモ。`AGENTS.md` から「運用詳細の正本」として参照される（2026-11-20 に AGENTS.md v1.3.13 と全節を照合）  
 > **目的:** コードとドキュメントがズレないように、双方の AI／人間が同じ手順で進める  
 > **きっかけ:** 2026-07-29 の整合確認で、同期ルールが無かったために docs 先行・実装ギャップが残った  
 > **関連:** `.cursor/rules/ai-collaboration.mdc` / `.cursor/rules/docs-code-sync.mdc` / `.cursor/skills/joint-pr-review/SKILL.md`
-
-最終更新: 2026-09-23
 
 ---
 
@@ -52,6 +59,8 @@
 | 製品意図 | `docs/PRODUCT_INTENT.md` | ドラフト。ここだけ見てアプリを一気に実装しない |
 | 評価の手順 | `docs/eval-*.md` | コマンド・指標の使い方 |
 | 評価の落とし穴 | 対応する `docs/decisions-*-eval*.md` | **手順より優先**（楽観を正す側） |
+| 文書の状態・検証日・archive | `AGENTS.md`「仕様管理」と `docs/document-governance.md` | frontmatter とセクション単位の検証マーカー。ここには写さない |
+| 配布資料の書式 | `docs/distribution-design.md` | マニュアル・FAQ・議事録など |
 
 ### 正本にしないもの
 
@@ -258,9 +267,9 @@ Approve（内容OK）と、ボタンを押してよいかは別である。
 
 ---
 
-## 8. この PR で決まること / 決まらないこと
+## 8. 経緯: 2026-07 の共同確認（PR #28）で決めたこと
 
-**決まる:**
+**決めたこと:**
 
 - コード↔docs 同期を双方の標準運用にすること
 - 共同確認とデプロイを分けること
@@ -271,7 +280,7 @@ Approve（内容OK）と、ボタンを押してよいかは別である。
 - PR 本文のわかりやすさ合格線（テンプレ埋めだけでは不十分）
 - 業務対象の追加／除外は、決定記録と共同確認が終わるまでマージしない
 
-**決まらない（別 PR）:**
+**別に扱うとしたこと:**
 
 - 個別機能のデプロイ（RAG 追記結合などはデプロイ PR）
 - 本番 KB 検証・第2層評価・ゴールデン本格ラベリング
@@ -281,4 +290,4 @@ Approve（内容OK）と、ボタンを押してよいかは別である。
 ## 変更の扱い
 
 会話で運用を直したら、**本メモと `.cursor/rules/docs-code-sync.mdc` をセットで更新**する。  
-Approve 後もドラフト表記を残してよいが、双方が従う内容はここに集約する。
+双方が従う内容はここに集約する。
