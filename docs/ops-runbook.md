@@ -60,6 +60,8 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-rag-throttles** / **P1-chat-throttles** / **P1-login-throttles** | Lambda 同時実行の上限 | CloudWatch Lambda メトリクス `ConcurrentExecutions` | 同時利用が想定（20 人）を超えた。アカウントの同時実行上限を確認 |
 | **P1-rag-duration-max** | 1 回の RAG が 25 秒超（API Gateway の 29 秒制限の手前） | 保存クエリ `rag-slow-requests` | Bedrock の遅延。利用者には 504 が出た可能性。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
 | **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない） | 同上の保存クエリ | 5XX アラームと同時に鳴るのが普通。単独で鳴ったらログ本文を読む |
+| **P2-warning-kb-zero-hit**（未デプロイ・監視スタック） | 検索の not_found（KB 検索 0 件を含む、全モード）が 1 日に 1 件以上 | rag の `rag_request` 行（`responseType`・`mode`）。手順は §5.8 | 早期警告。KB の切替・同期の状態を §5.8 の順で確認 |
+| **P1-kb-zero-hit**（未デプロイ・監視スタック） | 同じ not_found が 1 日に 2 件以上 | 同上。保存クエリ `rag-error-lines` も見る | KB の切替・同期失敗・Retrieve 権限。§5.8 の順で確認 |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
 | P2-rag-duration-p90 | 15 分間の p90 が 20 秒超 | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
@@ -147,6 +149,19 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 3. 正常に読めた用語集の差し替えも同じで、コンテナが入れ替わるまで古い版が使われる。反映したいときは 2. と同じく入れ替える。
 4. 確認は、ログの `glossary loaded version=... aliases=...` の版と件数、または検索トレースの `glossary.version` と `matchedIds`（項目 ID のみ。説明文は残らない）で行う。
 5. 用語集を無効にするときは `GlossaryBucket` または `GlossaryKey` を空にして更新する（S3 にも触らない）。
+
+### 5.8 KB 0 件アラーム（P2 警告 / P1 インシデント）
+
+- 意味: 検索の回答が `responseType=not_found` になった件数を 1 日（86400 秒）で数える。**1 件以上で P2 警告**（件名 `P2-warning-kb-zero-hit`）、**2 件以上で P1 インシデント**（件名 `P1-kb-zero-hit`）。全モード（通常検索と法令モード）を数える。not_found は「検索 0 件」だけでなく「弱い検索ゲートで根拠が足りない」も含む。エラーではないため 5XX のアラームは鳴らない（2026-11-19 の KB 切替では、これが約 2 時間気づかれなかった原因）。
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`（MetricFilter `KbZeroHitFilter`、Alarm `KbZeroHitWarningAlarm` / `KbZeroHitAlarm`）。通知先は既存の `AlertTopic`（メール購読）の 1 つだけ。件名はアラーム名で区別する
+- 数える元: rag の `rag_request` 行の `responseType`（`lambda/rag/rag-function/telemetry.py`）。メトリクス `EleKnowledge/Rag` の `KbNotFoundRequests`。閾値はパラメータ `KbZeroHitWarningThreshold`（既定 1）と `KbZeroHitIncidentThreshold`（既定 2）。期間は 1 日で固定
+- 最初の確認（上から順に）:
+  1. 直近の `rag_request` 行で `responseType` が `not_found` に偏っているか。質問の内容は見ず、件数と `mode` だけを見る
+  2. スタックのパラメータ `KnowledgeBaseId` と、共有 KB の現在の ID が一致するか（SSM `/eleknowledge/dev/knowledge-base-id` の値も比べる）。KB を切り替えたのに RAG 側を更新していない、または逆の場合がある
+  3. `rag-error-lines` の保存クエリで Retrieve 系のエラー（`stage=retrieve`）が出ていないか。出ていれば権限・KB 状態を確認
+  4. KB のデータソース同期が直近で失敗していないか（Bedrock コンソールの Knowledge Base → データソース）
+- 対処: 原因が KB ID の不一致なら、スタックの `KnowledgeBaseId` を正しい ID に戻して再デプロイ（§8 のロールバック手順に準じる）。同期失敗なら同期を再実行する。業務上の判断（対象資料の追加・除外）が絡む場合は勝手に KB を切り替えず、関係者で決める
+- 既知の限界: 件数だけで判定する。平日の日中に業務上の答えにくい質問が 1 日に 2 件続くと、誤検知しうる。件数と比率（総質問数に対する割合）を組み合わせる改善は後続課題。閾値は見直しの対象（誤検知が増えたらパラメータで上げる）
 
 ## 6. データ保全と保持期間
 

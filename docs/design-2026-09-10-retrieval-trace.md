@@ -68,7 +68,8 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
   "gate": {"responseType": "pages", "weak": false, "scores": [],
            "thresholds": [], "rankKey": "score", "selectedCount": 5,
            "excludedCounts": {"model_scope": 0, "dedupe": 0,
-                              "below_threshold": 0, "limit": 0}},
+                              "below_threshold": 0, "limit": 0,
+                              "total_chars": 0}},
   "candidates": [                       // 上位最大 30 件。上限は定数化
     {"rank": 1, "sourceUri": "s3://…/x.pdf", "documentName": "x.pdf",
      "pageNumber": 12, "chunkId": "…", "score": 0.61, "rerankScore": null,
@@ -140,6 +141,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 | `gate.excludedCounts.dedupe` | integer | はい | `0` |
 | `gate.excludedCounts.below_threshold` | integer | はい | `0` |
 | `gate.excludedCounts.limit` | integer | はい | `0` |
+| `gate.excludedCounts.total_chars` | integer | はい | `0` |
 | `candidates` | array of object | はい | `[]` |
 | `candidates[].rank` | integer | はい | 記録時の順位 |
 | `candidates[].sourceUri` | string \| null | はい | `null` |
@@ -181,7 +183,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 
 `glossary` は社内の用語集（2026-11-13 追加。`docs/decisions-2026-11-12-issue-focus.md` 10 章 順 3）の照合結果で、通常モードだけで記録する。用語集の中身は社内データのため S3 の 1 オブジェクトに置き、トレースには版と項目 ID・前後の検索語だけを残す（説明文は残さない）。
 
-`excludedBy` は `model_scope` / `below_threshold` / `limit` を記録し、重複候補は次節の規則により候補配列には入れない。全候補を保持できない場合も理由別件数は `gate.excludedCounts` に残し、候補配列の上限超過は `truncatedTrace` と `truncationReason` に記録する。
+`excludedBy` は `model_scope` / `below_threshold` / `limit` / `total_chars` を記録し、重複候補は次節の規則により候補配列には入れない。全候補を保持できない場合も理由別件数は `gate.excludedCounts` に残し、候補配列の上限超過は `truncatedTrace` と `truncationReason` に記録する。
 
 `searchAttempts` は実行された Retrieve ごとに検索語・検索方式・フィルタ・スコープ・件数・時間を持つ。固定の `count1/count2` や `usedAbbrevExpansion` は置かない。`rewrite` / `rerank` は実効設定と適用・スキップ・フォールバック結果を記録する。`gate` は応答種別、弱検索の判定材料、閾値、ランクキー、選別数を持つ。質問本文は複製せず、user メッセージへの参照と必要な `composedQuery` のみを保存する。
 
@@ -239,7 +241,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 
 > 最終検証: 2026-11-12 — develop `bea56ee7` の `select_retrieval_results`・`is_weak_retrieval`・`merge_retrieval_results` の照合
 
-- `excludedBy`: 機種スコープ・機種指定で落とした候補は `model_scope`。それ以外で選ばれなかった候補は、選別の最低スコア（normal 0.3、spec 0.2）未満なら `below_threshold`、以上なら `limit`（文書ごとの上限・同一本文・全体上限）。閾値は選別処理と同じ関数から取り、トレース側に直書きしない
+- `excludedBy`: 機種スコープ・機種指定で落とした候補は `model_scope`。それ以外で選ばれなかった候補は、選別の最低スコア（normal 0.3、spec 0.2）未満なら `below_threshold`、以上なら、AI に渡す本文の合計上限（通常モードの `RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS`、既定 20,000 字）で外れたものは `total_chars`、それ以外は `limit`（文書ごとの上限・同一本文・件数の上限）。上限を超える境目の 1 件は残り字数まで切り詰めて採用し（`originalLength`・`modelInputSha256` は切り詰め後の本文で計算）、それより下位が `total_chars` になる。閾値は選別処理と同じ関数から取り、トレース側に直書きしない
 - `gate.thresholds`: `[弱い検索の上位スコア閾値 0.22, 選別の最低スコア]`
 - `gate.excludedCounts.dedupe`: 2 回の検索（初回・略語展開）と同一検索内の重複を統合して落とした件数。残した候補の `dedupeCount` にも入れる
 - not_found: 生成モデルに何も渡さないため `selected` は全件 false、`selectedCount` は 0（画面に出す低信頼の手がかり 2 件は `pageCandidates` に残る）
@@ -256,7 +258,7 @@ assistant メッセージ項目に属性 `retrievalTrace`（Map）を追加す�
 
 1. `time.perf_counter()` で retrieve（`retrieve_for_normal_query` 2 回分）と generate（`invoke_model`）を計測
 2. `generate_response_with_claude` が `usage` と `stop_reason` を返せるように、戻り値を `(text, meta)` に変更（呼び出し側 1 か所）。`extract_response_text` は develop にマージ済みの #90 の変更を使う
-3. `query_knowledge_base` と後続のマージ・選別を段階ごとに追跡する。①機種スコープ post-filter で落とした候補は `excludedBy="model_scope"` として候補に残す。②マージ前の重複候補は `candidates[]` に含めず、重複を統合した採用側候補の `dedupeCount` に落とした件数を加算する。③選別時は閾値未満を `excludedBy="below_threshold"`、文書別上限または全体上限で落としたものを `excludedBy="limit"` とする。各段階で `gate.excludedCounts` の該当理由（`model_scope` / `dedupe` / `below_threshold` / `limit`）を加算し、マージ前重複の総数も `dedupe` に残す。これらの候補はトレースにだけ載せ、UI と生成には渡さない。トレース候補の上限で個別項目を収録できない場合も理由別件数を失わない
+3. `query_knowledge_base` と後続のマージ・選別を段階ごとに追跡する。①機種スコープ post-filter で落とした候補は `excludedBy="model_scope"` として候補に残す。②マージ前の重複候補は `candidates[]` に含めず、重複を統合した採用側候補の `dedupeCount` に落とした件数を加算する。③選別時は閾値未満を `excludedBy="below_threshold"`、文書別上限または件数の上限で落としたものを `excludedBy="limit"`、通常モードの本文合計上限で落としたものを `excludedBy="total_chars"` とする。各段階で `gate.excludedCounts` の該当理由（`model_scope` / `dedupe` / `below_threshold` / `limit` / `total_chars`）を加算し、マージ前重複の総数も `dedupe` に残す。これらの候補はトレースにだけ載せ、UI と生成には渡さない。トレース候補の上限で個別項目を収録できない場合も理由別件数を失わない
 4. #137 の `maybe_rewrite_search_query` と rerank 呼び出しを計測対象にし、各関数の戻り値に検索語／候補だけでなく trace 用 metadata（有効状態、`applied` / `skipped` / `fallback` の結果、理由、モデル ID、API 呼び出し回数、経過時間）を付ける。呼び出し側でこの metadata を回収し、`rewrite` / `rerank` に保存する。無効、履歴不足、期限不足、対象候補なし、例外時の fallback など、呼び出しを行わない・適用しない経路にも理由を設定する。費用集計のトークン対象は生成のみとし、書き換え・リランクはトークン数が返らないため、費用に含めず呼び出し回数と時間だけを記録する
 5. `build_retrieval_trace(...)` を新設し、`save_message_to_dynamodb(..., retrieval_trace=...)` に渡す。`requestId` に API Gateway event の実装値 `apiRequestId` を保存し、§5 のログ相関に使う
 6. CloudWatch Logs の項目・禁止項目・相関 ID は [RAG 運用ログ契約](./features/development/rag-observability-contract.md) に従う。CloudWatch に `sessionId` / `messageId` / `sub` / 本文 / 検索語を出さず、契約上の `requestId`（実装では `apiRequestId`）で相関する

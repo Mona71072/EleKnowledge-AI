@@ -128,6 +128,16 @@ Parameters:
   RagDurationMaxThresholdMs:
     Type: Number
     Default: 25000
+  KbZeroHitWarningThreshold:
+    Type: Number
+    Default: 1
+    MinValue: 1
+    Description: not_found requests (all modes, KB 0 件を含む) within one day that raise the P2 warning alarm
+  KbZeroHitIncidentThreshold:
+    Type: Number
+    Default: 2
+    MinValue: 1
+    Description: not_found requests (all modes, KB 0 件を含む) within one day that raise the P1 incident alarm
 
 Conditions:
   HasSecondaryEmail: !Not [!Equals [!Ref AlertEmailSecondary, '']]
@@ -937,6 +947,72 @@ Resources:
       Period: 300
       EvaluationPeriods: 1
       Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # ------------------------------------------------------------------
+  # KB 0 件（検索が 0 件続く）の検知
+  # WHY: 2026-11-19 の KB 切替では検索が 0 件になってもエラーにならず、5XX・エラー行のアラームは
+  # 鳴らなかった。rag_request 行の responseType=not_found（弱い検索ゲート。0 件を含む）を、
+  # 全モード（normal / law）で数える。1 日（86400 秒）で 1 件なら警告（P2）、2 件以上ならインシデント（P1）。
+  # 通知先は AlertTopic 1 つだけ（警告用の別トピックはテンプレートに無い）。件名はアラーム名で区別する。
+  # 件数だけで判定する。「件数 AND 比率」は総数のフィルタと metric math が要るため後続課題。
+  # ------------------------------------------------------------------
+  KbZeroHitFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.responseType = "not_found" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Rag
+          MetricName: KbNotFoundRequests
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  KbZeroHitWarningAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P2-warning-kb-zero-hit
+      AlarmDescription: "【警告】検索の not_found（0 件を含む、全モード）が 1 日に閾値以上。インシデント未満の早期警告。→ 最初に見る場所: ランブック §5.8"
+      Namespace: !Sub ${ProjectName}/Rag
+      MetricName: KbNotFoundRequests
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      Threshold: !Ref KbZeroHitWarningThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  KbZeroHitAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P1-kb-zero-hit
+      AlarmDescription: "【インシデント】検索の not_found（0 件を含む、全モード）が 1 日に閾値以上。KB の切替・同期失敗の疑い。→ 最初に見る場所: ランブック §5.8"
+      Namespace: !Sub ${ProjectName}/Rag
+      MetricName: KbNotFoundRequests
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      Threshold: !Ref KbZeroHitIncidentThreshold
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]

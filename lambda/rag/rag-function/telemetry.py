@@ -69,6 +69,20 @@ def route_of(event) -> str:
     return context.get('resourcePath') or (event or {}).get('resource') or ''
 
 
+def request_mode_of(event) -> str:
+    """rag_request 行の mode。law だけ区別し、それ以外は normal に丸める（利用者の値はそのまま出さない）。
+
+    law（法令モード）と通常検索の not_found を CloudWatch 側で分けるための項目。
+    """
+    raw = (event or {}).get('body')
+    try:
+        body = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        body = None
+    mode = body.get('mode') if isinstance(body, dict) else None
+    return 'law' if mode == 'law' else 'normal'
+
+
 def elapsed_ms(started_at: float) -> int:
     return int((time.perf_counter() - started_at) * 1000)
 
@@ -140,6 +154,7 @@ def log_request(event, response: dict, started_at: float) -> None:
             **common_fields('rag_request', request_id=request_id_of(event), route=route_of(event),
                             status_code=status, started_at=started_at),
             'responseType': body.get('responseType'),
+            'mode': request_mode_of(event),
             'pageCandidates': len(body.get('pageCandidates') or []),
             'sourceDocuments': len(body.get('sourceDocuments') or []),
             'priorityExpanded': body.get('priorityExpanded'),

@@ -65,7 +65,11 @@ def build_references_block(selected_results: list) -> str:
         model_type = metadata.get("model_type", "") or ""
 
         text = chunk_text(result).strip()
-        if len(text) > max_chars_per_chunk:
+        budget = result.get("_modelTextLimit")
+        if budget is not None:
+            if len(text) > budget:
+                text = text[:max(budget - 1, 0)].rstrip() + "…"
+        elif len(text) > max_chars_per_chunk:
             text = text[:max_chars_per_chunk].rstrip() + "…"
 
         header_parts = [

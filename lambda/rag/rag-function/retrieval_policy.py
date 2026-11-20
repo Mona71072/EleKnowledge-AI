@@ -21,8 +21,13 @@ PAGE_NUMBER_META_KEYS = KB_PROFILE.page_number_keys
 RAG_NORMAL_SELECT_LIMIT = int(os.environ.get('RAG_NORMAL_SELECT_LIMIT', '20'))
 RAG_NORMAL_MAX_CHUNKS_PER_DOC = int(os.environ.get('RAG_NORMAL_MAX_CHUNKS_PER_DOC', '4'))
 RAG_CHUNK_MAX_CHARS = int(os.environ.get('RAG_CHUNK_MAX_CHARS', '3000'))
-if min(RAG_NORMAL_SELECT_LIMIT, RAG_NORMAL_MAX_CHUNKS_PER_DOC, RAG_CHUNK_MAX_CHARS) <= 0:
-    raise ValueError('RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS must be positive')
+# 通常モードで AI に渡す参照本文の合計字数の上限（法令モードの LAW_REFERENCE_MAX_TOTAL_CHARS と同じ 20,000 字）。
+RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS = int(os.environ.get('RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS', '20000'))
+if min(RAG_NORMAL_SELECT_LIMIT, RAG_NORMAL_MAX_CHUNKS_PER_DOC, RAG_CHUNK_MAX_CHARS,
+       RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS) <= 0:
+    raise ValueError('RAG_NORMAL_SELECT_LIMIT / RAG_NORMAL_MAX_CHUNKS_PER_DOC / RAG_CHUNK_MAX_CHARS / '
+                     'RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS must be positive')
+IMAGE_REFERENCE_PLACEHOLDER = "[図表] この資料の該当箇所は画像です。添付画像を参照してください。"
 
 
 def chunk_text(result: dict) -> str:
@@ -82,7 +87,51 @@ def extract_page_number(metadata: dict):
 def select_retrieval_results(
     retrieval_results: list, mode: str = "normal", rank_key: str = None
 ) -> list:
-    """Apply the current score, per-document, and total-result limits."""
+    """Apply the current score, per-document, total-result and (normal mode) total-character limits."""
+    selected = _select_before_char_budget(retrieval_results, mode, rank_key)
+    if mode == "spec":
+        return selected
+    return apply_reference_char_budget(selected)[0]
+
+
+def reference_text_length(result: dict) -> int:
+    """AI に渡す 1 件分の本文の長さ（answer_policy.build_references_block と同じ切り詰め）。"""
+    text = chunk_text(result).strip()
+    if len(text) > RAG_CHUNK_MAX_CHARS:
+        text = text[:RAG_CHUNK_MAX_CHARS].rstrip() + "…"
+    return len(text) if text else len(IMAGE_REFERENCE_PLACEHOLDER)
+
+
+def apply_reference_char_budget(selected: list) -> tuple:
+    """順位の高い順に本文を積み、合計が上限を超えたところで止める。(採用, 外した) を返す。
+
+    上限を超える 1 件は残り字数まで切り詰め（`_modelTextLimit` を持つコピー）、それより
+    下位は外す。1 件目は常に残る。app.py と同じ挙動（パリティテストあり）。
+    """
+    kept, dropped, used, full = [], [], 0, False
+    for result in selected:
+        remaining = RAG_NORMAL_REFERENCE_MAX_TOTAL_CHARS - used
+        if full or remaining <= 0:
+            full = True
+            dropped.append(result)
+            continue
+        length = reference_text_length(result)
+        if length > remaining:
+            full = True
+            if not chunk_text(result).strip():
+                dropped.append(result)
+                continue
+            result = {**result, "_modelTextLimit": remaining, "_sourceResultId": id(result)}
+            length = remaining
+        kept.append(result)
+        used += length
+    return kept, dropped
+
+
+def _select_before_char_budget(
+    retrieval_results: list, mode: str = "normal", rank_key: str = None
+) -> list:
+    """Score, per-document, duplicate and count limits (before the character budget)."""
     if not retrieval_results:
         return []
 
