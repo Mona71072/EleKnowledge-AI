@@ -35,11 +35,6 @@ jobs:
           AWS_DEFAULT_REGION: ap-northeast-1
           AWS_REGION: ap-northeast-1
         run: python -m pytest tests/unit -q
-      - name: Run DynamoDB integration tests with synthetic data
-        env:
-          AWS_DEFAULT_REGION: ap-northeast-1
-          AWS_REGION: ap-northeast-1
-        run: python -m pytest tests/integration -q
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -48,6 +43,11 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+      - name: Run DynamoDB integration tests with synthetic data
+        env:
+          AWS_DEFAULT_REGION: ap-northeast-1
+          AWS_REGION: ap-northeast-1
+        run: python -m pytest tests/integration -q
       # フロントの純粋ロジック（src/lib/*.mjs）の node:test。YAML 解析などの依存を使うため npm ci の後に実行する。
       # ディレクトリ指定は Node の版によって解釈が変わるため、ファイルをグロブで明示する
       - name: Run frontend logic tests

@@ -53,7 +53,12 @@ def test_index_from_published_versions_passes_the_lambda_checks(env, planned, tm
 
     root = tmp_path / 'root'
     root.mkdir()
-    subprocess.run(['node', BUILDER, 'build-published', str(root), str(out)], check=True, capture_output=True)
+    build_result = subprocess.run(
+        ['node', BUILDER, 'build-published', str(root), str(out)],
+        capture_output=True,
+        text=True,
+    )
+    assert build_result.returncode == 0, f'{build_result.stdout}\n{build_result.stderr}'
     index = retrieval.parse_index((root / '.private-knowhow/index-published.json').read_bytes())
     assert {card['knowledgeId'] for card in index['cards']} == {row['knowledgeId'] for row in chosen}
     assert {card['sha256'] for card in index['cards']} == {row['rawSha256'] for row in chosen}

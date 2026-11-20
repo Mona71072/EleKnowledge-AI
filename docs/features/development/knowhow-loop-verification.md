@@ -6,6 +6,8 @@ related-code:
   - tests/unit/test_loop_metrics.py
   - lambda/rag/rag-function/app.py
   - lambda/rag/rag-function/telemetry.py
+  - tests/integration/test_knowhow_published_index.py
+  - .github/workflows/ci.yml
   - lambda/chat/chat-management/app.py
   - lambda/metrics/aggregator/app.py
   - lambda/knowledge/common-knowledge/service.py
@@ -173,6 +175,21 @@ related-code:
 | 判定 B（内容の正しさ）の確認者と方法 | 未記入 |
 | 週次の表（週ごとに §4.1 の出力を転記） | 未記入 |
 | 試行中に見つけた利用上の問題 | 未記入 |
+
+### 内部開発PCでのCI修正確認（2026-11-20）
+
+> 最終検証: 2026-11-20 — PR #240 のCI依存順と索引検査をローカルで部分確認。Linux CI・Pythonテストは未確認。
+
+- CI修正: `npm ci` を統合テストより前へ移動し、統合テストが呼ぶ索引ビルダーの依存を解決できるようにした。失敗時はビルダーの stdout / stderr を pytest に表示する。
+- 確認済み: workflow YAML の構文と npm 導入順、`node scripts/knowledge/build-senpai-index.mjs check .`（398/398）、`git diff --check`。
+- このPCで未確認: Python が利用できないため、`python -m pytest tests/unit -q` と `python -m pytest tests/integration -q` は未実行。Linux GitHub Actions の全結果も未確認。
+- Windows上の `node --test frontend/tests/*.test.mjs` は697成功・5失敗・1 skip。失敗は Python 実行エイリアスなし、symlink作成権限、POSIX `/var/tmp` 前提、CRLF/LF差によるもの。Linux CIでの結果と混同しない。
+- 別の開発PCで次を実行し、結果を記録すること:
+
+  ```bash
+  python -m pytest tests/unit -q
+  python -m pytest tests/integration -q
+  ```
 
 ## 9. 関連
 
