@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date
@@ -247,7 +248,30 @@ def classify_lists(
     return matched_lists, unmatched_lists, duplicate_list_matches
 
 
+def check_inputs(drafts: Path, lists_snapshot: Path, onenote_dir: Path) -> None:
+    """入力が無い・0 件なら FileNotFoundError ではなく案内を出して終了コード 1 で止める。"""
+    if not lists_snapshot.is_file():
+        _stop(f"{_rel(lists_snapshot)} が見つかりません。リポジトリ外の写しを置いてから実行してください")
+    if not onenote_dir.is_dir() or not list(onenote_dir.glob("onenote-*.md")):
+        _stop(f"{_rel(onenote_dir)} が見つかりません（または 0 件です）。リポジトリ外の写しを置いてから実行してください")
+    if not drafts.is_dir() or not [p for p in drafts.glob("*.md") if not p.name.startswith("IMPORT")]:
+        _stop(f"{_rel(drafts)} が見つかりません（または 0 件です）。リポジトリ外の写しを置いてから実行してください")
+
+
+def _rel(path: Path) -> str:
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _stop(message: str) -> None:
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
+
+
 def main() -> None:
+    check_inputs(DRAFTS, LISTS_SNAPSHOT, ONENOTE_DIR)
     draft_paths = [p for p in DRAFTS.glob("*.md") if not p.name.startswith("IMPORT")]
     list_id_to_records = build_list_id_map(include_source_id_suffix=True)
     list_id_to_records_primary = build_list_id_map(include_source_id_suffix=False)

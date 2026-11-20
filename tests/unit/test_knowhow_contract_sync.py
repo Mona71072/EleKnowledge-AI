@@ -186,6 +186,8 @@ def test_verified_conflicting_card_is_dropped_by_model_filter_and_unverified_is_
 
 
 def test_scope_review_queue_is_fresh(tmp_path):
+    if not QUEUE_FILE.exists():
+        pytest.skip("knowledge/queues はリポジトリ外で管理（手元に置いたときだけ検査）")
     out = tmp_path / "QUEUE.md"
     subprocess.run([sys.executable, str(QUEUE_SCRIPT), "--output", str(out)], check=True,
                    capture_output=True, cwd=ROOT)

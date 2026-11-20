@@ -73,7 +73,7 @@ Lists の機種欄は信頼できない（例: VFGH と書かれたカードが�
 - `verified` のカードは、上の4キーのどれかに**認識できる機種名か `全エレ機種` / `全エス機種`** が1つ以上必要。誤字（例: `AXEIZ`）だけだと機種フィルタが何も判定できず、確認が無効になるため、`check` / ビルドが失敗し、認識される値の一覧を表示する。認識される機種名は UI の機種キーと同じ **AXIEZ / AXIEZ-LINKs / NEXCUBE / メルシティ / メルワイド / エスカレーター**（別名: `AXIEZ(KE-WF・KE-HF)`、駅舎エレ、`Nexcube Limited`、特注機械室レスエレベーター、`MELCITY`、`MELWIDE`、アクシーズ、`LINKs`・アクシーズリンクス・リンクス、ネクスキューブ、escalator。`MELCITY`・`MELWIDE` とカタカナ・`LINKs` は 2026-11-12 に追加）。**AXIEZ と AXIEZ-LINKs は別の機種**として扱われる（AXIEZ を選んでも AXIEZ-LINKs だけのカードは除外される）。
 - `scope_verified_at` は実在する日付で、**本日（UTC）より後は不可**。
 - 3 つのキーは検索スコアにも検索語にも使われない。
-- 確認手順: 原情報（Lists / OneNote / KB）で適用範囲を確かめ、`model_scope` を直してから 3 キーを記入する。直し方は [APPLICABILITY-TAXONOMY.md](registry/APPLICABILITY-TAXONOMY.md) の「適用範囲の訂正」、確認待ちの一覧は [queues/scope-review/QUEUE.md](queues/scope-review/QUEUE.md)。
+- 確認手順: 原情報（Lists / OneNote / KB）で適用範囲を確かめ、`model_scope` を直してから 3 キーを記入する。直し方は [APPLICABILITY-TAXONOMY.md](registry/APPLICABILITY-TAXONOMY.md) の「適用範囲の訂正」、確認待ちの一覧は queues/scope-review/QUEUE.md（リポジトリ外で管理）。
 
 ### カードの保守規則（`check` が検査する）
 
@@ -166,7 +166,7 @@ frontmatter がパース不能な draft は `queues/repair/MANIFEST.md` に載�
 
 ## OneNote ジャンプ（回答の開き方）
 
-正本: [validation/ONENOTE-JUMP.md](validation/ONENOTE-JUMP.md)。生成: `scripts/knowledge/build_onenote_jump_index.py` → `registry/onenote-jump-index.jsonl` / `registry/card-onenote-jumps.jsonl`。
+正本: validation/ONENOTE-JUMP.md（リポジトリ外で管理）。生成: `scripts/knowledge/build_onenote_jump_index.py` → `registry/onenote-jump-index.jsonl` / `registry/card-onenote-jumps.jsonl`。
 
 | `answer_mode` | EleKnowledge で開くもの |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 法令系（Lists / OneNote よく使うテーマ）: [registry/LAW-FREQUENT-THEMES.md](../registry/LAW-FREQUENT-THEMES.md)（Wave1–23）
 
-AI は **symptoms** と **machine_room（MRL/MR）/ guide_systems / door_* / 制御 / 機種略称**（[APPLICABILITY-TAXONOMY.md](../registry/APPLICABILITY-TAXONOMY.md)）で絞り、本文は **ソース要約 → 統合回答** の順。テンプレ: [TEMPLATE.md](./TEMPLATE.md)。OneNote を開く順: [ONENOTE-JUMP.md](../validation/ONENOTE-JUMP.md)。
+AI は **symptoms** と **machine_room（MRL/MR）/ guide_systems / door_* / 制御 / 機種略称**（[APPLICABILITY-TAXONOMY.md](../registry/APPLICABILITY-TAXONOMY.md)）で絞り、本文は **ソース要約 → 統合回答** の順。テンプレ: [TEMPLATE.md](./TEMPLATE.md)。OneNote を開く順: ONENOTE-JUMP.md（リポジトリ外で管理）。
 
 ## エレベーター — 制御方式別
 
@@ -659,11 +659,11 @@ NEXWAY 表記の品質確認は [KH-NEXCUBE-VFGH-QC-HUB](./practice-guides/KH-NE
 | 415 | [KH-ELENAVI-ELSGW-PUTTY-NET-415](./practice-guides/KH-ELENAVI-ELSGW-PUTTY-NET-415.md) | ELSGW IP / PuTTY |
 | 336 | [KH-ELENAVI-ISSUES-INDEX-336](./practice-guides/KH-ELENAVI-ISSUES-INDEX-336.md) | 不具合まとめ索引 |
 
-その他 Vault `ESC_*` — 未カード化。[u形 catalog](../drafts/u形エスカレーター_機種一覧.md)
+その他 Vault `ESC_*` — 未カード化。u形 catalog（リポジトリ外で管理）
 
 ## ソース突合・Wave
 
-- Lists / OneNote: [snapshot-crosswalk-wave1-2.md](../validation/snapshot-crosswalk-wave1-2.md)
-- KB filename: [kb-ref-status-wave1-2.md](../validation/kb-ref-status-wave1-2.md)
-- Wave ログ: [W1](../source-snapshots/RECONCILE-WAVE1.md) … [W67](../source-snapshots/RECONCILE-WAVE67.md) — [ROADMAP](../validation/RECONCILE-ROADMAP.md) / 合格線 [CHECKLIST](../validation/CARD-RULES-CHECKLIST.md)
+- Lists / OneNote: snapshot-crosswalk-wave1-2.md（リポジトリ外で管理）
+- KB filename: kb-ref-status-wave1-2.md（リポジトリ外で管理）
+- Wave ログ: W1（リポジトリ外で管理） … W67（リポジトリ外で管理） — ROADMAP（リポジトリ外で管理） / 合格線 CHECKLIST（リポジトリ外で管理）
 - Lists §→カード: [list-item-to-card.jsonl](../registry/list-item-to-card.jsonl)（`build_registry.py`）

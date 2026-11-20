@@ -26,7 +26,7 @@ related-code:
 | **制御方式** | 制御プラットフォーム（VFGH, VFGLB-K, VFGLF …） | 同上 + 制御エラー参照ページ |
 | **走行・据付系（guide_systems 等）** | **ローラーガイド**／ガイドシュー／吊り系など、機種名と独立した機械適用 | 図面・据付要須・現場メモ（例: `現場_ガイドシュー異音対策参照`）。Lists 1件だけでは他機種へ拡張断定しない |
 | **ドア大分類（door_families）** | **L型 / K型** — ドア機構の大きな分け（Lists「L型ドア」「K型ドア」、OneNote 総点・OLT/CLT 注意）。**機種略称（CM-MA 等）や Lists Model とは別** | Lists 本文（例: list 72 **K型ドア**、242 **L型ドア**）。OneNote（L型/K型の検査间隙・LED 調整注意） |
-| **ドア型式（door_types）** | **品目表・Lists のドア型名** — **LV5K / LV6K / LV0K** 系列、**KV4K-3（KV4）** 等の戸閉装置型名、**CO/2S/SS** 表記、**気配りドア付** | Lists **本文・Notes**（`ドアタイプがLV5K-2S`、432 の LV5K-CO/2S）。Vault [ELV_戸の種類_参照記録.md](../drafts/ELV_戸の種類_参照記録.md)（KV/K4 型名）。据付資料 C-18-A9-491.1-J（LV5K/LV6K — 本文未全文レビュー） |
+| **ドア型式（door_types）** | **品目表・Lists のドア型名** — **LV5K / LV6K / LV0K** 系列、**KV4K-3（KV4）** 等の戸閉装置型名、**CO/2S/SS** 表記、**気配りドア付** | Lists **本文・Notes**（`ドアタイプがLV5K-2S`、432 の LV5K-CO/2S）。Vault ELV_戸の種類_参照記録.md（リポジトリ外で管理）（KV/K4 型名）。据付資料 C-18-A9-491.1-J（LV5K/LV6K — 本文未全文レビュー） |
 | **Lists Model 欄** | 共有リスト Excel 上のラベル（略称と不一致あり） | Lists スナップショット § の `Model:` 行 |
 
 **分け方が特に重要な例**
@@ -54,7 +54,7 @@ Lists `Model=VFGLF` だけでは MRL/MR は決まらない — **Lists 機種ラ
 ## 1. エレベーター：機種略称 ↔ 制御方式（提供画像 catalog）
 
 **draft `record_id`:** `elv-model-abbreviations-user-image`  
-**ファイル:** [ELV_機種略称・制御方式一覧_提供画像.md](../drafts/ELV_機種略称・制御方式一覧_提供画像.md)
+**ファイル:** ELV_機種略称・制御方式一覧_提供画像.md（リポジトリ外で管理）
 
 | 商品名 | 区分（概要） | 機械室 | 機種略称（例） | 制御方式欄の表示 |
 | --- | --- | --- | --- | --- |
@@ -106,11 +106,11 @@ AXIEZ と AXIEZ-LINKs は、制御方式だけでなく**据付・機械（巻�
 
 | 制御方式 | draft 例 | OneNote 索引例 |
 | --- | --- | --- |
-| VFGH | [ELV_VFGH制御エラー.md](../drafts/ELV_VFGH制御エラー.md) | `…:123` |
+| VFGH | ELV_VFGH制御エラー.md（リポジトリ外で管理） | `…:123` |
 | VFGLF | ELV_VFGLF制御エラー.md | （同系列） |
 | VFGLB | ELV_VFGLB制御エラー.md | （同系列） |
 
-個別エラーコードは **事例カードに文脈付き**で載せ、総合エラー表は写さない（[IMPORT-SCOPE.md](../drafts/IMPORT-SCOPE.md)）。
+個別エラーコードは **事例カードに文脈付き**で載せ、総合エラー表は写さない（IMPORT-SCOPE.md（リポジトリ外で管理））。
 
 ---
 
@@ -131,7 +131,7 @@ AXIEZ と AXIEZ-LINKs は、制御方式だけでなく**据付・機械（巻�
 ## 4. エスカレーター：機種 catalog
 
 **draft `record_id`:** `catalog-escalator-u-models`  
-**ファイル:** [u形エスカレーター_機種一覧.md](../drafts/u形エスカレーター_機種一覧.md)  
+**ファイル:** u形エスカレーター_機種一覧.md（リポジトリ外で管理）  
 **Vault category:** `エスカ機種一覧` / `エスカ（u形）` / `総点(u型エス)` 等
 
 u 形: 機種略称 S1UJ1(S1000), S6UJ1(S600) 等 — 詳細は structured_data。エスカカードは **`product_lines: [エスカレーター]`**（配列。単数の `product_line` は未知キーとして `check` が失敗する） と **`model_abbreviations`** を必須とし、エレの VFGH/VFGLB 軸に載せない。
@@ -168,7 +168,7 @@ door_types        LV5K / LV6K / LV0K …  ← 「ドアタイプ」として品�
 | **付加** | 気配り・HMS/MBS | `door_types` に `気配りドア付` + `may_apply_to` |
 | **未記載** | Lists に L/K も LV も無い | `door_families: []`, `door_types: []` — **未確認**に「品目表で L/K とドア型名を確認」 |
 
-OneNote の LV5K CLT 注意（**L型ドア**で駆動装置が桁上、など）と list 432 を開くときは **family + types の両方**を見る（draft [ELV_OLT_CLT位置調整_参照記録.md](../drafts/ELV_OLT_CLT位置調整_参照記録.md)）。
+OneNote の LV5K CLT 注意（**L型ドア**で駆動装置が桁上、など）と list 432 を開くときは **family + types の両方**を見る（draft ELV_OLT_CLT位置調整_参照記録.md（リポジトリ外で管理））。
 
 4. 横断（「全エレ機種」）は `control_methods: []` と `scope_note: 全エレ機種` で Lists 原文を保持。
 5. 提供画像 catalog と矛盾する Lists 表記は **未確認事項** に書く（断定しない）。
@@ -195,7 +195,7 @@ UI「機種（任意）」の機種キーは **AXIEZ / AXIEZ-LINKs / NEXCUBE / �
 4. **`card_version` を上げる**（`model_scope` やスコープ確認印を直した時点で、カードの内容が変わるため）。
 5. **台帳を再生成**する: `node scripts/knowledge/build-senpai-index.mjs ledger .`（`registry/card-versions.jsonl`。版を上げずに内容だけ変えると、台帳の再生成は拒否され、`check` も失敗する）。
 6. **確認キューを再生成**する: `python scripts/knowledge/build_scope_review_queue.py`。
-7. `node scripts/knowledge/build-senpai-index.mjs check .` が成功することを確認する。確認待ちの一覧は [queues/scope-review/QUEUE.md](../queues/scope-review/QUEUE.md)（矛盾の疑い P1 を最優先）。
+7. `node scripts/knowledge/build-senpai-index.mjs check .` が成功することを確認する。確認待ちの一覧は queues/scope-review/QUEUE.md（リポジトリ外で管理）（矛盾の疑い P1 を最優先）。
 
 ---
 
@@ -205,4 +205,4 @@ UI「機種（任意）」の機種キーは **AXIEZ / AXIEZ-LINKs / NEXCUBE / �
 | --- | --- |
 | Lists ↔ draft 照合 | [list-item-to-record.jsonl](./list-item-to-record.jsonl) |
 | Lists タイトル ↔ OneNote | [lists-onenote-title-hits.jsonl](./lists-onenote-title-hits.jsonl) |
-| 統合ロードマップ | [validation/RECONCILE-ROADMAP.md](../validation/RECONCILE-ROADMAP.md) |
+| 統合ロードマップ | validation/RECONCILE-ROADMAP.md（リポジトリ外で管理） |

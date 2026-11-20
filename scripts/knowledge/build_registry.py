@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -14,6 +15,35 @@ CARDS = ROOT / "knowledge" / "cards"
 SNAP_ONENOTE = ROOT / "knowledge" / "source-snapshots" / "onenote"
 REGISTRY = ROOT / "knowledge" / "registry"
 REPAIR_MANIFEST = ROOT / "knowledge" / "queues" / "repair" / "MANIFEST.md"
+
+
+def check_inputs(drafts: Path, snapshot_dir: Path) -> None:
+    """入力が無い・0 件なら registry を上書きせずに終了コード 1 で止める。"""
+    for directory, count in ((drafts, _md_count(drafts)), (snapshot_dir, _onenote_count(snapshot_dir))):
+        if not directory.is_dir():
+            _stop(f"{_rel(directory)} が見つかりません。リポジトリ外の写しを置いてから実行してください")
+        if count == 0:
+            _stop(f"{_rel(directory)} に入力ファイルがありません。リポジトリ外の写しを置いてから実行してください")
+
+
+def _md_count(drafts: Path) -> int:
+    return sum(1 for p in drafts.glob("*.md") if not p.name.startswith("IMPORT"))
+
+
+def _onenote_count(snapshot_dir: Path) -> int:
+    return len(list(snapshot_dir.glob("onenote-*.md")))
+
+
+def _rel(path: Path) -> str:
+    try:
+        return path.relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _stop(message: str) -> None:
+    print(message, file=sys.stderr)
+    raise SystemExit(1)
 
 
 def frontmatter_block(text: str) -> str:
@@ -65,6 +95,7 @@ def list_ids_from_draft(text: str) -> set[str]:
 
 
 def main() -> None:
+    check_inputs(DRAFTS, SNAP_ONENOTE)
     REGISTRY.mkdir(parents=True, exist_ok=True)
     REPAIR_MANIFEST.parent.mkdir(parents=True, exist_ok=True)
 

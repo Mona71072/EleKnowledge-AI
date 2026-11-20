@@ -17,7 +17,7 @@
 機種・制御方式・Vault 棚: [registry/APPLICABILITY-TAXONOMY.md](./registry/APPLICABILITY-TAXONOMY.md)  
 出典3種・照合手順: [docs/decisions-2026-10-19-knowledge-evidence-sources.md](../docs/decisions-2026-10-19-knowledge-evidence-sources.md)  
 カード共通: [cards/_SOURCE-LEGEND.md](./cards/_SOURCE-LEGEND.md)  
-Wave 突合記録: [validation/snapshot-crosswalk-wave1-2.md](./validation/snapshot-crosswalk-wave1-2.md)  
+Wave 突合記録: validation/snapshot-crosswalk-wave1-2.md（リポジトリ外で管理）  
 保全方針（2026-10-19）: [PRESERVATION-2026-10-19.md](./PRESERVATION-2026-10-19.md)
 
-**KB:** 資料番号 → カタログ索引 → PDF 本文確認 → カード要約（[KB-REF-WORKFLOW.md](./KB-REF-WORKFLOW.md)）。Wave 突合表: [validation/kb-ref-status-wave1-2.md](./validation/kb-ref-status-wave1-2.md)。RAG アプリ連携は後続 PR。
+**KB:** 資料番号 → カタログ索引 → PDF 本文確認 → カード要約（[KB-REF-WORKFLOW.md](./KB-REF-WORKFLOW.md)）。Wave 突合表: validation/kb-ref-status-wave1-2.md（リポジトリ外で管理）。RAG アプリ連携は後続 PR。
