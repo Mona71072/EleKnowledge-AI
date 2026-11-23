@@ -8,8 +8,12 @@ const EXISTING_LINK = /(!?\[[^\]\n]*\]\([^)\n]*\))/u;
 const WORD_CHAR = /[0-9A-Za-z_]/u;
 const MIN_NAME_LENGTH = 4;
 const MAX_TARGETS = 50;
-// 資料名の直後のページ表記（「TI-1158.pdf p.3」「TI-1158 P.12」）。
-const PAGE_SUFFIX = String.raw`(?:[ \u3000]?[pP]\.[ ]?([1-9][0-9]{0,3}))?`;
+// 資料名の直後のページ表記（「TI-1158.pdf p.3」「TI-1158 P.12」）。括弧つき（「TI-1158.pdf（p.3）」「TI-1158.pdf (p.3)」）も受ける。
+// 本文に書かれたページと、リンクが開くページを食い違わせないため。
+const PAGE_SUFFIX = String.raw`(?:[ \u3000]?(?:[pP]\.[ ]?([1-9][0-9]{0,3})|[（(][pP]\.[ ]?([1-9][0-9]{0,3})[）)]))?`;
+// 同じ資料の続きのページ（「TI-1158.pdf p.3, p.10」「…p.4・p.20・p.22」）。実際の回答に出る書き方（2026-11-19 rag-itai で確認）。
+const FOLLOWING_PAGES = String.raw`((?:[ ]?[,、・][ ]?[pP]\.[ ]?[1-9][0-9]{0,3})+)?`;
+const FOLLOWING_PAGE = /([pP]\.[ ]?)([1-9][0-9]{0,3})/gu;
 const MAX_PAGE = 9999;
 
 function escapeRegExp(value) {
@@ -61,24 +65,135 @@ export function linkCitedNames(markdown, targets) {
   }
   if (targetByName.size === 0) return markdown;
   const names = [...targetByName.keys()].sort((left, right) => right.length - left.length);
-  const pattern = new RegExp(`(${names.map(escapeRegExp).join('|')})${PAGE_SUFFIX}`, 'gu');
-  const linkText = (text) => text.replace(pattern, (match, name, page, offset, whole) => {
+  const pattern = new RegExp(`(${names.map(escapeRegExp).join('|')})${PAGE_SUFFIX}${FOLLOWING_PAGES}`, 'gu');
+  const linkText = (text) => text.replace(pattern, (whole_match, name, plainPage, bracketPage, following, offset, whole) => {
+    const page = plainPage || bracketPage;
+    // 続きのページは、最初のページがリンクになったときだけ扱う。match は「名前＋最初のページ」まで
+    const match = following ? whole_match.slice(0, -following.length) : whole_match;
     const before = whole[offset - 1] ?? '';
     const afterName = whole[offset + name.length] ?? '';
     const after = whole[offset + match.length] ?? '';
-    if (WORD_CHAR.test(name[0]) && WORD_CHAR.test(before)) return match;
-    if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return match;
+    if (WORD_CHAR.test(name[0]) && WORD_CHAR.test(before)) return whole_match;
+    if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return whole_match;
     const target = targetByName.get(name);
     const pageNumber = page ? Number(page) : undefined;
     const pageLink = pageNumber && pageNumber <= MAX_PAGE && !WORD_CHAR.test(after) && target.pageHref
       ? safeHref(target.pageHref(pageNumber))
       : undefined;
-    if (pageLink) return `[${match}](<${pageLink}>)`;
-    return `[${name}](<${target.href}>)${match.slice(name.length)}`;
+    if (pageLink) {
+      const rest = (following || '').replace(FOLLOWING_PAGE, (text, _prefix, number) => {
+        const href = Number(number) <= MAX_PAGE ? safeHref(target.pageHref(Number(number))) : undefined;
+        return href ? `[${text}](<${href}>)` : text;
+      });
+      return `[${match}](<${pageLink}>)${rest}`;
+    }
+    return `[${name}](<${target.href}>)${whole_match.slice(name.length)}`;
   });
   return markdown.split(CODE_SEGMENT).map((part, index) => (
     index % 2 === 1 ? part : part.split(EXISTING_LINK).map((piece, pieceIndex) => (pieceIndex % 2 === 1 ? piece : linkText(piece))).join('')
   )).join('');
+}
+
+const QUOTES = /["\\<>]/gu;
+// 同じ番号の印が続くとき（同じ資料の別ページを並べて挙げた場合）は、先頭の 1 つにまとめる。ページは一覧の行に出る。
+const SAME_NUMBER_RUN = /(\[(\d+)\]\(<[^>\n]*>(?: "[^"\n]*")?\))(?:\[\2\]\(<[^>\n]*>(?: "[^"\n]*")?\))+/gu;
+// 行の頭（箇条書きの印・太字の印のすぐ後ろを含む）。ここに来た資料名は文の主語か、資料そのものを挙げた行なので残す。
+const LINE_HEAD = /(?:^|\n)[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:\*\*)?$/u;
+// 番号の印だけを囲む括弧（「（[1](<…>)、[2](<…>)）」）と、印どうしの区切りを取り除くための形。
+// 区切りには「/」も含める（じっくり調べるの本文は、出典を「（A p.1 / B p.2）」と並べる）。
+const MARKER = String.raw`\[\d+\]\(<[^>\n]*>(?: "[^"\n]*")?\)`;
+const MARKERS_IN_PARENS = new RegExp(String.raw`[（(][ \u3000]*((?:${MARKER}[ \u3000]*[、,・/／]?[ \u3000]*)+)[）)]`, 'gu');
+const MARKER_SEPARATOR = new RegExp(String.raw`(${MARKER})[ \u3000]*[、,・/／][ \u3000]*(?=\[\d+\]\(<)`, 'gu');
+
+/**
+ * 回答本文の資料名を、番号だけのリンクに置き換える（本文は「[1]」、資料名は回答の下の一覧に番号つきで出す）。
+ * 番号は本文に出てきた順に 1 から振り、同じ資料は同じ番号にする。番号を決めるのはこの関数で、モデルではない
+ * （モデルは資料のファイル名とページを書くだけ。存在しない番号が出ることはない）。
+ *
+ * - リンク先: 本文にページ（「名前 p.N」「名前（p.N）」）があればそのページ、無ければ `href`。
+ * - 続きのページ（「名前 p.5, p.10」）は印を増やさず、`cited[].pages` に入れる（一覧の行にページとして出す）。
+ * - 出典の位置（直後が文末・改行・閉じ括弧・「」・別の出典）にある資料名は、番号だけにする。
+ *   印だけを囲む括弧と、印どうしの「、」「・」は取り除く（「…とされています（A p.2、B p.4）」→「…とされています[1][2]」）。
+ * - 資料名が文の一部として使われているとき（「A p.1：…」「A は…」「A 内の…」）は、資料名を残して番号を添える
+ *   （「A[1]：…」）。行の頭（箇条書きの先頭を含む）に来た資料名も残す（「- A p.81」→「- A[1]」）。
+ *   同じ資料を別ページで並べて挙げたとき（「A p.110、A p.111」）は、印を 1 つにまとめる。番号だけだと、どの資料の話かが一覧を見ないと分からないため（itai 決定 2026-11-19）。ページの表記は印に任せて消す。
+ * - リンクの title に「資料名 p.N」を入れる（番号だけでは分からないので、ポインターを乗せると読める）。
+ * - 呼び出し側が渡した一覧にある名前だけを置き換える（`linkCitedNames` と同じ当て方）。
+ *
+ * @param {string} markdown
+ * @param {ReadonlyArray<{names: ReadonlyArray<string|undefined|null>, href: string|undefined|null, pageHref?: (page: number) => string|undefined|null}>} targets
+ * @returns {{markdown: string, cited: Array<{targetIndex: number, number: number, pages: number[]}>, namesKept: number}}
+ *   `namesKept` は、資料名を残して印を添えた回数（検査用）。
+ *   `cited` は番号の順。`targetIndex` は `targets` の中の位置。`pages` は本文に書かれたページ（出てきた順・重複なし）。
+ */
+export function numberCitedNames(markdown, targets) {
+  const empty = { markdown, cited: [], namesKept: 0 };
+  if (typeof markdown !== 'string' || !markdown || !Array.isArray(targets) || targets.length === 0) return empty;
+  const targetByName = new Map();
+  targets.slice(0, MAX_TARGETS).forEach((target, targetIndex) => {
+    const href = safeHref(target?.href);
+    if (!href) return;
+    const pageHref = typeof target.pageHref === 'function' ? target.pageHref : undefined;
+    for (const name of target.names || []) {
+      if (!usableName(name)) continue;
+      for (const variant of nameVariants(name)) {
+        if (!targetByName.has(variant)) targetByName.set(variant, { href, pageHref, targetIndex, label: nameVariants(name)[0] });
+      }
+    }
+  });
+  if (targetByName.size === 0) return empty;
+  const names = [...targetByName.keys()].sort((left, right) => right.length - left.length);
+  const alternatives = names.map(escapeRegExp).join('|');
+  const pattern = new RegExp(`(${alternatives})${PAGE_SUFFIX}${FOLLOWING_PAGES}`, 'gu');
+  // 出典の位置かどうかは、資料名（とページ）の直後で決める
+  const sourceTail = new RegExp(String.raw`^[ 　]*(?:\*\*)?[ 　]*(?:$|[
+）)。「]|[、,・/／][ 　]*(?:${alternatives}))`, 'u');
+  const citedByTarget = new Map();
+  let namesKept = 0;
+  const note = (target, page) => {
+    let entry = citedByTarget.get(target.targetIndex);
+    if (!entry) {
+      entry = { targetIndex: target.targetIndex, number: citedByTarget.size + 1, pages: [] };
+      citedByTarget.set(target.targetIndex, entry);
+    }
+    if (page && page <= MAX_PAGE && !entry.pages.includes(page)) entry.pages.push(page);
+    return entry;
+  };
+  const numberText = (text) => text.replace(pattern, (wholeMatch, name, plainPage, bracketPage, following, offset, whole) => {
+    const match = following ? wholeMatch.slice(0, -following.length) : wholeMatch;
+    const before = whole[offset - 1] ?? '';
+    const afterName = whole[offset + name.length] ?? '';
+    const after = whole[offset + match.length] ?? '';
+    if (WORD_CHAR.test(name[0]) && WORD_CHAR.test(before)) return wholeMatch;
+    if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return wholeMatch;
+    const target = targetByName.get(name);
+    const pageText = plainPage || bracketPage;
+    const pageNumber = pageText && !WORD_CHAR.test(after) ? Number(pageText) : undefined;
+    const pageLink = pageNumber && pageNumber <= MAX_PAGE && target.pageHref ? safeHref(target.pageHref(pageNumber)) : undefined;
+    const entry = note(target, pageLink ? pageNumber : undefined);
+    // ページとして読めなかった表記（対象がページを開けない、後ろに文字が続く）は、文字のまま残す
+    const rest = pageLink ? '' : match.slice(name.length);
+    if (pageLink && following) {
+      for (const found of following.matchAll(FOLLOWING_PAGE)) note(target, Number(found[2]));
+    }
+    const title = `${target.label}${pageLink ? ` p.${pageNumber}` : ''}`.replace(QUOTES, '');
+    const marker = `[${entry.number}](<${pageLink || target.href}> "${title}")`;
+    const isSourcePosition = sourceTail.test(whole.slice(offset + wholeMatch.length))
+      && !LINE_HEAD.test(whole.slice(0, offset));
+    // ページを開けない対象の「 p.N」は文字のまま残るので、その場合は資料名も残す
+    const keepName = !isSourcePosition || Boolean(rest);
+    if (keepName) namesKept += 1;
+    return `${keepName ? name : ''}${marker}${rest}${pageLink ? '' : following || ''}`;
+  });
+  const numbered = markdown.split(CODE_SEGMENT).map((part, index) => (
+    index % 2 === 1 ? part : part.split(EXISTING_LINK).map((piece, pieceIndex) => (pieceIndex % 2 === 1 ? piece : numberText(piece))).join('')
+  )).join('');
+  if (citedByTarget.size === 0) return empty;
+  const tidy = numbered
+    .replace(MARKERS_IN_PARENS, (_all, inner) => inner.trim())
+    .replace(MARKER_SEPARATOR, '$1')
+    .replace(SAME_NUMBER_RUN, '$1');
+  return { markdown: tidy, cited: [...citedByTarget.values()], namesKept };
 }
 
 /** 先輩チャットのカードへの、同じ画面内のアンカー。 */
