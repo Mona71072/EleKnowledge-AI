@@ -316,58 +316,6 @@ export default function HomePage() {
                 </Card>
               </Link>
             )}
-
-            {isAdmin ? (
-              <Link href="/troubleshooting" className="group block h-full">
-                <Card variant="default" padding="md" className="h-full group-hover:shadow-xl transition-all duration-300 transform group-hover:-translate-y-1 border-2 border-transparent group-hover:border-purple-200">
-                  <div className="flex items-start justify-between">
-                    <div className="flex items-center justify-center h-14 w-14 rounded-xl bg-gradient-to-br from-purple-500 to-purple-600 text-white mb-4 group-hover:from-purple-600 group-hover:to-purple-700 transition-all duration-300 shadow-md">
-                      <svg className="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                      </svg>
-                    </div>
-                    <span className="inline-flex items-center px-3 py-1.5 bg-purple-100 text-purple-800 text-xs font-semibold rounded-full border border-purple-200">
-                      <svg className="w-3 h-3 mr-1" fill="currentColor" viewBox="0 0 20 20">
-                        <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.828 2.829a1 1 0 101.415-1.415L11 9.586V6z" clipRule="evenodd" />
-                      </svg>
-                      開発中
-                    </span>
-                  </div>
-                  <h3 className="text-xl font-semibold text-gray-900 group-hover:text-purple-600 transition-colors mb-2">トラブルシューティング</h3>
-                  <p className="text-sm text-gray-600 leading-relaxed">
-                    現場トラブルの原因分析と対処方法を提案します。工事番号や機種・エラーコードから横断検索。
-                  </p>
-                  <div className="mt-4 inline-flex items-center text-sm font-semibold text-purple-600 group-hover:text-purple-700">
-                    開く（管理者向け）
-                    <svg className="ml-1 w-4 h-4 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 7l5 5m0 0l-5 5m5-5H6" />
-                    </svg>
-                  </div>
-                </Card>
-              </Link>
-            ) : (
-              <Card variant="default" padding="md" className="h-full bg-gray-50 border border-dashed border-gray-300">
-                <div className="flex items-start justify-between">
-                  <div className="flex items-center justify-center h-14 w-14 rounded-xl bg-gray-300 text-gray-500 mb-4">
-                    <svg className="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                    </svg>
-                  </div>
-                  <span className="inline-flex items-center px-3 py-1.5 bg-gray-200 text-gray-600 text-xs font-semibold rounded-full border border-gray-300">
-                    <svg className="w-3 h-3 mr-1" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clipRule="evenodd" />
-                    </svg>
-                    開発中
-                  </span>
-                </div>
-                <h3 className="text-xl font-semibold text-gray-500 mb-2">トラブルシューティング</h3>
-                <p className="text-sm text-gray-500 leading-relaxed">
-                  現場トラブルの原因分析と対処方法の提案機能を準備中です。公開までしばらくお待ちください。
-                </p>
-              </Card>
-            )}
           </div>
         </section>
 
