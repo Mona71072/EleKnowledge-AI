@@ -15,6 +15,8 @@ related-code:
   - lambda/rag/knowhow-rewrite/app.py
   - lambda/rag/knowhow-rewrite/rewrite_input.py
   - frontend/src/app/chat/page.tsx
+  - frontend/src/hooks/useOfficialKbGap.ts
+  - frontend/src/components/chat/ChatMessageBubble.tsx
   - frontend/src/lib/knowledge-gap-request.mjs
   - frontend/src/components/knowledge/common-knowledge-inbox.tsx
   - frontend/src/components/knowledge/useKnowhowRewrite.ts
@@ -152,7 +154,7 @@ related-code:
 
 | # | 段階 | 現状（根拠） | 直し方と状態 |
 |---|---|---|---|
-| G1 | 未回答 → 候補 | 「ノウハウカードの候補にする」は `openOfficialKbGap` で `storeKnowledgeGapRequest({kind:'official_kb'})` を呼び、sessionStorage に `{version, kind}` だけを置いて研究画面へ移る（`frontend/src/app/chat/page.tsx:873-879,1409-1431`、`frontend/src/lib/knowledge-gap-request.mjs:14-24`）。**未回答の messageId も候補も作られない。** | **対応済み（3d982bd と続けての研究画面の登録）。** 送信側: 押した回答の messageId の SHA-256（`gapOriginRef`）と `intakeKind: not_found` だけを marker に入れる（`chat/page.tsx:873-878`）。研究画面（`KnowledgeWorkbench.tsx`）は marker を読み、「この未回答をカード候補として登録」（`GapCandidateAction.tsx`）で `POST /contributions` を送る。本文は管理者が入力した要約と文脈だけ。要求の組み立ては `knowledge-gap-contribution.mjs`。登録の可否と共有の許可はサーバーが決める。注意: 登録はこの画面で管理者が押した分だけ。 |
+| G1 | 未回答 → 候補 | 「ノウハウカードの候補にする」は `openOfficialKbGap` で `storeKnowledgeGapRequest({kind:'official_kb'})` を呼び、sessionStorage に `{version, kind}` だけを置いて研究画面へ移る（受け渡しは `frontend/src/hooks/useOfficialKbGap.ts`、ボタンは `frontend/src/components/chat/ChatMessageBubble.tsx`。2026-11-23 のチャット画面の分割で `chat/page.tsx` から移した。`frontend/src/lib/knowledge-gap-request.mjs:14-24`）。**未回答の messageId も候補も作られない。** | **対応済み（3d982bd と続けての研究画面の登録）。** 送信側: 押した回答の messageId の SHA-256（`gapOriginRef`）と `intakeKind: not_found` だけを marker に入れる（`useOfficialKbGap.ts`）。研究画面（`KnowledgeWorkbench.tsx`）は marker を読み、「この未回答をカード候補として登録」（`GapCandidateAction.tsx`）で `POST /contributions` を送る。本文は管理者が入力した要約と文脈だけ。要求の組み立ては `knowledge-gap-contribution.mjs`。登録の可否と共有の許可はサーバーが決める。注意: 登録はこの画面で管理者が押した分だけ。 |
 | G2 | 候補の由来 | 候補スキーマに由来が無い（`lambda/knowledge/common-knowledge/service.py:170-219`）。受信箱の登録は管理者の手入力フォーム（`frontend/src/components/knowledge/common-knowledge-inbox.tsx:143`）。 | **対応済み（バックエンド、3d982bd）。** `contribute` が任意の `intakeKind`（`not_found` / `feedback_bad` / `manual`、既定 `manual`）を受け、確認 hash に含める。未回答由来は `candidateType: request` と 64 桁 16 進の `originRef.id` に限る。冪等キーは変えない（同じ originRef で由来が違えば 409）。旧い記録は読める。受信箱の手入力フォームは `intakeKind` を送らないため、手入力は `manual` になる。 |
 | G3 | 未回答 ↔ 候補 の相互参照 | chatlog に候補 ID が無く、候補に messageId が無い（`lambda/rag/rag-function/app.py:652-661`）。 | **部分対応（3d982bd）。** 候補の `originRef.id`（SHA-256）と、期間内の未回答の回答の messageId の SHA-256 を `loop_metrics.py` が照合する（列「候補（未回答と照合）」）。生の messageId は保存しない。G1 が未配線のため、実データでは 0 件のまま。 |
 | G4 | AI案の作り直し | 書き換えログは `stage`、`status`、件数（`targetCount`、`evidenceCount`、`changedCount` など）だけ（`lambda/rag/knowhow-rewrite/app.py:35-42,105,121-123`）。候補 ID も、指示の有無も、前回案の有無も無い。リクエストに候補 ID は無い（`frontend/src/lib/knowhow-rewrite-request.mjs:100-128`）。 | **対応済み（3d982bd）。** 要求に任意の `attempt`（1〜100 の整数）を足し、画面が履歴の件数から数えて送る（`useKnowhowRewrite.ts`）。構造化ログに `attempt`、`hasInstruction`、`knowledgeRef`（knowledgeId の SHA-256）を足した。指示本文・カード本文は出さない。候補 ID ではなく knowledgeRef で結ぶ（候補化が未配線のため）。前回案の有無（`hasPreviousProposal`）は未追加。 |
