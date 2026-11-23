@@ -39,6 +39,8 @@ import {
   submitProductWish,
 } from '@/lib/chat-failures';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
+import { isStreamingEnabled } from '@/lib/rag-stream.mjs';
+import { useRagStream } from '@/hooks/useRagStream';
 
 interface ToastState {
   message: string;
@@ -53,6 +55,8 @@ const RESEARCH_MODE_SETTING = ['off', 'beta', 'on'].includes(
 
 // 回答を先に出し、百分率と弱い候補の旧表記を出さない表示（完成イメージの段階 1b）。既定はオフ
 const ANSWER_FIRST = isAnswerFirstEnabled(process.env.NEXT_PUBLIC_ANSWER_FIRST);
+// 通常モードの回答を、届いた順に出す（docs/design-2026-11-20-rag-streaming.md）。既定はオフ
+const RAG_STREAMING = isStreamingEnabled(process.env.NEXT_PUBLIC_RAG_STREAMING);
 
 export default function ChatPage() {
   const router = useRouter();
@@ -412,6 +416,20 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, [streamingMessages, streamingMessageId, messages]);
 
+  // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
+  const { streamActive, runStream, stopStream, detachStream } = useRagStream({
+    apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
+    setError, setLoading, getAuthToken, handleAuthenticationError,
+    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode) => fetchSessionMessages(id, mode),
+    onModelFromQuestion: (value) => {
+      const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
+      if (model) {
+        setSelectedModel(model);
+        setModelPickedFromQuestion(model);
+      }
+    },
+  });
+
   // メッセージ自動スクロール（最適化）
   useEffect(() => {
     if (messagesEndRef.current && messagesContainerRef.current) {
@@ -419,15 +437,16 @@ export default function ChatPage() {
         const container = messagesContainerRef.current;
         if (container) {
           const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 200;
-          if (isNearBottom || loading) {
-            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+          // 文字が順に届いている間は、下端にいるときだけ追う（上へ動かしたら追わない）
+          if (isNearBottom || (loading && !streamActive)) {
+            messagesEndRef.current?.scrollIntoView({ behavior: streamActive ? 'auto' : 'smooth', block: 'end' });
             setShowScrollButton(false);
           }
         }
       }, 100);
       return () => clearTimeout(timer);
     }
-  }, [messages, loading, streamingMessages]);
+  }, [messages, loading, streamingMessages, streamActive]);
 
   // スクロール位置を監視してスクロールボタンの表示を制御
   useEffect(() => {
@@ -482,6 +501,7 @@ export default function ChatPage() {
 
   const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode) => {
     try {
+      detachStream();
       researchPollerRef.current?.stopAll();
       pendingResearchRequestRef.current = null;
       setResearchJob(null);
@@ -635,6 +655,9 @@ export default function ChatPage() {
         filters: effectiveFilters
       };
       
+      // 届いた順に出す。要求がサーバーに届いていないと分かるときだけ、下の同期でやり直す
+      if (RAG_STREAMING && ragMode === 'normal' && await runStream(payload, token, userMessage.id) === 'handled') return;
+
       const response = await axios.post(`${API_URL}/rag/query`, payload, {
         headers: {
           'Authorization': `Bearer ${token}`,
@@ -713,6 +736,7 @@ export default function ChatPage() {
   };
 
   const handleNewSession = () => {
+    detachStream();
     researchPollerRef.current?.stopAll();
     setResearchJob(null);
     setResearchRateLimited(false);
@@ -959,7 +983,7 @@ export default function ChatPage() {
               <>
                 {messages.map((message, index) => (
                   <ChatMessageBubble
-                    key={message.id}
+                    key={message.clientKey || message.id}
                     message={message}
                     index={index}
                     answerFirst={ANSWER_FIRST}
@@ -1031,7 +1055,7 @@ export default function ChatPage() {
                   }}
                 />
                 {/* Typing Indicator */}
-                {loading && <ChatTypingIndicator answerFirst={ANSWER_FIRST} />}
+                {loading && !streamActive && <ChatTypingIndicator answerFirst={ANSWER_FIRST} />}
                 <div ref={messagesEndRef} />
               </>
               </div>
@@ -1083,6 +1107,8 @@ export default function ChatPage() {
             input={input}
             onInputChange={setInput}
             onSend={handleSendMessage}
+            canStop={streamActive}
+            onStop={stopStream}
           />
         </div>
       </div>
