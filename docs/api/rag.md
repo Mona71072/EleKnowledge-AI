@@ -141,21 +141,22 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 
 **対象:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。これらは `POST /rag/query` を使う。
 
-**Request:** `POST /rag/query` と同じ（`sessionId`・`query`・`mode`・`filters`・`omitNotices`）。メソッドは POST だけ。
+**Request:** `POST /rag/query` と同じ（`sessionId`・`query`・`mode`・`filters`）。メソッドは POST だけ。
 
 **Response（200）:** `Content-Type: text/event-stream`。1 つのイベントは `event: 名前` と `data: JSON` の 2 行と空行。
 
 | 順 | event | data | 出る時 |
 |---|---|---|---|
 | 1 | `stage` | `{ "key": "accepted", "sessionId" }` | 入力の検査と所有者の確認の直後 |
-| 2 | `context` | `{ "modelFromQuestion" }` | 同上 |
+| 2 | `context` | `{ "modelFromQuestion" }` | 同上。質問から機種を読むのは今は先輩チャットだけなので、`develop` では常に `null`（項目の形だけ先に決めておく） |
 | 3 | `stage` | `{ "key": "search", "state": "start" }` → `{ "key": "search", "state": "done", "count" }` | 検索の前後。`count` は生成に渡す資料の件数（見つからないときは 0） |
-| 4 | `sources` | `{ "pageCandidates", "sourceDocuments", "citations", "assumptions" }` | 生成の前。回答（`responseType: pages`）のときだけ |
+| 4 | `sources` | `{ "pageCandidates", "sourceDocuments", "citations" }` | 生成の前。回答（`responseType: pages`）のときだけ |
 | 5 | `stage` | `{ "key": "answer", "state": "start" }` | 生成の開始 |
 | 6 | `delta` | `{ "text" }` | 回答本文の続き。何回も届く |
 | 7 | `done` | `POST /rag/query` の 200 の本文と同じ JSON | 保存の後 |
 | — | `error` | `POST /rag/query` の 500 の本文と同じ JSON | 始まった後に失敗した時。`done` の代わり |
 
+- 回答の冒頭の注記（機種未指定のときの 1 文など）は、最初の `delta` で届く。
 - `delta` の `text` を順につないだものは、`done` の `content` と一致する。
 - 聞き返し（`clarify`）と見つからない（`not_found`）は `delta` を送らない。
 - 送るものが無い間は、10 秒おきに空のコメント行（`: ping`）を送る。イベントではない。
@@ -167,6 +168,8 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 - 200 が返った後は、同じ質問を自動で送り直さない（サーバーは最後まで走って回答を保存するので、2 回保存される）。途切れたときは、`GET /chat/sessions/{sessionId}/messages` で保存済みの回答を読む。
 - 読み取りを途中でやめても、サーバーの処理は止まらない。回答は保存される。
 - `userId` は ID トークンから決まる。要求の本文の `userId` は使わない（`POST /rag/query` と同じ）。
+
+**`itai` 環境の試行との違い:** `itai` ブランチの実装は、`itai` にだけある項目（注記を省く `omitNotices`、`sources` の `assumptions`）も扱う。`develop` には `POST /rag/query` にその項目が無いので、この節には書いていない。項目を `develop` に入れるときに、この節へ足す。
 
 **ログ:** `rag_request` の 1 行に `streamed: true`・`firstEventMs`・`firstDeltaMs` が付く（`route` は `/rag/query/stream`）。本文と `delta` の中身は出さない。
 

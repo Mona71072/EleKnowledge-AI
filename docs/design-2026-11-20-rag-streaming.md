@@ -45,6 +45,20 @@ related-code:
 - 組み立てた zip の中の `run.sh` は、Windows で組み立てても実行の許可（755）と LF が保たれていた。
 - 見出しの内部呼び出しは、Web Adapter を通ると `POST /events` として届く。`rag-stream` はこれを受けないので、呼び先を同期の `rag` に向ける今の作りが要る。
 
+### 0.x `develop` へ移すときの違い（2026-11-23）
+
+> 最終検証: 2026-11-23 — サーバー側を `develop`（`00c9dd97`）の上に移し、単体テスト（ストリーミング 27 件、全体 1,453 件）で確認。配備と画面からの確認はしていない。
+
+この文書の 3 章以降は `itai` ブランチの実装を書いている。`develop` には `itai` にだけある機能が無いので、`develop` へ移す実装は次の点が違う。API の契約の正本は [docs/api/rag.md](./api/rag.md) の `POST /rag/query/stream`。
+
+| 項目 | `itai` | `develop` へ移す実装 |
+|---|---|---|
+| `sources` の `assumptions`（前提の印） | あり | 無い（`POST /rag/query` に項目が無い） |
+| 注記を省く指定（`omitNotices`） | あり | 無い。冒頭の注記は常に最初の `delta` で届く |
+| `context` の `modelFromQuestion` | 質問から読んだ機種 | 常に `null`（質問から機種を読むのは先輩チャットだけで、ストリーミングは先輩チャットを断る） |
+| API の引用（`GENERATION_CITATIONS`） | ストリーミングでは使わない | 機能が無い |
+| 画面 | 分割した部品（`ChatComposer` など）に組み込み | チャット画面が 1 ファイルのままなので、組み込み直しが要る（未着手） |
+
 ## 1. 実測で分かっていること
 
 > 最終検証: 2026-11-20 — 使い捨てスタックで、手元の Python と Edge（ヘッドレス、別オリジンの `fetch`）から呼んだ。WAF・IP 制限つきの API・本物の rag の処理では測っていない。
