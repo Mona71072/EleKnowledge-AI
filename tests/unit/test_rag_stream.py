@@ -1,0 +1,550 @@
+"""速い回答のストリーミング（POST /rag/query/stream）。docs/design-2026-11-20-rag-streaming.md。
+
+- 途中経過の順（受付 → 検索 → 資料の一覧 → 回答の続き）と、delta の連結 = done の content
+- 口を渡さない同期の呼び出しは、今までどおり（ストリーミングの API を呼ばない）
+- 入力の誤りは途中経過を出さず、通常の HTTP 応答になる
+- 利用者の識別は x-amzn-request-context だけから取る
+Bedrock・DynamoDB は呼ばない（検索・生成・保存を差し替える）。
+"""
+import http.client
+import json
+import threading
+from decimal import Decimal
+from http.server import ThreadingHTTPServer
+
+import pytest
+
+QUESTION = '秘密の質問文ABC'
+DOC_NAME = 'SECRET-DOC-123.pdf'
+PARTS = ['資料から', '分かること:\n', '- 溝を確認する']
+
+
+@pytest.fixture(scope='module')
+def events_module(load_rag_module):
+    return load_rag_module('rag_stream_events_test', 'stream_events.py')
+
+
+@pytest.fixture(scope='module')
+def stream_app(load_rag_module):
+    return load_rag_module('rag_stream_app_test', 'stream_app.py')
+
+
+class Collector:
+    """ProgressSink と同じ口。受け取ったイベントを一覧に残す。"""
+
+    def __init__(self):
+        self.events = []
+        self.first_event_ms = None
+        self.first_delta_ms = None
+
+    def emit(self, name, data):
+        self.first_event_ms = self.first_event_ms or 1
+        self.events.append((name, data))
+
+    def delta(self, text):
+        if text:
+            self.first_delta_ms = self.first_delta_ms or 2
+            self.events.append(('delta', {'text': text}))
+
+    def names(self):
+        return [name for name, _ in self.events]
+
+    def text(self):
+        return ''.join(data['text'] for name, data in self.events if name == 'delta')
+
+
+@pytest.fixture
+def handler_env(monkeypatch, rag_app):
+    saved = []
+    monkeypatch.setattr(rag_app, 'get_chat_history', lambda *args, **kwargs: [])
+    monkeypatch.setattr(rag_app, 'enqueue_session_title', lambda *args: None)
+    monkeypatch.setattr(rag_app.telemetry, 'stamp_reformulation', lambda *args, **kwargs: None)
+    monkeypatch.setattr(rag_app, 'save_message_to_dynamodb',
+                        lambda **kwargs: saved.append(kwargs) or f'message-{len(saved)}')
+    monkeypatch.setattr(rag_app, 'maybe_rewrite_search_query',
+                        lambda query, *args, **kwargs: (query, None))
+    monkeypatch.setattr(rag_app, 'needs_clarify', lambda *args: (False, []))
+    monkeypatch.setattr(rag_app.question_model, 'model_from_question', lambda query: None)
+    return saved
+
+
+def _kb_result(score=0.8):
+    return {'score': score, 'content': {'text': '本文'},
+            'metadata': {'x-amz-bedrock-kb-source-uri': f's3://kb/{DOC_NAME}',
+                         'x-amz-bedrock-kb-chunk-id': 'c1',
+                         'x-amz-bedrock-kb-document-page-number': 3}}
+
+
+def _event(**body):
+    payload = {'query': QUESTION, **body}
+    return {'body': json.dumps(payload, ensure_ascii=False), 'httpMethod': 'POST',
+            'requestContext': {'requestId': 'api-req', 'resourcePath': '/rag/query/stream',
+                               'authorizer': {'claims': {'sub': 'user-1'}}}}
+
+
+def _pages(monkeypatch, rag_app, calls=None):
+    """検索は 1 件返し、生成は on_text があれば PARTS を順に渡す。"""
+    monkeypatch.setattr(rag_app, 'retrieve_for_normal_query', lambda *args, **kwargs: {
+        'retrievalResults': [_kb_result()],
+        '_traceSearch': {'requested': 30, 'returned': 1, 'afterPostFilter': 1}})
+
+    def generate(*args, **kwargs):
+        if calls is not None:
+            calls.append(kwargs)
+        on_text = kwargs.get('on_text')
+        if on_text is not None:
+            for part in PARTS:
+                on_text(part)
+        return ''.join(PARTS)
+
+    monkeypatch.setattr(rag_app, 'generate_response_with_claude', generate)
+
+
+def _stream(rag_app, **body):
+    sink = Collector()
+    response = rag_app.handle_rag_request(_event(**body), None, 1.0, progress=sink)
+    return sink, response, json.loads(response['body'])
+
+
+# --- イベントの形 ---
+
+def test_format_event_is_one_data_line_and_keeps_japanese(events_module):
+    raw = events_module.format_event('delta', {'text': '一行目\n二行目', 'score': Decimal('0.5')})
+    assert raw == 'event: delta\ndata: {"text":"一行目\\n二行目","score":0.5}\n\n'.encode('utf-8')
+    assert raw.count(b'\n') == 3  # event 行・data 行・空行だけ
+
+
+def test_sink_starts_on_first_emit_and_pings_only_when_idle(events_module):
+    now = [100.0]
+    written = []
+    started = []
+    sink = events_module.ProgressSink(written.append, on_start=lambda: started.append(True),
+                                      clock=lambda: now[0])
+    assert sink.ping_if_idle() is False  # 始まる前は何も送らない
+    assert written == [] and started == []
+    now[0] += 0.4
+    sink.emit('stage', {'key': 'accepted'})
+    assert started == [True] and sink.first_event_ms == 400
+    now[0] += 9.0
+    assert sink.ping_if_idle() is False
+    now[0] += 1.5
+    assert sink.ping_if_idle() is True
+    assert written[-1] == events_module.PING
+    assert sink.ping_if_idle() is False  # 送った直後は数え直し
+    sink.delta('')
+    assert sink.first_delta_ms is None
+    sink.delta('あ')
+    assert sink.first_delta_ms == 10900 and sink.delta_chars == 1
+
+
+def test_sink_drops_an_event_it_cannot_serialize_without_raising(events_module, capsys):
+    written = []
+    sink = events_module.ProgressSink(written.append)
+    sink.emit('sources', {'bad': object(), 'secret': '秘密の本文'})  # 例外を出さない
+    assert written == [] and sink.started is False
+    line = json.loads(capsys.readouterr().out.strip())
+    assert line == {'event': 'stream_emit_failed', 'name': 'sources', 'errorType': 'TypeError'}
+    sink.delta(None)
+    sink.delta(123)
+    sink.emit('stage', {'key': 'accepted'})  # 次のイベントは送れる
+    assert len(written) == 1
+
+
+def test_sink_closes_quietly_when_the_client_is_gone(events_module):
+    def broken(_data):
+        raise BrokenPipeError()
+
+    sink = events_module.ProgressSink(broken)
+    sink.emit('stage', {'key': 'accepted'})  # 例外を出さない
+    assert sink.closed is True
+    sink.delta('続き')  # 閉じた後も呼べる（回答の保存まで走り切るため）
+    assert sink.ping_if_idle() is False
+
+
+# --- 途中経過の順と中身 ---
+
+def test_pages_events_in_order_and_deltas_equal_content(rag_app, monkeypatch, handler_env):
+    _pages(monkeypatch, rag_app)
+    sink, response, body = _stream(rag_app)
+    assert response['statusCode'] == 200
+    # 最初の delta は冒頭の注記（機種未指定）。続けて本文の 3 つ
+    assert sink.names() == ['stage', 'context', 'stage', 'stage', 'sources', 'stage',
+                            'delta', 'delta', 'delta', 'delta']
+    stages = [data for name, data in sink.events if name == 'stage']
+    assert stages[0]['key'] == 'accepted' and stages[0]['sessionId'] == body['sessionId']
+    assert stages[1] == {'key': 'search', 'state': 'start'}
+    assert stages[2] == {'key': 'search', 'state': 'done', 'count': 1}
+    assert stages[3] == {'key': 'answer', 'state': 'start'}
+    assert sink.text() == body['content'] == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n' + ''.join(PARTS)
+    # 保存される本文も同じ
+    assert handler_env[-1]['content'] == body['content']
+
+
+def test_sources_event_matches_the_final_response(rag_app, monkeypatch, handler_env):
+    _pages(monkeypatch, rag_app)
+    sink, _, body = _stream(rag_app)
+    sources = dict(sink.events)['sources']
+    assert sources['pageCandidates'] == body['pageCandidates']
+    assert sources['citations'] == body['citations']
+    assert json.loads(json.dumps(sources['sourceDocuments'], default=float)) == body['sourceDocuments']
+    assert len(body['sourceDocuments']) == 1
+    # 資料の一覧は、回答の続きより前
+    assert sink.names().index('sources') < sink.names().index('delta')
+
+
+def test_notice_is_sent_as_the_first_delta(rag_app, monkeypatch, handler_env):
+    _pages(monkeypatch, rag_app)
+    sink, _, body = _stream(rag_app)  # 機種未指定
+    first_delta = next(data['text'] for name, data in sink.events if name == 'delta')
+    assert first_delta == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n'
+    assert sink.text() == body['content']
+    assert body['content'] == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n' + ''.join(PARTS)
+
+
+def test_context_has_no_model_because_reading_it_is_for_senpai_chat_only(rag_app, monkeypatch, handler_env):
+    # develop では、質問から機種を読むのは先輩チャットだけ（ストリーミングは先輩チャットを断る）。
+    # context の形は先に決めておき、通常チャットで読むようになったらここへ値が入る。
+    monkeypatch.setattr(rag_app.question_model, 'model_from_question', lambda query: 'AXIEZ-LINKs')
+    _pages(monkeypatch, rag_app)
+    sink, _, body = _stream(rag_app)
+    assert dict(sink.events)['context'] == {'modelFromQuestion': None}
+    assert sink.text() == body['content']
+
+
+def test_only_the_stream_passes_on_text(rag_app, monkeypatch, handler_env):
+    calls = []
+    _pages(monkeypatch, rag_app, calls)
+    _stream(rag_app)
+    assert calls[-1]['on_text'] is not None
+    # 同期は今までどおり（on_text は渡さない）
+    rag_app.handle_rag_request(_event(), None, 1.0)
+    assert 'on_text' not in calls[-1]
+
+
+def test_law_mode_and_senpai_chat_are_rejected_before_any_event(rag_app, monkeypatch, handler_env):
+    """設計 S8: 法令モード・先輩チャットは同期のまま。入口で断り、途中経過も保存も無い。"""
+    calls = []
+    _pages(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'law_rag_is_enabled', lambda *args: True)
+    rejected = 0
+    for body in ({'mode': 'law'}, {'includeKnowhow': True}):
+        sink, response, payload = _stream(rag_app, **body)
+        assert response['statusCode'] != 200, body
+        assert sink.events == [] and calls == [] and handler_env == []
+        if payload.get('message') == 'Streaming supports the normal mode only':
+            rejected += 1
+    assert rejected >= 1  # 法令モードは必ずこの判定で断られる（先輩チャットは設定次第で手前の検査）
+    # 同期の法令モードは今までどおり受ける（途中経過の口が無ければ断らない）
+    monkeypatch.setattr(rag_app, 'query_law_knowledge_base',
+                        lambda *args, **kwargs: {'retrievalResults': [_kb_result()]})
+    monkeypatch.setattr(rag_app, 'prepare_law_references', lambda selected, **kwargs: selected)
+    response = rag_app.handle_rag_request(_event(mode='law'), None, 1.0)
+    assert response['statusCode'] == 200 and 'on_text' not in calls[-1]
+
+
+# --- 定型文・入力の誤り ---
+
+def test_not_found_and_clarify_send_no_deltas(rag_app, monkeypatch, handler_env):
+    monkeypatch.setattr(rag_app, 'retrieve_for_normal_query', lambda *args, **kwargs: {
+        'retrievalResults': [], '_traceSearch': {'requested': 30, 'returned': 0, 'afterPostFilter': 0}})
+    sink, _, body = _stream(rag_app)
+    assert body['responseType'] == 'not_found'
+    assert 'delta' not in sink.names() and 'sources' not in sink.names()
+    # 検索は start だけで終わらせず、0 件で完了を知らせる
+    assert [data for name, data in sink.events if name == 'stage'][1:] == [
+        {'key': 'search', 'state': 'start'}, {'key': 'search', 'state': 'done', 'count': 0}]
+
+    monkeypatch.setattr(rag_app, 'needs_clarify', lambda *args: (True, ['症状は？']))
+    sink, _, body = _stream(rag_app)
+    assert body['responseType'] == 'clarify'
+    assert sink.names() == ['stage', 'context']
+
+
+def test_validation_error_emits_nothing(rag_app, handler_env):
+    sink = Collector()
+    response = rag_app.handle_rag_request(
+        {'body': json.dumps({'query': ''}), 'httpMethod': 'POST',
+         'requestContext': {'authorizer': {'claims': {'sub': 'user-1'}}}}, None, 1.0, progress=sink)
+    assert response['statusCode'] == 400
+    assert sink.events == []
+
+
+def test_sync_call_emits_nothing_and_content_is_unchanged(rag_app, monkeypatch, handler_env):
+    _pages(monkeypatch, rag_app)
+    response = rag_app.handle_rag_request(_event(), None, 1.0)
+    body = json.loads(response['body'])
+    assert body['content'] == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n' + ''.join(PARTS)
+
+
+# --- 生成（Bedrock のストリーミング API） ---
+
+def test_converse_stream_passes_text_and_skips_thinking(rag_app):
+    class Client:
+        def converse_stream(self, **kwargs):
+            self.kwargs = kwargs
+            return {'stream': [
+                {'messageStart': {'role': 'assistant'}},
+                {'contentBlockDelta': {'delta': {'reasoningContent': {'text': '考え中'}}}},
+                {'contentBlockDelta': {'delta': {'text': 'あい'}}},
+                {'contentBlockDelta': {'delta': {'text': 'う'}}},
+                {'messageStop': {'stopReason': 'end_turn'}},
+                {'metadata': {'usage': {'inputTokens': 10, 'outputTokens': 3}}},
+            ]}
+
+    got = []
+    client = Client()
+    text, usage, stop = rag_app._converse_stream(
+        client, 'model-x', [{'role': 'user', 'content': [{'text': 'q'}]}], [{'text': 's'}],
+        {'maxTokens': 100}, 'answer', got.append)
+    assert got == ['あい', 'う']
+    assert (text, stop) == ('あいう', 'end_turn')
+    assert usage['inputTokens'] == 10 and usage['outputTokens'] == 3
+    assert client.kwargs['modelId'] == 'model-x'
+
+
+def test_invoke_model_stream_passes_text_deltas(rag_app):
+    def chunk(data):
+        return {'chunk': {'bytes': json.dumps(data).encode('utf-8')}}
+
+    class Client:
+        def invoke_model_with_response_stream(self, **kwargs):
+            return {'body': [
+                chunk({'type': 'message_start', 'message': {'usage': {'input_tokens': 7}}}),
+                chunk({'type': 'content_block_delta', 'delta': {'type': 'thinking_delta', 'thinking': 'x'}}),
+                chunk({'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': 'かき'}}),
+                chunk({'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': 'く'}}),
+                chunk({'type': 'message_delta', 'delta': {'stop_reason': 'end_turn'},
+                       'usage': {'output_tokens': 4}}),
+            ]}
+
+    got = []
+    text, usage, stop = rag_app._invoke_model_stream(Client(), 'model-y', '{}', 'answer', got.append)
+    assert got == ['かき', 'く']
+    assert text == 'かきく' and stop == 'end_turn'
+    assert usage['inputTokens'] == 7 and usage['outputTokens'] == 4
+
+
+# --- 記録 ---
+
+def test_stream_request_logs_one_line_without_text(rag_app, monkeypatch, handler_env, capsys):
+    _pages(monkeypatch, rag_app)
+    sink = Collector()
+    rag_app.handle_stream_request(_event(), None, sink)
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()
+             if line.startswith('{') and '"rag_request"' in line]
+    assert len(lines) == 1
+    assert lines[0]['streamed'] is True
+    assert lines[0]['firstEventMs'] == 1 and lines[0]['firstDeltaMs'] == 2
+    assert QUESTION not in json.dumps(lines[0], ensure_ascii=False)
+    assert PARTS[0] not in json.dumps(lines[0], ensure_ascii=False)
+
+
+# --- HTTP の入口（stream_app） ---
+
+def test_build_event_takes_identity_only_from_request_context(stream_app):
+    headers = {'x-amzn-request-context': json.dumps({
+        'requestId': 'r1', 'resourcePath': '/rag/query/stream',
+        'authorizer': {'claims': {'sub': 'real-user'}}})}
+    event = stream_app.build_event('POST', '/rag/query/stream', headers,
+                                   json.dumps({'query': 'q', 'userId': 'forged'}))
+    assert event['requestContext']['authorizer']['claims']['sub'] == 'real-user'
+    assert event['resource'] == '/rag/query/stream' and event['httpMethod'] == 'POST'
+    # ヘッダーが無い・壊れているときは、識別なし（空）になる
+    assert stream_app.build_event('POST', '/x', {}, '{}')['requestContext'] == {}
+    assert stream_app.build_event('POST', '/x', {'x-amzn-request-context': '[1]'}, '{}')['requestContext'] == {}
+
+
+class FakeRagApp:
+    """handle_stream_request の差し替え。mode で動きを選ぶ。"""
+
+    def __init__(self):
+        self.events = []
+
+    def handle_stream_request(self, event, context, progress):
+        self.events.append(event)
+        body = json.loads(event['body'] or '{}')
+        if body.get('case') == 'invalid':
+            return {'statusCode': 400, 'headers': {'Content-Type': 'application/json',
+                                                   'Access-Control-Allow-Origin': '*'},
+                    'body': json.dumps({'message': 'Query is required'})}
+        progress.emit('stage', {'key': 'accepted', 'sessionId': 's1'})
+        if body.get('case') == 'error':
+            return {'statusCode': 500, 'headers': {}, 'body': json.dumps({'message': 'failed'})}
+        progress.delta('こん')
+        progress.delta('にちは')
+        return {'statusCode': 200, 'headers': {},
+                'body': json.dumps({'content': 'こんにちは', 'sessionId': 's1'}, ensure_ascii=False)}
+
+
+@pytest.fixture
+def server(stream_app, monkeypatch):
+    fake = FakeRagApp()
+    monkeypatch.setattr(stream_app, '_app', fake)
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), stream_app.Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    yield httpd.server_port, fake
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _request(port, method, path, body=None, headers=None):
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    data = json.dumps(body).encode('utf-8') if body is not None else None
+    connection.request(method, path, body=data, headers=headers or {})
+    response = connection.getresponse()
+    text = response.read().decode('utf-8')
+    connection.close()
+    return response, text
+
+
+def _parse_events(text):
+    events = []
+    for block in text.strip().split('\n\n'):
+        lines = block.split('\n')
+        if lines[0].startswith(':'):
+            continue
+        events.append((lines[0][len('event: '):], json.loads(lines[1][len('data: '):])))
+    return events
+
+
+def test_http_stream_ends_with_done_equal_to_the_sync_body(server):
+    port, fake = server
+    context = json.dumps({'authorizer': {'claims': {'sub': 'real-user'}}})
+    response, text = _request(port, 'POST', '/rag/query/stream', {'query': 'q'},
+                              {'x-amzn-request-context': context})
+    assert response.status == 200
+    assert response.getheader('Content-Type').startswith('text/event-stream')
+    assert response.getheader('Access-Control-Allow-Origin') == '*'
+    events = _parse_events(text)
+    assert [name for name, _ in events] == ['stage', 'delta', 'delta', 'done']
+    assert ''.join(data['text'] for name, data in events if name == 'delta') == events[-1][1]['content']
+    assert fake.events[-1]['requestContext']['authorizer']['claims']['sub'] == 'real-user'
+
+
+def test_http_invalid_input_is_a_plain_400_not_a_stream(server):
+    port, _ = server
+    response, text = _request(port, 'POST', '/rag/query/stream', {'case': 'invalid'})
+    assert response.status == 400
+    assert response.getheader('Content-Type') == 'application/json'
+    assert json.loads(text) == {'message': 'Query is required'}
+
+
+def test_http_failure_after_start_is_an_error_event(server):
+    port, _ = server
+    response, text = _request(port, 'POST', '/rag/query/stream', {'case': 'error'})
+    assert response.status == 200  # 始まった後は 200 のまま。error イベントで知らせる
+    assert _parse_events(text)[-1] == ('error', {'message': 'failed'})
+
+
+def test_http_rejects_get_other_paths_and_large_bodies(server, stream_app):
+    port, fake = server
+    assert _request(port, 'GET', '/')[0].status == 200  # Web Adapter の起動確認
+    assert _request(port, 'GET', '/rag/query/stream')[0].status == 405
+    assert _request(port, 'POST', '/rag/query', {'query': 'q'})[0].status == 404
+    big = {'query': 'あ' * stream_app.MAX_BODY_BYTES}
+    assert _request(port, 'POST', '/rag/query/stream', big)[0].status == 413
+    assert fake.events == []
+
+
+# --- 見出しの生成の呼び先 ---
+
+def test_session_title_is_enqueued_to_the_sync_function_when_configured(rag_app, monkeypatch):
+    calls = []
+    monkeypatch.setattr(rag_app, 'SESSION_TITLE_LLM_ENABLED', True)
+    monkeypatch.setattr(rag_app, 'SESSION_TITLE_MODEL_ID', 'model-x')
+    monkeypatch.setattr(rag_app.lambda_client, 'invoke', lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setenv('AWS_LAMBDA_FUNCTION_NAME', 'rag-stream-itai')
+    monkeypatch.setenv('SESSION_TITLE_FUNCTION_NAME', 'rag-itai')
+    rag_app.enqueue_session_title('s1', 'm1', 'user-1', QUESTION)
+    assert calls[-1]['FunctionName'] == 'rag-itai'
+    # 未設定なら今までどおり自分自身
+    monkeypatch.delenv('SESSION_TITLE_FUNCTION_NAME')
+    rag_app.enqueue_session_title('s1', 'm1', 'user-1', QUESTION)
+    assert calls[-1]['FunctionName'] == 'rag-stream-itai'
+
+
+# --- テンプレート（phase2-template.yaml） ---
+
+def _phase2_template():
+    from pathlib import Path
+
+    import yaml
+
+    class Loader(yaml.SafeLoader):
+        pass
+
+    def construct(loader, _suffix, node):
+        if isinstance(node, yaml.ScalarNode):
+            return loader.construct_scalar(node)
+        if isinstance(node, yaml.SequenceNode):
+            return loader.construct_sequence(node, deep=True)
+        return loader.construct_mapping(node, deep=True)
+
+    Loader.add_multi_constructor('!', construct)
+    path = Path(__file__).resolve().parents[2] / 'infrastructure' / 'sam' / 'phase2-template.yaml'
+    return yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)
+
+
+def test_template_stream_function_is_off_by_default_and_mirrors_rag():
+    template = _phase2_template()
+    assert template['Parameters']['RagStreamingEnabled']['Default'] == 'false'
+    assert template['Conditions']['RagStreamingOn'] == ['RagStreamingEnabled', 'true']
+    resources = template['Resources']
+    stream = resources['RagStreamFunction']
+    rag = resources['RagFunction']['Properties']
+    assert stream['Condition'] == 'RagStreamingOn'
+    properties = stream['Properties']
+    assert properties['Handler'] == 'run.sh'
+    assert properties['CodeUri'] == rag['CodeUri'] and properties['Role'] == rag['Role']
+    assert properties['Timeout'] == 'RagStreamLambdaTimeout'
+    assert '753240598075:layer:LambdaAdapterLayerX86:${LambdaWebAdapterLayerVersion}' in properties['Layers'][0]
+    # 同じ処理を動かすので、rag の設定はすべて同じ値で持つ。足すのは Web Adapter の 3 つと見出しの呼び先だけ
+    env = dict(properties['Environment']['Variables'])
+    extra = {name: env.pop(name) for name in (
+        'AWS_LAMBDA_EXEC_WRAPPER', 'AWS_LWA_INVOKE_MODE', 'PORT', 'SESSION_TITLE_FUNCTION_NAME')}
+    assert env == rag['Environment']['Variables']
+    assert extra == {'AWS_LAMBDA_EXEC_WRAPPER': '/opt/bootstrap', 'AWS_LWA_INVOKE_MODE': 'response_stream',
+                     'PORT': '8080', 'SESSION_TITLE_FUNCTION_NAME': 'rag-${Environment}'}
+
+
+def test_template_stream_route_is_post_only_with_streaming_integration():
+    template = _phase2_template()
+    events = template['Resources']['RagStreamFunction']['Properties']['Events']
+    assert list(events) == ['RagStreamApi']
+    route = events['RagStreamApi']['Properties']
+    assert route['Path'] == '/rag/query/stream' and route['Method'] == 'POST'
+    assert route['RestApiId'] == 'RagApi'  # 同じ API（Cognito・IP 制限・WAF は今のまま）
+    assert route['ResponseTransferMode'] == 'RESPONSE_STREAM'
+    assert 'Auth' not in route  # 既定の Cognito オーソライザーを外さない
+    # 統合のタイムアウトは関数のタイムアウト（既定値）と同じ
+    default_timeout = template['Parameters']['RagStreamLambdaTimeout']['Default']
+    assert route['TimeoutInMillis'] == default_timeout * 1000
+
+
+def test_template_preflight_is_answered_by_api_gateway_not_the_function():
+    """OPTIONS は API Gateway が返す（SAM の Cors）。stream_app には do_OPTIONS が無い。"""
+    api = _phase2_template()['Resources']['RagApi']['Properties']
+    assert 'OPTIONS' in api['Cors']['AllowMethods'] and 'POST' in api['Cors']['AllowMethods']
+    assert 'Authorization' in api['Cors']['AllowHeaders']
+    assert api['Auth']['AddDefaultAuthorizerToCorsPreflight'] is False
+
+
+def test_template_stream_policy_only_adds_the_streaming_invoke():
+    template = _phase2_template()
+    policy = template['Resources']['RagStreamBedrockPolicy']
+    assert policy['Condition'] == 'RagStreamingOn'
+    assert policy['Properties']['Roles'] == ['RagLambdaRole']
+    statements = policy['Properties']['PolicyDocument']['Statement']
+    assert [statement['Action'] for statement in statements] == [
+        ['bedrock:InvokeModelWithResponseStream'], ['bedrock:InvokeModelWithResponseStream']]
+    assert all(statement['Resource'] != '*' for statement in statements)
+
+
+def test_run_sh_starts_the_stream_app_with_lf_line_endings():
+    from pathlib import Path
+
+    raw = (Path(__file__).resolve().parents[2] / 'lambda' / 'rag' / 'rag-function' / 'run.sh').read_bytes()
+    assert raw.startswith(b'#!/bin/bash\n')
+    assert b'\r' not in raw  # CRLF だと Lambda 上で起動に失敗する
+    assert b'exec python stream_app.py' in raw

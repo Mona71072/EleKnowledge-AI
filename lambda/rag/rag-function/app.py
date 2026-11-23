@@ -629,7 +629,10 @@ def enqueue_session_title(session_id: str, message_id: str, user_id: str, query:
         return
     try:
         lambda_client.invoke(
-            FunctionName=os.environ['AWS_LAMBDA_FUNCTION_NAME'],
+            # rag-stream は Web Adapter の後ろで動き、この内部の呼び出しを受けられない。
+            # SESSION_TITLE_FUNCTION_NAME で同期の rag を指す（未設定なら今までどおり自分自身）。
+            FunctionName=(os.environ.get('SESSION_TITLE_FUNCTION_NAME')
+                          or os.environ['AWS_LAMBDA_FUNCTION_NAME']),
             InvocationType='Event',
             Payload=json.dumps({
                 '_internalTask': 'session-title',
@@ -1881,8 +1884,14 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
                       max_tokens: int = None, temperature: float = None,
                       apply_generation_settings: bool = True,
                       ensure_ascii: bool = True,
-                      call_name: str = 'answer') -> tuple:
-    """モデル能力に応じて生成し、本文・usage・停止理由を返す。"""
+                      call_name: str = 'answer',
+                      on_text=None) -> tuple:
+    """モデル能力に応じて生成し、本文・usage・停止理由を返す。
+
+    on_text を渡すと、同じ要求をストリーミングの API（converse_stream /
+    invoke_model_with_response_stream）で呼び、本文の続きが届くたびに on_text(文字列) を呼ぶ。
+    返す本文は、on_text に渡した文字列を順につないだものと同じ。
+    """
     profile = get_model_profile(model_id)
     request_body = build_generation_request(
         system_prompt, messages, model_id, max_tokens=max_tokens,
@@ -1896,6 +1905,9 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
         inference_config = {'maxTokens': request_body['max_tokens']}
         if profile.sampling and 'temperature' in request_body:
             inference_config['temperature'] = request_body['temperature']
+        if on_text is not None:
+            return _converse_stream(
+                client, model_id, converse_messages, system, inference_config, call_name, on_text)
         response = client.converse(
             modelId=model_id,
             messages=converse_messages,
@@ -1920,6 +1932,9 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
             'cacheWriteInputTokens': usage.get('cacheWriteInputTokens', 0),
         }, stop_reason
 
+    if on_text is not None:
+        return _invoke_model_stream(
+            client, model_id, json.dumps(request_body, ensure_ascii=ensure_ascii), call_name, on_text)
     response = client.invoke_model(
         modelId=model_id,
         body=json.dumps(request_body, ensure_ascii=ensure_ascii),
@@ -1932,6 +1947,74 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
             'event': 'generation_truncated', 'api': 'invoke', 'call': call_name,
         }, separators=(',', ':')))
     return extract_response_text(response_body), {
+        'inputTokens': usage.get('input_tokens'),
+        'outputTokens': usage.get('output_tokens'),
+        'cacheReadInputTokens': usage.get('cache_read_input_tokens', 0),
+        'cacheWriteInputTokens': usage.get('cache_creation_input_tokens', 0),
+    }, stop_reason
+
+
+def _converse_stream(client, model_id: str, converse_messages: list, system,
+                     inference_config: dict, call_name: str, on_text) -> tuple:
+    """converse_stream で生成し、本文の続きを on_text に渡す。考える過程のブロックは渡さない。"""
+    response = client.converse_stream(
+        modelId=model_id,
+        messages=converse_messages,
+        system=system,
+        inferenceConfig=inference_config,
+    )
+    parts = []
+    usage = {}
+    stop_reason = None
+    for item in response.get('stream') or []:
+        text = ((item.get('contentBlockDelta') or {}).get('delta') or {}).get('text')
+        if isinstance(text, str) and text:
+            parts.append(text)
+            on_text(text)
+        if 'messageStop' in item:
+            stop_reason = (item.get('messageStop') or {}).get('stopReason')
+        if 'metadata' in item:
+            usage = (item.get('metadata') or {}).get('usage') or {}
+    if stop_reason == 'max_tokens':
+        print(json.dumps({
+            'event': 'generation_truncated', 'api': 'converse', 'call': call_name,
+        }, separators=(',', ':')))
+    return ''.join(parts), {
+        'inputTokens': usage.get('inputTokens'),
+        'outputTokens': usage.get('outputTokens'),
+        'cacheReadInputTokens': usage.get('cacheReadInputTokens', 0),
+        'cacheWriteInputTokens': usage.get('cacheWriteInputTokens', 0),
+    }, stop_reason
+
+
+def _invoke_model_stream(client, model_id: str, body: str, call_name: str, on_text) -> tuple:
+    """invoke_model_with_response_stream で生成し、本文の続きを on_text に渡す。"""
+    response = client.invoke_model_with_response_stream(modelId=model_id, body=body)
+    parts = []
+    usage = {}
+    stop_reason = None
+    for item in response.get('body') or []:
+        raw = (item.get('chunk') or {}).get('bytes')
+        if not raw:
+            continue
+        data = json.loads(raw)
+        kind = data.get('type')
+        if kind == 'content_block_delta':
+            delta = data.get('delta') or {}
+            text = delta.get('text')
+            if delta.get('type') == 'text_delta' and isinstance(text, str) and text:
+                parts.append(text)
+                on_text(text)
+        elif kind == 'message_start':
+            usage.update((data.get('message') or {}).get('usage') or {})
+        elif kind == 'message_delta':
+            usage.update(data.get('usage') or {})
+            stop_reason = (data.get('delta') or {}).get('stop_reason') or stop_reason
+    if stop_reason == 'max_tokens':
+        print(json.dumps({
+            'event': 'generation_truncated', 'api': 'invoke', 'call': call_name,
+        }, separators=(',', ':')))
+    return ''.join(parts), {
         'inputTokens': usage.get('input_tokens'),
         'outputTokens': usage.get('output_tokens'),
         'cacheReadInputTokens': usage.get('cache_read_input_tokens', 0),
@@ -2017,9 +2100,13 @@ def has_knowhow_candidates(knowhow_results) -> bool:
 
 def generate_response_with_claude(query: str, kb_results: dict, chat_history: list = None,
                                   mode: str = "normal", search_query: str = None,
-                                  rank_key: str = None, return_meta: bool = False):
+                                  rank_key: str = None, return_meta: bool = False,
+                                  on_text=None):
     """
     設定された Bedrock モデルと Knowledge Base の検索結果から回答を生成する。
+
+    on_text を渡すと、本文の続きが届くたびに on_text(文字列) を呼ぶ（ストリーミング。
+    docs/design-2026-11-20-rag-streaming.md）。
 
     return_meta=True のときは (本文, 生成メタ) を返す（検索トレース用）。生成メタは
     promptVersion・modelId・requestStyle・thinking・トークン数・停止理由・時間を持つ。
@@ -2057,6 +2144,7 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
         assistant_message, usage, stop_reason = invoke_generation(
             bedrock_runtime, BEDROCK_MODEL_ID, system_prompt, messages,
             call_name='answer',
+            **({'on_text': on_text} if on_text is not None else {}),
         )
         if not isinstance(assistant_message, str) or not assistant_message.strip():
             raise EmptyGenerationError('empty generation')
@@ -2922,6 +3010,42 @@ def get_chat_history(session_id: str, limit: int = 10, mode: str = 'normal') -> 
 
 
 
+MODEL_UNSPECIFIED_NOTICE = (
+    '※機種未指定のため、一般資料・取扱機種スコープ内の候補を含みます。'
+    '特定機種の事実としては断定しないでください。'
+)
+
+
+def answer_notices(model_from_question, mode: str, filters: dict, page_candidates) -> str:
+    """回答（候補あり）の本文の冒頭に足す注記文を返す（無ければ空文字）。
+
+    生成の結果に依らないので、生成の前に決められる（ストリーミングでは先に送る）。
+    """
+    prefix = ''
+    if model_from_question:
+        prefix = question_model.notice(model_from_question) + '\n\n' + prefix
+    if mode != 'law' and not filters.get('modelType') and page_candidates:
+        # 機種未指定の一般検索であることを明示（断定防止）
+        prefix = MODEL_UNSPECIFIED_NOTICE + '\n\n' + prefix
+    return prefix
+
+
+def handle_stream_request(event, context, progress):
+    """POST /rag/query/stream の本体（stream_app が呼ぶ）。処理は同期と同じ handle_rag_request。
+
+    progress は stream_events.ProgressSink。記録は同期と同じ rag_request の 1 行で、
+    最初のイベント・最初の文字までの時間を足す（本文は出さない）。
+    """
+    started_at = time.perf_counter()
+    response = handle_rag_request(event, context, started_at, progress=progress)
+    telemetry.log_request(event, response, started_at, extra={
+        'streamed': True,
+        'firstEventMs': progress.first_event_ms,
+        'firstDeltaMs': progress.first_delta_ms,
+    })
+    return response
+
+
 def lambda_handler(event, context):
     """1 リクエスト 1 行の構造化ログを出す外側。本体は handle_rag_request。"""
     # 非同期の見出し生成は HTTP リクエストではない。statusCode=0・requestId 空の
@@ -2934,9 +3058,13 @@ def lambda_handler(event, context):
     return response
 
 
-def handle_rag_request(event, context, started_at):
+def handle_rag_request(event, context, started_at, progress=None):
     """
     Handle RAG query
+
+    progress（省略可）は途中経過を出す口（stream_events.ProgressSink）。渡されたときだけ、
+    受付・検索・資料の一覧・回答本文の続きを順に出す。戻り値は同期と同じ（呼び出し側が
+    done / error として送る）。
     
     Expected event body:
     {
@@ -3197,6 +3325,15 @@ def handle_rag_request(event, context, started_at):
                     }, ensure_ascii=False),
                 }
 
+        if progress is not None and (mode == 'law' or include_knowhow):
+            # 設計 S8: ストリーミングは通常チャットの通常モードだけ。法令モード・先輩チャットは
+            # 同期の POST /rag/query を使う（途中経過を出す前に断るので、通常の 400 になる）
+            return validation_error('Streaming supports the normal mode only')
+        if progress is not None:
+            # 入力の検査と所有者の確認が済んだ。検索より前に、受け付けたことを知らせる
+            progress.emit('stage', {'key': 'accepted', 'sessionId': session_id})
+            progress.emit('context', {'modelFromQuestion': model_from_question})
+
         # Get chat history for context
         chat_history = get_chat_history(session_id, limit=5, mode=mode)
         # 直前の回答が「候補あり」で評価が無く 10 分以内なら、言い換えの印を付ける（暗黙の失敗信号）
@@ -3353,6 +3490,8 @@ def handle_rag_request(event, context, started_at):
             }
 
         # --- retrieve ---
+        if progress is not None:
+            progress.emit('stage', {'key': 'search', 'state': 'start'})
         # 検索トレース用（UI・生成には渡さない）
         trace_attempts = []
         rewrite_trace = knowhow_rewrite_trace
@@ -3448,6 +3587,9 @@ def handle_rag_request(event, context, started_at):
 
         # --- 弱い検索ゲート（作文で埋めない） ---
         if is_weak_retrieval(retrieval_results, mode='normal'):
+            if progress is not None:
+                # 見つからないときも検索の完了を知らせる（生成に渡す資料は 0 件）
+                progress.emit('stage', {'key': 'search', 'state': 'done', 'count': 0})
             response_type = 'not_found'
             ai_response = (
                 '現行法令データから十分な根拠を確認できませんでした。'
@@ -3546,28 +3688,36 @@ def handle_rag_request(event, context, started_at):
             kb_results.get('_lawSelectedResults') if mode == 'law'
             else select_retrieval_results(retrieval_results, mode=mode, rank_key=RERANK_RANK_KEY)
         ) or []
+        notice_prefix = answer_notices(model_from_question, mode, filters, page_candidates)
+        # 途中経過の口があれば、資料の一覧を先に出してから本文の続きを出す
+        # （法令・先輩チャットは入口で断っているので、ここへ来るのは通常モードだけ）
+        early_citations = None
+        if progress is not None:
+            early_citations = extract_citations(kb_results, mode, rank_key=RERANK_RANK_KEY)
+            progress.emit('stage', {'key': 'search', 'state': 'done',
+                                    'count': len(selected_for_model)})
+            progress.emit('sources', {
+                'pageCandidates': page_candidates,
+                'citations': early_citations[0],
+                'sourceDocuments': early_citations[1],
+            })
+            progress.emit('stage', {'key': 'answer', 'state': 'start'})
+            progress.delta(notice_prefix)
         generated = generate_response_with_claude(
             query, kb_results, chat_history, mode,
             search_query=search_query,
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
+            **({'on_text': progress.delta} if progress is not None else {}),
         )
         # 生成メタはトレース用の任意情報。本文だけが返る実装（テストの差し替え等）でも応答は続ける
         if isinstance(generated, tuple):
             ai_response, generation_meta = generated
         else:
             ai_response, generation_meta = generated, None
-        if model_from_question:
-            ai_response = question_model.notice(model_from_question) + '\n\n' + ai_response
-        if mode != 'law' and not filters.get('modelType') and page_candidates:
-            # 機種未指定の一般検索であることを明示（断定防止）
-            ai_response = (
-                '※機種未指定のため、一般資料・取扱機種スコープ内の候補を含みます。'
-                '特定機種の事実としては断定しないでください。\n\n'
-                + ai_response
-            )
+        ai_response = notice_prefix + ai_response
 
-        citations, source_documents = extract_citations(
+        citations, source_documents = early_citations or extract_citations(
             kb_results, mode, rank_key=RERANK_RANK_KEY
         )
 
