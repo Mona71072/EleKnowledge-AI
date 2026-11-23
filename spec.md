@@ -58,7 +58,7 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 | 利用者画面・管理者画面の完成イメージ（設計案・未合意） | [docs/design-2026-11-17-target-experience.md](docs/design-2026-11-17-target-experience.md) | 経緯: [AI による診断と提言の記録](docs/review-2026-11-17-consulting-session.md)。共同確認前の提案で、実装・デプロイの承認ではない。 |
 | Know-how Knowledge Layer（設計段階・未確定） | [docs/design-2026-10-01-knowhow-flywheel.md](docs/design-2026-10-01-knowhow-flywheel.md) | 調査: [docs/survey-2026-10-01-knowhow-flywheel.md](docs/survey-2026-10-01-knowhow-flywheel.md) |
 | 製品用語・基礎知識のAI共有（開発中・実装受入前） | [初期構想](docs/concept-2026-10-21-product-domain-knowledge.md) ／ [ノウハウ設計](docs/design-2026-10-01-knowhow-flywheel.md) | 決定: 2026-11-05からブレーキ（BK）系1単元の試行を開始し、開発中の内容確認・承認者と読者はmona・itaiのみ。公開版は版ごと無期限、草案は60日保持（暫定）。Git→S3切替はitaiが担当し、1単元試行後・運用開始直前に全カードを移行（暫定。運用開始日は未定）。Git側に承認記録がないため引継ぎせず、試行単元は二段階承認を新規実施。共通知識実装は#195に含めず別PR。管理者識別はCognito `admin`＋認可表の分野制約、停止はadmin全員（暫定）。AWS共有環境・KB取込・両AIの本番参照は未受入。 |
-| ノウハウ・用語の作成と管理・承認の見直し（設計・mona 確認待ち） | [docs/design-2026-11-11-knowledge-governance.md](docs/design-2026-11-11-knowledge-governance.md) | 正本を S3 に統一、確信度・資格制・双方向の結び付け、AI 支援エディタ、語彙ファイルからのコード生成。実装計画は §6（WP1〜WP9）。PR #200 との優先は確認待ち |
+| ノウハウ・用語の作成と管理・承認の見直し（設計・mona 確認待ち） | [docs/design-2026-11-11-knowledge-governance.md](docs/design-2026-11-11-knowledge-governance.md) | 正本を S3 に統一（時期は運用が回ってから。当面は Git が正本で、S3 へは Git から作った release を置くだけ。2026-11-20 に見直し、§4.11）、確信度・資格制・双方向の結び付け、AI 支援エディタ、語彙ファイルからのコード生成。実装計画は §6（WP1〜WP9）。PR #200 との優先は確認待ち |
 | 知識マップ（項目台帳・カードの関係・生成物。設計・mona 確認待ち） | [docs/design-2026-11-12-knowledge-map.md](docs/design-2026-11-12-knowledge-map.md) | 役割・範囲・ルール、関係の種類 8 つ、段階 0（質問の種類の測定）〜5 の作り方。親は上の管理設計 |
 
 ### 📖 利用者向け案内
