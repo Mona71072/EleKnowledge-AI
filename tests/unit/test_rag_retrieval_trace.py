@@ -650,7 +650,8 @@ def test_session_list_reads_only_listing_attributes():
     names = kwargs["ExpressionAttributeNames"]
     projected = {names[token.strip()] for token in kwargs["ProjectionExpression"].split(",")}
     assert "retrievalTrace" not in projected and "sourceDocuments" not in projected
-    assert {"sessionId", "timestamp", "content", "sessionTitle", "role", "ttl", "ragMode"} <= projected
+    assert {"sessionId", "timestamp", "content", "sessionTitle", "role", "ttl", "ragMode",
+            "senpaiConversationId", "senpaiTurnId"} <= projected
     assert sessions[0]["title"] == "質問"
 
 

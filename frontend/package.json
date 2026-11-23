@@ -14,6 +14,12 @@
     "audit:all": "node scripts/check-all-audit.mjs",
     "test:lint-dependencies": "node --test tests/dependencies/*.test.mjs",
     "test:announcements": "node --test tests/announcement-publish.test.mjs",
+    "test:knowledge": "node --test --experimental-test-coverage --test-coverage-include=src/lib/knowledge-workbench.mjs --test-coverage-lines=80 --test-coverage-branches=80 tests/knowledge-workbench.test.mjs",
+    "test:research": "node --test --experimental-test-coverage --test-coverage-include=src/lib/knowledge-research.mjs --test-coverage-lines=80 --test-coverage-branches=80 tests/knowledge-research.test.mjs tests/knowledge-research-http.test.mjs",
+    "test:comparison": "node --test --experimental-test-coverage --test-coverage-include=src/lib/knowledge-comparison.mjs --test-coverage-lines=80 --test-coverage-branches=80 tests/knowledge-comparison.test.mjs",
+    "test:senpai": "node --test --experimental-test-coverage --test-coverage-include=src/lib/knowledge-senpai-chat.mjs --test-coverage-lines=80 --test-coverage-branches=80 --test-coverage-functions=80 tests/knowledge-senpai-chat.test.mjs tests/knowledge-senpai-chat-research.test.mjs",
+    "test:research-job": "node --test --experimental-test-coverage --test-coverage-include=src/lib/knowledge-senpai-research.mjs --test-coverage-include=src/lib/knowledge-senpai-research-view.mjs --test-coverage-include=src/lib/knowledge-senpai-model-fit.mjs --test-coverage-lines=80 --test-coverage-branches=80 --test-coverage-functions=80 tests/knowledge-senpai-research.test.mjs tests/knowledge-senpai-research-view.test.mjs",
+    "knowledge:regen-contract-fixture": "node ../scripts/knowledge/regenerate-contract-fixture.mjs",
     "test:safe-next-path": "node --test tests/safe-next-path.test.mjs"
   },
   "dependencies": {
@@ -26,7 +32,8 @@
     "react-dom": "^19.2.8",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "tailwind-merge": "^3.4.0"
+    "tailwind-merge": "^3.4.0",
+    "yaml": "^2.9.1"
   },
   "overrides": {
     "@next/eslint-plugin-next": {

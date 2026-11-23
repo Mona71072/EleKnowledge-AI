@@ -19,6 +19,8 @@ import { NoticeBanner } from '@/components/announcements/NoticeBanner';
 import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { resolveAssistantDisplayText } from '@/lib/chat-display-text.mjs';
 import { shouldSubmitChatOnKeyDown } from '@/lib/chat-submit-key.mjs';
+import { getUserInfo } from '@/lib/auth-helpers';
+import { gapOriginRef, storeKnowledgeGapRequest } from '@/lib/knowledge-gap-request.mjs';
 import {
   BadFeedbackReasonId,
   FEEDBACK_COMMENT_MAX,
@@ -123,9 +125,21 @@ export default function ChatPage() {
   const [wishSubmitting, setWishSubmitting] = useState(false);
   const [wishSent, setWishSent] = useState(false);
   const [wishError, setWishError] = useState<string | null>(null);
+  const [canOpenOfficialKbGap, setCanOpenOfficialKbGap] = useState(false);
   const isLawMode = ragMode === 'law';
   // 表示中の告知（障害中・復旧・メンテナンスなど、チャット画面の帯に出すもの）
   const [notices, setNotices] = useState<Announcement[]>([]);
+
+  useEffect(() => {
+    if (process.env.NEXT_PUBLIC_ENABLE_KNOWLEDGE_WORKBENCH !== 'true') return undefined;
+    let active = true;
+    getUserInfo().then((info) => {
+      if (active) setCanOpenOfficialKbGap(Boolean(info?.isAdmin));
+    }).catch(() => {
+      if (active) setCanOpenOfficialKbGap(false);
+    });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     getAnnouncements(10)
@@ -592,6 +606,16 @@ const normalizeTableMarkdown = (text: string): string => {
     } finally {
       setLoading(false);
     }
+  };
+
+  // 未回答の回答を指すのは messageId の SHA-256 だけ。質問文・会話 ID は持ち出さない。
+  const openOfficialKbGap = async (messageId: string) => {
+    const originRef = await gapOriginRef(messageId);
+    if (!originRef || !storeKnowledgeGapRequest({ kind: 'official_kb', intakeKind: 'not_found', originRef })) {
+      setToast({ message: '調査候補を開けませんでした。もう一度お試しください。', variant: 'error' });
+      return;
+    }
+    router.push('/admin/knowledge/research');
   };
 
   const handleNewSession = () => {
@@ -1117,6 +1141,15 @@ const normalizeTableMarkdown = (text: string): string => {
                                     className="text-blue-700 underline underline-offset-2"
                                   >
                                     資料カテゴリの絞り込みを外す
+                                  </button>
+                                )}
+                                {canOpenOfficialKbGap && !isLawMode && !loading && !error && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void openOfficialKbGap(message.id)}
+                                    className="text-blue-700 underline underline-offset-2"
+                                  >
+                                    ノウハウカードの候補にする
                                   </button>
                                 )}
                               </div>

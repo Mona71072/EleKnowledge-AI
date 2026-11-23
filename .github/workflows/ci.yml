@@ -35,15 +35,6 @@ jobs:
           AWS_DEFAULT_REGION: ap-northeast-1
           AWS_REGION: ap-northeast-1
         run: python -m pytest tests/unit -q
-      - name: Run DynamoDB integration tests with synthetic data
-        env:
-          AWS_DEFAULT_REGION: ap-northeast-1
-          AWS_REGION: ap-northeast-1
-        run: python -m pytest tests/integration -q
-      # フロントの純粋ロジック（src/lib/*.mjs）の node:test。依存インストール不要。
-      # ディレクトリ指定は Node の版によって解釈が変わるため、ファイルをグロブで明示する
-      - name: Run frontend logic tests
-        run: node --test frontend/tests/*.test.mjs
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -52,6 +43,18 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+      - name: Run DynamoDB integration tests with synthetic data
+        env:
+          AWS_DEFAULT_REGION: ap-northeast-1
+          AWS_REGION: ap-northeast-1
+        run: python -m pytest tests/integration -q
+      # フロントの純粋ロジック（src/lib/*.mjs）の node:test。YAML 解析などの依存を使うため npm ci の後に実行する。
+      # ディレクトリ指定は Node の版によって解釈が変わるため、ファイルをグロブで明示する
+      - name: Run frontend logic tests
+        run: node --test frontend/tests/*.test.mjs
+      # 全カードが索引生成と同じ検証を通ることを確認する（承認一覧は不要・何も書き出さない）。
+      - name: Check every knowledge card builds
+        run: node scripts/knowledge/build-senpai-index.mjs check .
       - name: Lint frontend
         working-directory: frontend
         run: npm run lint
