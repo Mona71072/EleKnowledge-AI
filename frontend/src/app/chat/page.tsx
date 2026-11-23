@@ -21,8 +21,7 @@ import {
 import { getAnnouncements, Announcement } from '@/lib/announcements';
 import { NoticeBanner } from '@/components/announcements/NoticeBanner';
 import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
-import { getUserInfo } from '@/lib/auth-helpers';
-import { gapOriginRef, storeKnowledgeGapRequest } from '@/lib/knowledge-gap-request.mjs';
+import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
 import {
@@ -107,27 +106,10 @@ export default function ChatPage() {
   const [pendingBadComment, setPendingBadComment] = useState('');
   const [feedbackBusyIds, setFeedbackBusyIds] = useState<Record<string, true>>({});
   const [toast, setToast] = useState<ToastState | null>(null);
-  const [canOpenOfficialKbGap, setCanOpenOfficialKbGap] = useState(false);
-  useEffect(() => {
-    if (process.env.NEXT_PUBLIC_ENABLE_KNOWLEDGE_WORKBENCH !== 'true') return undefined;
-    let active = true;
-    getUserInfo().then((info) => {
-      if (active) setCanOpenOfficialKbGap(Boolean(info?.isAdmin));
-    }).catch(() => {
-      if (active) setCanOpenOfficialKbGap(false);
-    });
-    return () => { active = false; };
-  }, []);
-
-  // 未回答の回答を指すのは messageId の SHA-256 だけ。質問文・会話 ID は持ち出さない。
-  const openOfficialKbGap = async (messageId: string) => {
-    const originRef = await gapOriginRef(messageId);
-    if (!originRef || !storeKnowledgeGapRequest({ kind: 'official_kb', intakeKind: 'not_found', originRef })) {
-      setToast({ message: '調査候補を開けませんでした。もう一度お試しください。', variant: 'error' });
-      return;
-    }
-    router.push('/admin/knowledge/research');
-  };
+  const { canOpenOfficialKbGap, openOfficialKbGap } = useOfficialKbGap(
+    () => router.push('/admin/knowledge/research'),
+    () => setToast({ message: '調査候補を開けませんでした。もう一度お試しください。', variant: 'error' }),
+  );
   const [wishOpen, setWishOpen] = useState(false);
   const [wishText, setWishText] = useState('');
   // 要望の送信画面の題と説明（見つからない時の「この資料を入れてほしい」から開いたときは資料の依頼）
