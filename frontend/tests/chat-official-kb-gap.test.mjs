@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const chat = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
+const gapHook = readFileSync(new URL('../src/hooks/useOfficialKbGap.ts', import.meta.url), 'utf8');
 const bubble = readFileSync(new URL('../src/components/chat/ChatMessageBubble.tsx', import.meta.url), 'utf8');
 
 test('normal technical KB not_found exposes the existing admin handoff only after a completed successful lookup', () => {
@@ -18,10 +19,12 @@ test('normal technical KB not_found exposes the existing admin handoff only afte
   const offBlock = bubble.slice(bubble.indexOf("{!answerFirst && message.responseType === 'not_found' && ("), bubble.indexOf("<div className={answerFirst ? 'chat-markdown"));
   assert.ok(offBlock.includes('onOpenKbGap && (') && offBlock.includes('ノウハウカードの候補にする'));
   assert.ok(bubble.includes("{answerFirst && message.responseType === 'not_found' && onOpenKbGap && ("));
-  const handoff = chat.slice(chat.indexOf('const openOfficialKbGap ='), chat.indexOf('const handleNewSession ='));
+  // 渡す処理は useOfficialKbGap にある。渡せたら管理画面へ移る
+  assert.ok(chat.includes("router.push('/admin/knowledge/research')"));
+  const handoff = gapHook.slice(gapHook.indexOf('const openOfficialKbGap ='), gapHook.indexOf('return { canOpenOfficialKbGap'));
   assert.match(handoff, /gapOriginRef\(messageId\)/u);
   assert.match(handoff, /storeKnowledgeGapRequest\(\{ kind: 'official_kb', intakeKind: 'not_found', originRef \}\)/u);
-  const stored = handoff.slice(handoff.indexOf('storeKnowledgeGapRequest('), handoff.indexOf('router.push'));
+  const stored = handoff.slice(handoff.indexOf('storeKnowledgeGapRequest('), handoff.indexOf('onFailed()'));
   assert.doesNotMatch(stored, /userId|query|content|question|messageId/iu);
 });
 
