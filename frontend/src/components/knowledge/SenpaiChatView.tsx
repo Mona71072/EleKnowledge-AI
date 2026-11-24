@@ -31,6 +31,8 @@ export type SenpaiChatViewProps = {
   flags: { research: boolean; fieldReports: boolean; synthesis: boolean; knowhowOnly?: boolean };
   /** Matches the destination workbench's existing admin gate and feature flag. */
   canOpenGap?: boolean;
+  /** 「じっくり調べるで確かめる」を出すか（管理者だけ）。 */
+  canResearch?: boolean;
   developerView: boolean;
   onToggleDeveloperView: () => void;
   /** ⋯メニューの開閉（省略すると、ブラウザ任せの開閉になる）。 */
@@ -88,7 +90,7 @@ export function isContinuationPaused(snapshot: SenpaiChatSnapshot, researchEnabl
  * 先輩チャットの画面全体。状態・通信・コントローラは持たず、props だけで描画する
  * （固定データでの画面確認やテストに使える）。
  */
-export function SenpaiChatView({ snapshot, history, flags, canOpenGap = false, transcriptRef, onTranscriptScroll, ...props }: SenpaiChatViewProps) {
+export function SenpaiChatView({ snapshot, history, flags, canOpenGap = false, canResearch = false, transcriptRef, onTranscriptScroll, ...props }: SenpaiChatViewProps) {
   const latestTurn = snapshot.turns.at(-1);
   // 調査ジョブの相談は、完了・失敗・中止のどれでも次の質問を送れる。機能がオフの環境では続けられない。
   const researchUnavailable = !flags.research && Boolean(latestTurn?.research);
@@ -134,7 +136,7 @@ export function SenpaiChatView({ snapshot, history, flags, canOpenGap = false, t
                     conversationId={snapshot.conversationId} report={turn.senpaiTurnId ? props.reports[turn.senpaiTurnId] : undefined}
                     onReportSent={props.onReportSent} developerView={flags.research && props.developerView}
                     canReport={reportable(turn, flags.fieldReports)} synthesisEnabled={flags.synthesis}
-                    onSynthesize={props.onSynthesize} knowhowOnly={flags.knowhowOnly} canOpenGap={canOpenGap}
+                    onSynthesize={props.onSynthesize} knowhowOnly={flags.knowhowOnly} canOpenGap={canOpenGap} canResearch={canResearch}
                     onResend={turn.research && turn === latestTurn && !snapshot.running ? props.onResend : undefined}
                   />
                 ))}

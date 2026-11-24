@@ -15,7 +15,7 @@ export function researchHref() {
 export type ResendOptions = { query: string; modelType?: string; supplement?: string; supplementOf?: string };
 
 /** 1回の相談: 右寄せの質問の吹き出しと、枠なしの回答。 */
-export const SenpaiChatTurn = memo(function SenpaiChatTurn({ turn, running, conversationId, report, onReportSent, developerView, canReport, synthesisEnabled, onSynthesize, onResend, knowhowOnly, canOpenGap }: {
+export const SenpaiChatTurn = memo(function SenpaiChatTurn({ turn, running, conversationId, report, onReportSent, developerView, canReport, synthesisEnabled, onSynthesize, onResend, knowhowOnly, canOpenGap, canResearch }: {
   turn: Turn;
   running: boolean;
   conversationId?: string;
@@ -31,6 +31,8 @@ export const SenpaiChatTurn = memo(function SenpaiChatTurn({ turn, running, conv
   /** D16: ノウハウだけで答える画面。法令KBの回答がある過去の相談は従来の 2 列で表示する。 */
   knowhowOnly?: boolean;
   canOpenGap?: boolean;
+  /** 「じっくり調べるで確かめる」を出すか。調査 API は管理者だけなので、使えない人には出さない。 */
+  canResearch?: boolean;
 }) {
   const resend = onResend
     ? (options: ResendOptions) => onResend({ ...options, ...(turn.supplement && turn.supplementOf ? { supplement: turn.supplement, supplementOf: turn.supplementOf } : {}) })
@@ -66,7 +68,7 @@ export const SenpaiChatTurn = memo(function SenpaiChatTurn({ turn, running, conv
                 <LaneReply lane={turn.normal} mode="normal" selectedModel={turn.modelType} label="ノウハウ" />
               </section>
               {canOpenGap && knowhowOnlyGap && turn.senpaiTurnId && <a href="/admin/knowledge/research" onClick={() => storeKnowledgeGapRequest({ senpaiTurnId: turn.senpaiTurnId! })} className="inline-flex min-h-8 items-center text-xs text-gray-600 underline underline-offset-2 hover:text-gray-900">不足を確認する</a>}
-              {turn.normal.status !== 'loading' && (
+              {canResearch && turn.normal.status !== 'loading' && (
                 <p className="text-xs text-gray-500">
                   技術資料・法令で確かめるときは{' '}
                   <a href={researchHref()} onClick={(event) => { if (!storeResearchQuery(turn.query)) event.preventDefault(); }} className="text-gray-800 underline underline-offset-2">じっくり調べるで確かめる</a>

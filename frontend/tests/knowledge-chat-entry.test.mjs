@@ -115,7 +115,7 @@ function loadInteractiveChat({ initialSnapshot, createController }) {
   const Chat = loadTsx('../src/components/knowledge/KnowledgeSenpaiChat.tsx', {
     react: mockReact,
     'next/link': Link,
-    '@/lib/auth-helpers': { getIdToken: async () => 'test-token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'test-token', getUserInfo: async () => null },
     '@/lib/chat-session-link.mjs': { buildChatSessionHref: (sessionId, mode) => `/chat?session=${encodeURIComponent(sessionId)}${mode === 'law' ? '&mode=law' : ''}` },
     '@/lib/knowledge-senpai-chat.mjs': { createSenpaiChat: ({ onChange }) => createController(initialSnapshot, onChange) },
     '@/lib/knowledge-research.mjs': {
@@ -224,7 +224,7 @@ test('disabled route explains availability without mounting the workspace', () =
 test('chat page starts as an empty conversation with a message composer and reset action', () => {
   const Chat = loadTsx('../src/components/knowledge/KnowledgeSenpaiChat.tsx', {
     'next/link': Link,
-    '@/lib/auth-helpers': { getIdToken: async () => 'test-token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'test-token', getUserInfo: async () => null },
     '@/lib/chat-session-link.mjs': { buildChatSessionHref: (sessionId, mode) => `/chat?session=${encodeURIComponent(sessionId)}${mode === 'law' ? '&mode=law' : ''}` },
     '@/lib/knowledge-senpai-chat.mjs': {
       createSenpaiChat: () => ({ getSnapshot: () => ({ turns: [], running: false }), send: async () => {}, cancel() {}, reset() {}, dispose() {} }),
@@ -254,7 +254,7 @@ test('Senpai chat opts normal searches into the server Markdown index and leaves
       useRef(initial) { return { current: initial }; },
     },
     'next/link': Link,
-    '@/lib/auth-helpers': { getIdToken: async () => 'test-token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'test-token', getUserInfo: async () => null },
     '@/lib/chat-session-link.mjs': { buildChatSessionHref: () => '/chat' },
     '@/lib/knowledge-senpai-chat.mjs': {
       createSenpaiChat: (options) => {
@@ -395,7 +395,7 @@ test('renders the synthesis body as Markdown', () => {
 test('explains that Markdown retrieval is server-authorized and does not upload a local vault or edit files', () => {
   const Chat = loadTsx('../src/components/knowledge/KnowledgeSenpaiChat.tsx', {
     'next/link': Link,
-    '@/lib/auth-helpers': { getIdToken: async () => 'test-token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'test-token', getUserInfo: async () => null },
     '@/lib/chat-session-link.mjs': { buildChatSessionHref: () => '/chat' },
     '@/lib/knowledge-senpai-chat.mjs': {
       createSenpaiChat: () => ({ getSnapshot: () => ({ turns: [], running: false }), send: async () => {}, cancel() {}, reset() {}, dispose() {} }),
@@ -503,7 +503,7 @@ test('Senpai chat forwards the model type to the research query', async () => {
   const Chat = loadTsx('../src/components/knowledge/KnowledgeSenpaiChat.tsx', {
     react: { ...React, useCallback: (fn) => fn, useEffect(effect) { effect(); }, useState(initial) { return [initial, () => {}]; }, useRef(initial) { return { current: initial }; } },
     'next/link': Link,
-    '@/lib/auth-helpers': { getIdToken: async () => 'test-token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'test-token', getUserInfo: async () => null },
     '@/lib/chat-session-link.mjs': { buildChatSessionHref: () => '/chat' },
     '@/lib/knowledge-senpai-chat.mjs': {
       createSenpaiChat: (options) => {
@@ -732,7 +732,7 @@ test('wires the synthesis source to the RAG API with the id token', async () => 
   const Chat = loadTsx('../src/components/knowledge/KnowledgeSenpaiChat.tsx', {
     react: { ...React, useCallback: (fn) => fn, useEffect(effect) { effect(); }, useState(initial) { return [initial, () => {}]; }, useRef(initial) { return { current: initial }; } },
     'next/link': Link,
-    '@/lib/auth-helpers': { getIdToken: async () => 'test-token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'test-token', getUserInfo: async () => null },
     '@/lib/chat-session-link.mjs': { buildChatSessionHref: () => '/chat' },
     '@/lib/knowledge-senpai-chat.mjs': {
       createSenpaiChat: (options) => {
@@ -811,7 +811,7 @@ test('「結果を残す」 appears only after a settled turn with at least one 
 
 test('the field report form starts closed, copies nothing, and shows a sent report as unconfirmed', () => {
   const { SenpaiFieldReportForm } = loadTsx('../src/components/knowledge/SenpaiFieldReportForm.tsx', {
-    '@/lib/auth-helpers': { getIdToken: async () => 'test-token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'test-token', getUserInfo: async () => null },
   });
   const turn = {
     id: 1, senpaiTurnId: TURN_UUID, query: '相談本文ZZZ', modelType: 'NEXCUBE',
@@ -892,7 +892,7 @@ test('a question that could not be sent is put back in the input instead of bein
   assert.match(renderToStaticMarkup(view), /質問を送信できませんでした/);
 });
 
-test('D16: with NEXT_PUBLIC_SENPAI_KNOWHOW_ONLY the turn shows one knowhow answer and a link to じっくり調べる', () => {
+test('D16: with NEXT_PUBLIC_SENPAI_KNOWHOW_ONLY the turn shows one knowhow answer; じっくり調べる is hidden until the user is known to be an admin', () => {
   const answer = {
     mode: 'normal', query: 'アクシーズで戸開しない', content: '※ノウハウは現場の経験から整理した参考情報で、正規文書ではありません。\n\n該当するノウハウはありません。',
     responseType: 'not_found', sessionId: 'session-tech', messageId: 'm1', receivedAt: '2026-10-20T00:00:00Z',
@@ -912,13 +912,35 @@ test('D16: with NEXT_PUBLIC_SENPAI_KNOWHOW_ONLY the turn shows one knowhow answe
     assert.doesNotMatch(html, /aria-label="法令KBからの回答"|aria-label="技術KBからの回答"/);
     assert.match(html, /該当するノウハウはありません/);
     assert.doesNotMatch(html, /このKBでは該当情報を確認できませんでした/);
-    const researchHref = html.match(/href="([^"]*\/chat\?research=1[^"]*)"/)?.[1];
-    assert.equal(researchHref, '/chat?research=1');
-    assert.doesNotMatch(researchHref, /(?:^|[&?])q=/);
-    assert.doesNotMatch(decodeURIComponent(researchHref), /アクシーズで戸開しない/);
-    assert.match(html, /じっくり調べるで確かめる/);
+    // 管理者と分かるまでは出さない（調査 API は管理者以外に 403 を返す）
+    assert.doesNotMatch(html, /じっくり調べる|research=1/);
   } finally {
     delete process.env.NEXT_PUBLIC_SENPAI_KNOWHOW_ONLY;
+  }
+});
+
+test('D16: the link to じっくり調べる is shown only when canResearch is passed (admins), without the question in the URL', () => {
+  const answer = {
+    mode: 'normal', query: 'アクシーズで戸開しない', content: '該当するノウハウはありません。',
+    responseType: 'not_found', sessionId: 'session-tech', messageId: 'm1', receivedAt: '2026-10-20T00:00:00Z',
+    sourceDocuments: [], pageCandidates: [], clarifyQuestions: [],
+    knowhow: { status: 'not_found', indexVersion: `sha256:${'a'.repeat(64)}`, searchTerms: [], matches: [] },
+  };
+  const { SenpaiChatTurn } = loadTsx('../src/components/knowledge/SenpaiChatTurn.tsx', {});
+  const props = {
+    turn: { id: 1, query: 'アクシーズで戸開しない', normal: lane('success', { answer }), law: lane('paused') },
+    running: false, onReportSent() {}, developerView: false, canReport: false, synthesisEnabled: false, onSynthesize() {}, knowhowOnly: true,
+  };
+  const admin = renderToStaticMarkup(createElement(SenpaiChatTurn, { ...props, canResearch: true }));
+  const researchHref = admin.match(/href="([^"]*\/chat\?research=1[^"]*)"/)?.[1];
+  assert.equal(researchHref, '/chat?research=1');
+  assert.doesNotMatch(researchHref, /(?:^|[&?])q=/);
+  assert.doesNotMatch(decodeURIComponent(researchHref), /アクシーズで戸開しない/);
+  assert.match(admin, /じっくり調べるで確かめる/);
+  for (const canResearch of [false, undefined]) {
+    const html = renderToStaticMarkup(createElement(SenpaiChatTurn, { ...props, canResearch }));
+    assert.match(html, /aria-label="ノウハウからの回答"/);
+    assert.doesNotMatch(html, /じっくり調べる|research=1/);
   }
 });
 

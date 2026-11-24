@@ -36,3 +36,13 @@ export function toggleResearchSource(selected, source, available) {
 export function listedSourceDocuments(documents) {
   return (documents || []).filter((document) => document && document.round !== 'previous');
 }
+
+/** 画面の設定値（NEXT_PUBLIC_RESEARCH_MODE）を off / beta / on にそろえる。知らない値は off。 */
+export function researchModeSetting(value) {
+  return value === 'beta' || value === 'on' ? value : 'off';
+}
+
+/** この利用者の画面に「じっくり調べる」を出すか。管理者と分かるまで（isAdmin が true になるまで）は出さない。 */
+export function canUseResearch(setting, isAdmin) {
+  return setting !== 'off' && isAdmin === true;
+}
