@@ -57,7 +57,7 @@ THRESHOLDS = {
 # ---- v2 の閾値（設計 §2.8。アラームと同じ値） ------------------------------------
 STATUS_ORDER = ['good', 'warning', 'serious', 'critical']
 SLO_P90_MS = 20000       # Q1 決定: p90 20 s
-P1_MAX_MS = 25000        # P1-rag-duration-max
+P1_MAX_MS = 25000        # rag-duration-max（2026-11-24 にアラームは P2 へ。画面のしきい値は同じ）
 TIMEOUT_MS = 29000       # API Gateway 統合タイムアウト
 MIN_SAMPLES_FOR_P90 = 10
 COST_SPIKE_FACTOR = 3.0

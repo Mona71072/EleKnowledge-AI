@@ -58,7 +58,6 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-auth-api-5xx** | ログイン系が 5XX | API Gateway 実行ログ `API-Gateway-Execution-Logs_mqsyka1v9j/dev` | Cognito 障害。利用者は全員ログインできない |
 | **P1-app-api-5xx** / **P1-troubleshooting-api-5xx** | お知らせ・メトリクス / トラブルシューティング API が 5XX | 各 Lambda のログ | 業務影響は限定的（お知らせが出ない、管理画面が開かない） |
 | **P1-rag-throttles** / **P1-chat-throttles** / **P1-login-throttles** | Lambda 同時実行の上限 | CloudWatch Lambda メトリクス `ConcurrentExecutions` | 同時利用が想定（20 人）を超えた。アカウントの同時実行上限を確認 |
-| **P1-rag-duration-max** | 1 回の RAG が 25 秒超（API Gateway の 29 秒制限の手前） | 保存クエリ `rag-slow-requests` | Bedrock の遅延。利用者には 504 が出た可能性。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
 | **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない） | 同上の保存クエリ | 5XX アラームと同時に鳴るのが普通。単独で鳴ったらログ本文を読む |
 | **P2-warning-kb-zero-hit**（未デプロイ・監視スタック） | 検索の not_found（KB 検索 0 件を含む、全モード）が 1 日に 1 件以上 | rag の `rag_request` 行（`responseType`・`mode`）。手順は §5.8 | 早期警告。KB の切替・同期の状態を §5.8 の順で確認 |
 | **P1-kb-zero-hit**（未デプロイ・監視スタック） | 同じ not_found が 1 日に 2 件以上 | 同上。保存クエリ `rag-error-lines` も見る | KB の切替・同期失敗・Retrieve 権限。§5.8 の順で確認 |
@@ -67,7 +66,8 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90（未デプロイ・監視スタック） | 15 分間の p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超 | 同上（`latencyMs`・`firstDeltaMs`）。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
-| P2-rag-duration-p90 | 15 分間の p90 が 20 秒超 | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
+| P2-rag-duration-max（2026-11-24 に P1 から変更。未デプロイ） | 1 回の同期の回答が 25 秒超（API Gateway の 29 秒制限の手前） | 保存クエリ `rag-slow-requests` | 早期警告。実際に 504 になった時は `P1-rag-api-5xx` が鳴る。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかり、単発で超える。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
+| P2-rag-duration-p90（2026-11-24 に計算の元を変更。未デプロイ） | 15 分間の p90 が 20 秒超。質問の 1 行（`rag_request` の `latencyMs`。200 と 500 以上）から計算する | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
 | P2-metrics-aggregator-errors / P2-metrics-schedule-failed | 日次・毎時集計の失敗 | `/aws/lambda/metrics-aggregator-dev` | 管理画面の数字が止まる。翌日 02:00 の再実行で埋まるか、手動再実行（`{"date": "YYYY-MM-DD"}` で invoke） |
 | P2-announcements-publisher-errors | 予約公開の昇格失敗 | `/aws/lambda/announcements-publisher-dev` | 予約した告知が「予約」のまま。read 側は期限到来分を表示するので利用者影響は小さい |
 | P2-chatlogs-read/write-throttle / P2-sessions-write-throttle | DynamoDB スロットル | DynamoDB コンソールのメトリクス | オンデマンドのため通常は起きない。起きたら急激な負荷 |
@@ -110,9 +110,14 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 4. どちらでもなければ 5XX アラームの有無を確認
 
 ### 5.2 回答が返らない・遅い
-1. `P1-rag-duration-max` / `P2-rag-duration-p90` の状態
+
+> 最終検証: 2026-11-24 — 監視テンプレートと、直近 14 日の共有 dev の実測（`rag_request` 行・アラームの履歴・API の 5XX）を照合。アラームの変更は未デプロイ
+
+1. `P1-rag-api-5xx`（実際に失敗した）と、`P2-rag-duration-max` / `P2-rag-duration-p90`（遅い）の状態
 2. Bedrock メトリクス `InvocationLatency`（正常時 平均 9〜12 秒、Sonnet 5）
 3. 29 秒を超えると利用者には 504。連続するなら §7 の代替モデルへ切替
+4. 2026-11-24 の見直し: 25 秒超えのアラームを P1 から P2 に変えた。14 日で質問 73 件のうち 25 秒超が 11 件（アラーム 11 回）、29 秒超が 3 件で、25 秒超えの多くは失敗に至っていないため。管理画面の「インシデント」は名前が `P1-` で始まるアラームを数えるので、25 秒超えは数えなくなる
+5. p90 のアラームは、質問の 1 行から計算する（以前は Lambda の実行時間で、同じ関数で動く見出しの生成が混ざって低く出ていた）
 
 ### 5.3 回答が空・変
 1. `/admin/failures` に not_found が増えていないか（KB 側の変化）

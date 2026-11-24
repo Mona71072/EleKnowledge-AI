@@ -8,8 +8,8 @@ Description: >-
 # ---------------------------------------------------------------------------
 # 運用メモ
 # - アラーム名がそのまま通知メールの件名になる（例: ALARM: "EleKnowledge-dev-P1-rag-api-5xx" in Asia Pacific (Tokyo)）
-#   P1 = 利用者影響あり・即時対応（5XX / スロットル / 29 秒超え / エラー行 / アーカイブ失敗）
-#   P2 = 翌営業日対応（4XX 急増 / p90 遅延 / 集計・予約公開・スケジュール失敗 / DynamoDB スロットル）
+#   P1 = 利用者影響あり・即時対応（5XX / スロットル / エラー行 / アーカイブ失敗）
+#   P2 = 翌営業日対応（4XX 急増 / 遅延（25 秒超え・p90）/ 集計・予約公開・スケジュール失敗 / DynamoDB スロットル）
 #   件名を自由に整形するには SNS → Lambda → メール送信の中継が必要（後続）
 # - 通知先メールは AlertEmailPrimary / AlertEmailSecondary パラメータで
 #   デプロイ時に渡す（リポジトリには書かない。AGENTS.md「共有ルールと個人設定の境界」）
@@ -600,7 +600,25 @@ Resources:
 
   # ------------------------------------------------------------------
   # RAG レイテンシ（API Gateway 統合タイムアウト 29 秒の手前で検知）
+  # 2026-11-24 の見直し（14 日の実測: 質問 73 件のうち 25 秒超 11 件・29 秒超 3 件、25 秒のアラームは 11 回）:
+  # - p90 は、質問の 1 行（rag_request の latencyMs）から計算する。Lambda の Duration は、同じ関数で動く
+  #   見出しの生成（短い非同期の実行）が混ざり、実際より低く出ていた（実行 167 回に対し質問 73 件）
+  # - 25 秒超えは P2 にする。実際に失敗した時（29 秒超えの 504）は P1-rag-api-5xx が鳴るので、
+  #   25 秒は「近づいた」の早期警告。即時対応の扱いにはしない
   # ------------------------------------------------------------------
+  # 回答を返した質問（200）と、失敗した質問（500 以上）の時間。入力の誤りなどの 4xx は速いので入れない。
+  # DefaultValue は置かない（0 を混ぜると p90 が下がる）。
+  RagRequestLatencyFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Rag
+          MetricName: RequestLatencyMs
+          MetricValue: '$.latencyMs'
+          Unit: Milliseconds
+
   RagDurationP90Alarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -612,10 +630,9 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-duration-p90
-      AlarmDescription: "rag Lambda p90 duration over 15 minutes is high (Bedrock / KB slow) → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests、Bedrock メトリクス InvocationLatency"
-      Namespace: AWS/Lambda
-      MetricName: Duration
-      Dimensions: [{ Name: FunctionName, Value: !Ref RagFunctionName }]
+      AlarmDescription: "同期の回答（POST /rag/query）の時間の p90（15 分間、rag_request 行の latencyMs）が長い（Bedrock / KB の遅延傾向） → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests、Bedrock メトリクス InvocationLatency"
+      Namespace: !Sub ${ProjectName}/Rag
+      MetricName: RequestLatencyMs
       ExtendedStatistic: p90
       Period: 900
       EvaluationPeriods: 1
@@ -635,8 +652,8 @@ Resources:
           Value: monitoring
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
-      AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-duration-max
-      AlarmDescription: "A single rag invocation approached the API Gateway 29s limit (user likely saw 504) → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests。連続するなら §7 の代替モデルへ"
+      AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-duration-max
+      AlarmDescription: "1 回の同期の回答が API Gateway の 29 秒の上限に近づいた（25 秒超え。早期警告）。実際に 504 になった時は P1-rag-api-5xx が鳴る → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests。連続するなら §7 の代替モデルへ"
       Namespace: AWS/Lambda
       MetricName: Duration
       Dimensions: [{ Name: FunctionName, Value: !Ref RagFunctionName }]
