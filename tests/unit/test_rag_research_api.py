@@ -34,12 +34,16 @@ def _unpack(item):
     return {key: _deserializer.deserialize(value) for key, value in item.items()}
 
 
-def _event(method="GET", path="/dev/rag/research/quota", user_id="user-1", body=None):
+def _event(method="GET", path="/dev/rag/research/quota", user_id="user-1", body=None, groups="admin"):
+    """既定は管理者（調査 API は管理者だけ）。groups=None でグループのクレーム無し。"""
+    claims = {"sub": user_id}
+    if groups is not None:
+        claims["cognito:groups"] = groups
     return {
         "httpMethod": method,
         "path": path,
         "body": json.dumps(body) if body is not None else None,
-        "requestContext": {"authorizer": {"claims": {"sub": user_id}}},
+        "requestContext": {"authorizer": {"claims": claims}},
     }
 
 
@@ -209,6 +213,58 @@ def test_research_api_requires_cognito_sub():
     result = research_api.lambda_handler(_event(user_id=""), None)
 
     assert result["statusCode"] == 401
+
+
+@pytest.mark.parametrize("groups", [None, "", "keyman", "keyman,viewer", ["keyman"], "[keyman users]", "administrator"])
+@pytest.mark.parametrize("method, path, body", [
+    ("GET", "/dev/rag/research/quota", None),
+    ("POST", "/dev/rag/research", {"query": "点検の手順は"}),
+    ("GET", "/dev/rag/research/job-1", None),
+])
+@patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta", "RESEARCH_JOBS_TABLE": "jobs"}, clear=False)
+def test_non_admin_gets_403_on_every_route_before_any_table_access(groups, method, path, body):
+    """#195 の合意: 調査 API 全体が管理者だけ。認証済みでも管理者でなければ、表にもワーカーにも触れない。"""
+    event = _event(method=method, path=path, body=body, groups=groups)
+    event["resource"] = "/rag/research/{jobId}" if path.endswith("job-1") else path.replace("/dev", "")
+    event["pathParameters"] = {"jobId": "job-1"} if path.endswith("job-1") else None
+    with patch.object(research_api, "_dispatch_authenticated_request") as dispatch:
+        result = research_api.lambda_handler(event, None)
+
+    assert result["statusCode"] == 403
+    payload = json.loads(result["body"])
+    assert payload["error"] == "FeatureUnavailable"
+    assert "管理者" in payload["message"]
+    dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("groups", ["admin", "keyman,admin", ["admin"], "[admin users]"])
+@patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta", "RESEARCH_JOBS_TABLE": "jobs"}, clear=False)
+def test_admin_reaches_the_api(groups):
+    with patch.object(research_api, "_dispatch_authenticated_request", return_value={"statusCode": 200}) as dispatch:
+        result = research_api.lambda_handler(_event(groups=groups), None)
+
+    assert result["statusCode"] == 200
+    dispatch.assert_called_once()
+
+
+@patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta", "RESEARCH_JOBS_TABLE": "jobs",
+                           "ADMIN_GROUP_NAME": "ops"}, clear=False)
+def test_admin_group_name_comes_from_the_environment():
+    with patch.object(research_api, "_dispatch_authenticated_request", return_value={"statusCode": 200}):
+        assert research_api.lambda_handler(_event(groups="ops"), None)["statusCode"] == 200
+        assert research_api.lambda_handler(_event(groups="admin"), None)["statusCode"] == 403
+
+
+def test_request_body_cannot_claim_admin():
+    """SECURITY: 本文に管理者らしき値を入れても通らない（見るのは検証済みのクレームだけ）。"""
+    body = {"query": "点検", "isAdmin": True, "groups": ["admin"], "cognito:groups": "admin"}
+    with patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta", "RESEARCH_JOBS_TABLE": "jobs"}, clear=False):
+        with patch.object(research_api, "_dispatch_authenticated_request") as dispatch:
+            result = research_api.lambda_handler(
+                _event(method="POST", path="/dev/rag/research", body=body, groups="keyman"), None)
+
+    assert result["statusCode"] == 403
+    dispatch.assert_not_called()
 
 
 def test_daily_quota_uses_jst_and_returns_next_midnight():

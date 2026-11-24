@@ -36,6 +36,9 @@ def _json_default(value):
     raise TypeError(f"Unsupported JSON value: {type(value).__name__}")
 
 
+ADMIN_ONLY_MESSAGE = "「じっくり調べる」は開発環境の管理者のみ利用できます"
+
+
 def _error(status_code: int, code: str, headers: dict, **extra) -> dict:
     return _response(status_code, {"error": code, **extra}, headers)
 
@@ -81,6 +84,12 @@ def _caller_groups(event: dict) -> list:
     return [group.strip() for group in str(groups).strip("[]").replace(" ", ",").split(",") if group.strip()]
 
 
+def is_admin_caller(event: dict) -> bool:
+    """検証済みの Cognito クレーム（cognito:groups）に管理者グループがあるか。"""
+    admin_group = os.environ.get("ADMIN_GROUP_NAME", "admin").strip() or "admin"
+    return admin_group in _caller_groups(event)
+
+
 def available_sources(event: dict) -> list:
     """段階 2'-c（docs/api/rag-research.md C1）: この利用者が選べる検索対象。
 
@@ -91,8 +100,7 @@ def available_sources(event: dict) -> list:
         value.strip() for value in os.environ.get("RESEARCH_SOURCES", "document").split(",") if value.strip()
     }
     configured.add("document")
-    admin_group = os.environ.get("ADMIN_GROUP_NAME", "admin").strip() or "admin"
-    if admin_group not in _caller_groups(event):
+    if not is_admin_caller(event):
         configured.discard("knowhow")
     return [kind for kind in SOURCE_KINDS if kind in configured]
 
@@ -460,6 +468,12 @@ def lambda_handler(event, context):
     user_id = _get_caller_id(event)
     if not user_id:
         return _error(401, "Unauthorized", headers)
+
+    # SECURITY: 調査 API は管理者だけ（#195 の合意。利用者に開く時期は別に共同確認する）。
+    # 画面のフラグは防御にならないので、DB・ワーカーに触れる前にここで断る。
+    # 判定は API Gateway が検証した JWT のクレームだけで行い、要求の本文は見ない。
+    if not is_admin_caller(event):
+        return _error(403, "FeatureUnavailable", headers, message=ADMIN_ONLY_MESSAGE)
 
     table_name = os.environ.get("RESEARCH_JOBS_TABLE")
     if not table_name:
