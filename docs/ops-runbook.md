@@ -62,6 +62,9 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない） | 同上の保存クエリ | 5XX アラームと同時に鳴るのが普通。単独で鳴ったらログ本文を読む |
 | **P2-warning-kb-zero-hit**（未デプロイ・監視スタック） | 検索の not_found（KB 検索 0 件を含む、全モード）が 1 日に 1 件以上 | rag の `rag_request` 行（`responseType`・`mode`）。手順は §5.8 | 早期警告。KB の切替・同期の状態を §5.8 の順で確認 |
 | **P1-kb-zero-hit**（未デプロイ・監視スタック） | 同じ not_found が 1 日に 2 件以上 | 同上。保存クエリ `rag-error-lines` も見る | KB の切替・同期失敗・Retrieve 権限。§5.8 の順で確認 |
+| **P1-rag-stream-answer-lost** / **P1-rag-stream-errors**（未デプロイ・監視スタック） | ストリーミング回答が途中で失敗し、保存されなかった（API Gateway では 200 に見える） | `/aws/lambda/rag-stream-dev` の `rag_request` 行。手順は §5.9 | Bedrock の失敗か、関数の制限時間（120 秒）。利用者の画面には「回答を最後まで受け取れませんでした」と出ている |
+| **P1-rag-stream-duration-max**（未デプロイ・監視スタック） | 1 回のストリーミング回答が 100 秒超（制限時間 120 秒の手前） | 同上（`latencyMs`）。§5.9 | Bedrock / KB の遅延。超えると回答が切れる |
+| P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90（未デプロイ・監視スタック） | 15 分間の p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超 | 同上（`latencyMs`・`firstDeltaMs`）。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
 | P2-rag-duration-p90 | 15 分間の p90 が 20 秒超 | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
@@ -162,6 +165,23 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
   4. KB のデータソース同期が直近で失敗していないか（Bedrock コンソールの Knowledge Base → データソース）
 - 対処: 原因が KB ID の不一致なら、スタックの `KnowledgeBaseId` を正しい ID に戻して再デプロイ（§8 のロールバック手順に準じる）。同期失敗なら同期を再実行する。業務上の判断（対象資料の追加・除外）が絡む場合は勝手に KB を切り替えず、関係者で決める
 - 既知の限界: 件数だけで判定する。平日の日中に業務上の答えにくい質問が 1 日に 2 件続くと、誤検知しうる。件数と比率（総質問数に対する割合）を組み合わせる改善は後続課題。閾値は見直しの対象（誤検知が増えたらパラメータで上げる）
+
+### 5.9 ストリーミング回答のアラーム（rag-stream）
+
+> 最終検証: 2026-11-24 — 監視テンプレートと `lambda/rag/rag-function/app.py`（`handle_stream_request`）・`telemetry.py` の照合。未デプロイで、実環境での発報は未確認
+
+- 意味: 通常モードの回答を届いた順に出す経路（`POST /rag/query/stream`、関数 `rag-stream-<env>`）の検知。応答が始まった後の失敗は API Gateway では 200 に見えるので、5XX のアラームには乗らない。設計は [ストリーミングの設計](design-2026-11-20-rag-streaming.md) 6.4
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 5 つとメトリクスフィルタ 2 つを作る。空のままなら作らない
+- 入れる前に: ロググループ `/aws/lambda/rag-stream-<env>` が要る（関数を 1 回呼べばできる）。無いとスタックの更新が失敗する
+- 数える元: `rag-stream` の `rag_request` 行（`streamed: true`・`statusCode`・`latencyMs`・`firstDeltaMs`）と、Lambda の標準の `Duration`・`Errors`。質問文・回答は行に出ない
+- 最初の確認（上から順に）:
+  1. `P1-rag-stream-answer-lost`: `rag_request` 行で `streamed` が true・`statusCode` が 500 以上の行を探し、同じ `requestId` のエラー行で原因（Bedrock・KB・DynamoDB）を見る。回答は保存されていないので、利用者には質問の送り直しを案内する
+  2. `P1-rag-stream-errors`: 関数が制限時間（`RagStreamLambdaTimeout`、既定 120 秒）で切れたか、起動に失敗したか。`REPORT` 行の `Duration` と `Status: timeout` を見る
+  3. `P1-rag-stream-duration-max` / `P2-rag-stream-duration-p90`: §5.2 と同じく Bedrock の `InvocationLatency` を見る
+  4. `P2-rag-stream-first-text-p90`: `firstDeltaMs` が大きい行の検索トレースで、KB 検索の時間（`latencyMs`）を見る
+- 止めるとき: 画面は `NEXT_PUBLIC_RAG_STREAMING` を外して配信し直すと同期の回答に戻る。サーバーは `RagStreamingEnabled=false` で経路ごと消える（画面は経路が無いと分かると同期でやり直す）
+- 見えないもの: 途中で通信が切れて、画面が履歴から読み直して出せた回答の件数は、サーバーからは分からない（200 で正常に見える）
+- しきい値は 30 問の実測から決めた初期値。オンにして 2 週間の実績で見直す
 
 ## 6. データ保全と保持期間
 

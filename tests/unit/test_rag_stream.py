@@ -518,7 +518,7 @@ def test_session_title_is_enqueued_to_the_sync_function_when_configured(rag_app,
 
 # --- テンプレート（phase2-template.yaml） ---
 
-def _phase2_template():
+def _phase2_template(name='phase2-template.yaml'):
     from pathlib import Path
 
     import yaml
@@ -534,7 +534,7 @@ def _phase2_template():
         return loader.construct_mapping(node, deep=True)
 
     Loader.add_multi_constructor('!', construct)
-    path = Path(__file__).resolve().parents[2] / 'infrastructure' / 'sam' / 'phase2-template.yaml'
+    path = Path(__file__).resolve().parents[2] / 'infrastructure' / 'sam' / name
     return yaml.load(path.read_text(encoding='utf-8'), Loader=Loader)
 
 
@@ -605,3 +605,99 @@ def test_run_sh_starts_the_stream_app_with_lf_line_endings():
     assert raw.startswith(b'#!/bin/bash\n')
     assert b'\r' not in raw  # CRLF だと Lambda 上で起動に失敗する
     assert b'exec python stream_app.py' in raw
+
+
+# --- 監視テンプレート（monitoring-template.yaml）: ストリーミングのアラーム（設計 6.4） ---
+
+STREAM_ALARMS = {
+    'RagStreamDurationMaxAlarm': 'P1-rag-stream-duration-max',
+    'RagStreamDurationP90Alarm': 'P2-rag-stream-duration-p90',
+    'RagStreamFirstTextP90Alarm': 'P2-rag-stream-first-text-p90',
+    'RagStreamAnswerLostAlarm': 'P1-rag-stream-answer-lost',
+    'RagStreamErrorsAlarm': 'P1-rag-stream-errors',
+}
+
+
+def test_monitoring_stream_alarms_exist_only_where_the_function_name_is_given():
+    template = _phase2_template('monitoring-template.yaml')
+    assert template['Parameters']['RagStreamFunctionName']['Default'] == ''
+    assert template['Conditions']['HasRagStream'] == [['RagStreamFunctionName', '']]
+    resources = template['Resources']
+    stream_resources = {name for name in resources if name.startswith('RagStream')}
+    assert stream_resources == set(STREAM_ALARMS) | {'RagStreamFirstTextFilter', 'RagStreamAnswerLostFilter'}
+    for name in stream_resources:
+        assert resources[name]['Condition'] == 'HasRagStream', name
+    for name, suffix in STREAM_ALARMS.items():
+        props = resources[name]['Properties']
+        assert props['AlarmName'] == '${ProjectName}-${Environment}-' + suffix
+        assert props['AlarmActions'] == ['AlertTopic'] and props['OKActions'] == ['AlertTopic']
+        assert props['TreatMissingData'] == 'notBreaching'
+        assert '§5.9' in props['AlarmDescription']
+
+
+def test_monitoring_stream_alarm_thresholds_follow_the_design():
+    template = _phase2_template('monitoring-template.yaml')
+    params, resources = template['Parameters'], template['Resources']
+    assert params['RagStreamDurationMaxThresholdMs']['Default'] == 100000  # 制限時間 120 秒の手前
+    assert params['RagStreamDurationP90ThresholdMs']['Default'] == 20000
+    assert params['RagStreamFirstTextP90ThresholdMs']['Default'] == 10000
+    # 制限時間より手前で鳴らす
+    timeout_ms = _phase2_template()['Parameters']['RagStreamLambdaTimeout']['Default'] * 1000
+    assert params['RagStreamDurationMaxThresholdMs']['Default'] < timeout_ms
+
+    dimensions = [{'Name': 'FunctionName', 'Value': 'RagStreamFunctionName'}]
+    longest = resources['RagStreamDurationMaxAlarm']['Properties']
+    assert (longest['Namespace'], longest['MetricName'], longest['Statistic'], longest['Period']) == (
+        'AWS/Lambda', 'Duration', 'Maximum', 300)
+    assert longest['Dimensions'] == dimensions and longest['Threshold'] == 'RagStreamDurationMaxThresholdMs'
+    p90 = resources['RagStreamDurationP90Alarm']['Properties']
+    assert (p90['MetricName'], p90['ExtendedStatistic'], p90['Period']) == ('Duration', 'p90', 900)
+    assert p90['Dimensions'] == dimensions and p90['Threshold'] == 'RagStreamDurationP90ThresholdMs'
+    errors = resources['RagStreamErrorsAlarm']['Properties']
+    assert (errors['Namespace'], errors['MetricName'], errors['Statistic'], errors['Period'], errors['Threshold']) == (
+        'AWS/Lambda', 'Errors', 'Sum', 300, 1)
+    assert errors['Dimensions'] == dimensions and errors['ComparisonOperator'] == 'GreaterThanOrEqualToThreshold'
+
+
+def test_monitoring_stream_log_metrics_read_the_rag_request_line_of_the_stream_function():
+    resources = _phase2_template('monitoring-template.yaml')['Resources']
+    first = resources['RagStreamFirstTextFilter']['Properties']
+    assert first['LogGroupName'] == '/aws/lambda/${RagStreamFunctionName}'
+    # 文字が出なかった行（firstDeltaMs が null）は数えない。0 を既定値にすると p90 が下がるので置かない
+    assert first['FilterPattern'] == '{ $.event = "rag_request" && $.streamed IS TRUE && $.firstDeltaMs >= 0 }'
+    metric = first['MetricTransformations'][0]
+    assert metric['MetricValue'] == '$.firstDeltaMs' and 'DefaultValue' not in metric
+    first_alarm = resources['RagStreamFirstTextP90Alarm']['Properties']
+    assert (first_alarm['Namespace'], first_alarm['MetricName']) == (metric['MetricNamespace'], metric['MetricName'])
+    assert (first_alarm['ExtendedStatistic'], first_alarm['Period']) == ('p90', 900)
+    assert first_alarm['Threshold'] == 'RagStreamFirstTextP90ThresholdMs'
+
+    lost = resources['RagStreamAnswerLostFilter']['Properties']
+    assert lost['LogGroupName'] == '/aws/lambda/${RagStreamFunctionName}'
+    # 対象の外の 403 は数えない（500 以上だけ）
+    assert lost['FilterPattern'] == '{ $.event = "rag_request" && $.streamed IS TRUE && $.statusCode >= 500 }'
+    lost_metric = lost['MetricTransformations'][0]
+    assert lost_metric['MetricValue'] == '1' and lost_metric['DefaultValue'] == 0
+    lost_alarm = resources['RagStreamAnswerLostAlarm']['Properties']
+    assert (lost_alarm['Namespace'], lost_alarm['MetricName']) == (lost_metric['MetricNamespace'], lost_metric['MetricName'])
+    assert (lost_alarm['Statistic'], lost_alarm['Period'], lost_alarm['Threshold']) == ('Sum', 300, 1)
+
+
+def test_stream_request_line_has_the_fields_the_log_metrics_read(rag_app, monkeypatch, handler_env, capsys):
+    """フィルタが読む項目（event・streamed・statusCode・firstDeltaMs）が、実際の 1 行にある。"""
+    _pages(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', 'all')
+    rag_app.handle_stream_request(_event(), None, Collector())
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{')]
+    line = next(item for item in lines if item.get('event') == 'rag_request')
+    assert line['streamed'] is True and line['statusCode'] == 200
+    assert isinstance(line['firstDeltaMs'], int) and 'latencyMs' in line
+
+
+def test_amplify_turns_streaming_on_for_admins_only():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[2] / 'amplify.yml').read_text(encoding='utf-8')
+    assert 'NEXT_PUBLIC_RAG_STREAMING: "admin"' in text
+    # 全員に開くのは、サーバー側（RagStreamingAudience=all）と合わせて決めてから
+    assert 'NEXT_PUBLIC_RAG_STREAMING: "on"' not in text
