@@ -190,7 +190,7 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 { "error": "Forbidden", "code": "StreamingNotAllowed", "message": "Streaming is not available for this user" }
 ```
 
-**対象のモード:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。これらは `POST /rag/query` を使う。
+**対象のモード:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。ただし `mode: law` は、法令機能が無効な設定では、この判定より先に `POST /rag/query` と同じ **403** `FeatureUnavailable` が返る（400 になるのは法令機能が有効な設定のとき。#251 の `abfa93e6` で mona が合成リクエストで両方を確認）。これらは `POST /rag/query` を使う。
 
 **Request:** `POST /rag/query` と同じ（`sessionId`・`query`・`mode`・`filters`）。メソッドは POST だけ。
 
