@@ -156,7 +156,7 @@ export function ChatMessageBubble({
   // ストリーミングの回答（設計 docs/design-2026-11-20-rag-streaming.md 4 章）。
   // 進み具合の 1 行は出そろうまで「情報」の色、出そろったら補足の文字にする。操作（コピー・評価）は出そろってから。
   const stream = message.role === 'assistant' ? message.stream : undefined;
-  const streamRunning = Boolean(stream) && !['done', 'error', 'interrupted', 'stopped'].includes(stream!.phase);
+  const streamRunning = Boolean(stream) && !['done', 'error', 'interrupted', 'stopped', 'unconfirmed'].includes(stream!.phase);
   const streamUnfinished = Boolean(stream) && stream!.phase !== 'done';
   return (
                   <div

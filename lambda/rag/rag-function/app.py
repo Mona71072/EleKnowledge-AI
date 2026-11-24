@@ -149,6 +149,9 @@ KNOWHOW_ENABLED = os.environ.get('KNOWHOW_ENABLED', 'false').strip().lower() == 
 KNOWHOW_INDEX_BUCKET = os.environ.get('KNOWHOW_INDEX_BUCKET', '').strip()
 KNOWHOW_INDEX_KEY = os.environ.get('KNOWHOW_INDEX_KEY', '').strip()
 ADMIN_GROUP_NAME = os.environ.get('ADMIN_GROUP_NAME', 'admin').strip() or 'admin'
+# POST /rag/query/stream を使える人。'all' のときだけ全員、それ以外の値（未設定を含む）は管理者だけ。
+RAG_STREAMING_AUDIENCE = os.environ.get('RAG_STREAMING_AUDIENCE', 'admin').strip().lower()
+STREAMING_NOT_ALLOWED_CODE = 'StreamingNotAllowed'
 LAW_DATA_BUCKET_NAME = os.environ.get('LAW_DATA_BUCKET_NAME', '').strip()
 LAW_DATA_BUCKET_OWNER = os.environ.get('LAW_DATA_BUCKET_OWNER', '').strip()
 LAW_FULL_TEXT_MAX_DOCUMENTS = 6
@@ -3058,6 +3061,11 @@ def answer_notices(model_from_question, mode: str, filters: dict, page_candidate
     return notes, prefix
 
 
+def streaming_allowed_for(event) -> bool:
+    """ストリーミングの対象か。RAG_STREAMING_AUDIENCE が 'all' なら全員、それ以外は Cognito の管理者だけ。"""
+    return RAG_STREAMING_AUDIENCE == 'all' or is_admin_caller(event)
+
+
 def handle_stream_request(event, context, progress):
     """POST /rag/query/stream の本体（stream_app が呼ぶ）。処理は同期と同じ handle_rag_request。
 
@@ -3065,7 +3073,25 @@ def handle_stream_request(event, context, progress):
     最初のイベント・最初の文字までの時間を足す（本文は出さない）。
     """
     started_at = time.perf_counter()
-    response = handle_rag_request(event, context, started_at, progress=progress)
+    if not streaming_allowed_for(event):
+        # SECURITY: 画面のフラグは防御にならない（ログイン済みなら経路を直接呼べる）。対象の外は
+        # 検索も生成も保存もせずに断る。code を見た画面は、同期の経路でやり直してよい。
+        response = {
+            'statusCode': 403,
+            'headers': {
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+                'Access-Control-Allow-Methods': 'POST,OPTIONS',
+            },
+            'body': json.dumps({
+                'error': 'Forbidden',
+                'code': STREAMING_NOT_ALLOWED_CODE,
+                'message': 'Streaming is not available for this user',
+            }),
+        }
+    else:
+        response = handle_rag_request(event, context, started_at, progress=progress)
     telemetry.log_request(event, response, started_at, extra={
         'streamed': True,
         'firstEventMs': progress.first_event_ms,

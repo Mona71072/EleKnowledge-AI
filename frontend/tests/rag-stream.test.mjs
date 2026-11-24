@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createSseParser, initialStreamState, isFinished, markInterrupted, markStopped,
+  createSseParser, initialStreamState, isFinished, markInterrupted, markStopped, markUnconfirmed,
   readRagStream, reduceStreamEvent, streamNotice, streamStatusLabel,
 } from '../src/lib/rag-stream.mjs';
 
@@ -194,12 +194,24 @@ test('readRagStream reports interrupted when the stream ends or breaks before do
   }
 });
 
-test('readRagStream reports not_started only when no response came back', async () => {
+test('readRagStream reports unconfirmed when the request fails before any response', async () => {
+  // 本文が届いた後・応答の見出しの前に切れても、fetch は同じ失敗になる。届いていないとは言えない
   const result = await readRagStream({
     url: 'u', token: 't', payload: {}, onEvent: () => assert.fail('no events'),
     fetchImpl: async () => { throw new TypeError('Failed to fetch'); },
   });
-  assert.deepEqual(result, { outcome: 'not_started', errorName: 'TypeError' });
+  assert.deepEqual(result, { outcome: 'unconfirmed', errorName: 'TypeError' });
+});
+
+test('an unconfirmed request is finished, keeps what it has, and tells the user not to assume it failed', () => {
+  const state = markUnconfirmed(initialStreamState());
+  assert.equal(state.phase, 'unconfirmed');
+  assert.equal(isFinished(state), true);
+  assert.equal(streamStatusLabel(state), '');
+  assert.match(streamNotice(state, true), /確かめています$/);
+  assert.match(streamNotice(state, false), /もう一度送ってください$/);
+  const done = reduceStreamEvent(initialStreamState(), { event: 'done', data: { content: 'x' } });
+  assert.equal(markUnconfirmed(done), done);
 });
 
 test('readRagStream reports aborted when the user stops', async () => {
@@ -240,11 +252,30 @@ test('readRagStream reports error when the last event is error', async () => {
 
 // --- 画面の回答 1 件に重ねる中身 ---
 
-import { isStreamRouteMissing, isStreamingEnabled, streamMessagePatch } from '../src/lib/rag-stream.mjs';
+import {
+  canUseStreaming, isStreamNotAllowed, isStreamRouteMissing, streamMessagePatch, streamingAudience,
+} from '../src/lib/rag-stream.mjs';
 
-test('flag is on only for the exact value', () => {
-  assert.equal(isStreamingEnabled('on'), true);
-  for (const value of [undefined, '', 'true', 'ON', 'off']) assert.equal(isStreamingEnabled(value), false);
+test('flag decides the audience only for the exact values', () => {
+  assert.equal(streamingAudience('on'), 'all');
+  assert.equal(streamingAudience('admin'), 'admin');
+  for (const value of [undefined, '', 'true', 'ON', 'off', 'Admin', 'all']) assert.equal(streamingAudience(value), 'off');
+});
+
+test('admin audience streams only for a confirmed admin', () => {
+  assert.equal(canUseStreaming('all', false), true);
+  assert.equal(canUseStreaming('all', true), true);
+  assert.equal(canUseStreaming('admin', true), true);
+  assert.equal(canUseStreaming('admin', false), false);
+  assert.equal(canUseStreaming('admin', undefined), false);
+  assert.equal(canUseStreaming('off', true), false);
+});
+
+test('a refusal for being outside the audience is told apart from other 403s', () => {
+  assert.equal(isStreamNotAllowed(403, { error: 'Forbidden', code: 'StreamingNotAllowed' }), true);
+  assert.equal(isStreamNotAllowed(403, { error: 'Forbidden', message: 'このセッションは別の利用者のものです' }), false);
+  assert.equal(isStreamNotAllowed(403, null), false);
+  assert.equal(isStreamNotAllowed(400, { code: 'StreamingNotAllowed' }), false);
 });
 
 test('message patch shows sources before the answer text and keeps them at the end', () => {
