@@ -4,7 +4,7 @@ import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
 import type { ChatMode, Message } from '@/types/chat';
 import {
-  initialStreamState, isGatewayTimeout, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped,
+  initialStreamState, isGatewayTimeout, isStreamNotAllowed, hasSavedAnswerFor, isStreamRouteMissing, markInterrupted, markStopped,
   markTimedOut, markUnconfirmed,
   readRagStream, reduceStreamEvent, streamMessagePatch,
 } from '@/lib/rag-stream.mjs';
@@ -56,9 +56,12 @@ export function useRagStream(options: RagStreamOptions) {
     abortRef.current?.abort();
   };
 
-  /** 保存済みの回答が増えたら、会話を読み込み直す */
+  /** 送る前に画面が持っていた行の id（読み直しで「新しく保存された行」を見分ける） */
+  const knownMessageIds = () => new Set(options.messages.map((m) => m.id));
+
+  /** この質問への回答が保存されたら、会話を読み込み直す（別の質問の回答が増えただけでは読み込み直さない） */
   const recoverAnswer = async (
-    sessionId: string, knownAssistantCount: number, isCurrent: () => boolean, mode: ChatMode = 'normal',
+    sessionId: string, question: unknown, knownIds: Set<string>, isCurrent: () => boolean, mode: ChatMode = 'normal',
   ): Promise<boolean> => {
     for (let attempt = 0; attempt < RECOVERY_ATTEMPTS; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, RECOVERY_INTERVAL_MS));
@@ -69,8 +72,7 @@ export function useRagStream(options: RagStreamOptions) {
           params: { mode },
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         });
-        const saved = (response.data.messages || []).filter((m: Message) => m.role === 'assistant').length;
-        if (saved > knownAssistantCount) {
+        if (hasSavedAnswerFor(response.data.messages, question, knownIds)) {
           if (!isCurrent()) return true;
           await options.fetchSessionMessages(sessionId, mode);
           void options.fetchSessions(mode);
@@ -96,7 +98,8 @@ export function useRagStream(options: RagStreamOptions) {
     const localId = `stream-${crypto.randomUUID()}`;
     const controller = new AbortController();
     const startedAt = performance.now();
-    const knownAssistantCount = options.messages.filter((m) => m.role === 'assistant').length;
+    const knownIds = knownMessageIds();
+    const question = (payload as { query?: unknown }).query;
     let state = initialStreamState();
     let frame = 0;
     abortRef.current = controller;
@@ -143,7 +146,7 @@ export function useRagStream(options: RagStreamOptions) {
         options.setLoading(false);
         if (currentSession) {
           render(true);
-          const recovered = await recoverAnswer(currentSession, knownAssistantCount, isCurrent);
+          const recovered = await recoverAnswer(currentSession, question, knownIds, isCurrent);
           if (!recovered) render(false);
         } else {
           // 新しい会話は ID が無いので読み直せない。届いていれば会話の一覧に出る
@@ -203,7 +206,7 @@ export function useRagStream(options: RagStreamOptions) {
       render(true);
       setStreamActive(false);
       options.setLoading(false);
-      const recovered = sessionId ? await recoverAnswer(sessionId, knownAssistantCount, isCurrent) : false;
+      const recovered = sessionId ? await recoverAnswer(sessionId, question, knownIds, isCurrent) : false;
       if (!recovered) render(false);
       return 'handled';
     } finally {
@@ -221,11 +224,11 @@ export function useRagStream(options: RagStreamOptions) {
    * 続きの会話なら、保存された回答を履歴から読み直して出す。新しい会話は ID が画面に無いので、
    * 会話の一覧を読み込み直し、開き直すよう案内する。
    */
-  const recoverTimedOut = (status: unknown): boolean => {
+  const recoverTimedOut = (status: unknown, question: string): boolean => {
     if (!isGatewayTimeout(status)) return false;
     const { setMessages, currentSession, ragMode } = options;
     const localId = `timeout-${crypto.randomUUID()}`;
-    const knownAssistantCount = options.messages.filter((m) => m.role === 'assistant').length;
+    const knownIds = knownMessageIds();
     const state = markTimedOut(initialStreamState(), currentSession);
     runRef.current = localId;
     const isCurrent = () => runRef.current === localId;
@@ -241,7 +244,7 @@ export function useRagStream(options: RagStreamOptions) {
     void (async () => {
       try {
         if (currentSession) {
-          const recovered = await recoverAnswer(currentSession, knownAssistantCount, isCurrent, ragMode);
+          const recovered = await recoverAnswer(currentSession, question, knownIds, isCurrent, ragMode);
           if (!recovered) render(false);
         } else {
           await options.fetchSessions(ragMode);

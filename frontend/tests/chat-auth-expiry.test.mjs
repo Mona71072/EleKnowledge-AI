@@ -118,7 +118,8 @@ test('29 秒の上限で切れた質問（504）は、エラーにせず読み�
     const { context, events } = setup();
     context.answerMode = answerMode;
     const seen = [];
-    context.recoverTimedOut = (value) => { seen.push(value); return recovers && value === 504; };
+    const asked = [];
+    context.recoverTimedOut = (value, question) => { seen.push(value); asked.push(question); return recovers && value === 504; };
     const failure = Object.assign(new axios.AxiosError('failed'), { response: { status, data: { message: 'Endpoint request timed out' } } });
     context.axios = { isAxiosError: axios.isAxiosError, post: async () => { events.requests += 1; throw failure; }, get: async () => ({ data: {} }) };
     await compile(findVariable('handleSendMessage'), context)();
@@ -127,6 +128,7 @@ test('29 秒の上限で切れた質問（504）は、エラーにせず読み�
     assert.equal(events.errors.some((message) => /エラーが発生しました/u.test(message)), expectError, `${answerMode} ${status}`);
     // じっくり調べるの受付は 202 を返す別の API なので、読み直しに回さない
     assert.deepEqual(seen, answerMode === 'research' ? [] : [status]);
+    assert.ok(asked.every((question) => question === 'synthetic question'));
     assert.deepEqual(events.redirects, []);
   }
 });

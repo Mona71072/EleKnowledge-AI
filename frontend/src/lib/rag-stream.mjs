@@ -131,6 +131,31 @@ export function markTimedOut(state, sessionId = null) {
   return isFinished(state) ? state : { ...state, phase: 'timed_out', sessionId: sessionId || null };
 }
 
+/**
+ * 読み直した履歴に、この質問への回答が保存されているか。
+ *
+ * WHY: 回答の件数が増えたかどうかでは見ない。別のタブなどで同じ会話に別の質問の回答が保存されると、
+ * 待っている質問の回答がまだ無いのに「届いた」と読んでしまう（2026-11-24 mona の指摘、#255）。
+ * 通常チャットは質問と回答を続けて保存するので、「画面がまだ知らない、同じ文面の質問の行」と
+ * 「その直後の、画面がまだ知らない回答の行」の組があるときだけ、届いたとみなす。
+ *
+ * savedMessages は履歴 API の messages（時刻の順）。knownIds は、送る前に画面が持っていた行の id。
+ */
+export function hasSavedAnswerFor(savedMessages, question, knownIds) {
+  const rows = Array.isArray(savedMessages) ? savedMessages : [];
+  const known = knownIds instanceof Set ? knownIds : new Set(knownIds || []);
+  const wanted = typeof question === 'string' ? question.trim() : '';
+  if (!wanted) return false;
+  const idOf = (row) => row?.id || row?.messageId;
+  const isNew = (row) => !known.has(idOf(row));
+  return rows.some((row, index) => {
+    if (row?.role !== 'user' || !isNew(row)) return false;
+    if (typeof row.content !== 'string' || row.content.trim() !== wanted) return false;
+    const next = rows[index + 1];
+    return next?.role === 'assistant' && isNew(next);
+  });
+}
+
 /** API Gateway が統合の制限時間（29 秒）で返す応答か。このとき Lambda は止まらず、回答は保存される。 */
 export function isGatewayTimeout(status) {
   return status === 504;

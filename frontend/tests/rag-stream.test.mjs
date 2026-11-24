@@ -322,9 +322,29 @@ test('only a missing route allows the sync fallback', () => {
 });
 
 test('a sync answer cut by the 29 second gateway limit is not an error: it is read back, never resent', async () => {
-  const { markTimedOut, isGatewayTimeout, isFinished, initialStreamState, streamNotice, streamMessagePatch, reduceStreamEvent } =
+  const { markTimedOut, isGatewayTimeout, hasSavedAnswerFor, isFinished, initialStreamState, streamNotice, streamMessagePatch, reduceStreamEvent } =
     await import('../src/lib/rag-stream.mjs');
   assert.equal(isGatewayTimeout(504), true);
+  // 読み直しの判定: 待っている質問と、その直後の回答の組が新しく保存された時だけ「届いた」
+  const before = [
+    { messageId: 'u1', role: 'user', content: '前の質問' },
+    { messageId: 'a1', role: 'assistant', content: '前の回答' },
+  ];
+  const knownIds = new Set(['u1', 'a1', 'msg_local']);
+  const answered = [...before, { messageId: 'u2', role: 'user', content: '待っている質問' }, { messageId: 'a2', role: 'assistant', content: '回答' }];
+  assert.equal(hasSavedAnswerFor(answered, ' 待っている質問 ', knownIds), true);
+  assert.equal(hasSavedAnswerFor(before, '待っている質問', knownIds), false);
+  // 別のタブの、別の質問への回答が増えただけでは届いたとみなさない（件数では見ない）
+  const other = [...before, { messageId: 'u9', role: 'user', content: '別の質問' }, { messageId: 'a9', role: 'assistant', content: '別の回答' }];
+  assert.equal(hasSavedAnswerFor(other, '待っている質問', knownIds), false);
+  // 質問の行だけあって回答がまだ無い・直後が別の質問
+  assert.equal(hasSavedAnswerFor([...before, { messageId: 'u2', role: 'user', content: '待っている質問' }], '待っている質問', knownIds), false);
+  assert.equal(hasSavedAnswerFor([...other.slice(0, 3), { messageId: 'u2', role: 'user', content: '待っている質問' }, other[3]].slice(0, 4), '待っている質問', knownIds), false);
+  // 前に同じ文面で聞いて答えが出ている行（画面が知っている行）では届いたとみなさない
+  assert.equal(hasSavedAnswerFor([{ messageId: 'u1', role: 'user', content: '待っている質問' }, before[1]], '待っている質問', knownIds), false);
+  assert.equal(hasSavedAnswerFor(answered.map(({ messageId, ...row }) => ({ id: messageId, ...row })), '待っている質問', knownIds), true);
+  for (const broken of [null, undefined, 'x', [null, {}]]) assert.equal(hasSavedAnswerFor(broken, '待っている質問', knownIds), false);
+  assert.equal(hasSavedAnswerFor(answered, '', knownIds), false);
   for (const status of [200, 400, 401, 403, 404, 429, 500, 502, 503, undefined, null, '504']) {
     assert.equal(isGatewayTimeout(status), false, String(status));
   }

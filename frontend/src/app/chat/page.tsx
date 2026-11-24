@@ -708,7 +708,7 @@ export default function ChatPage() {
         if (currentSession) void resumeResearchJob(currentSession);
       } else if (answerMode === 'research' && researchError === 'ResearchUnavailable') {
         setError('じっくり調査の受付に失敗しました。少し待ってから同じ質問を再送してください');
-      } else if (answerMode === 'research' || !recoverTimedOut(err.response?.status)) { // 29 秒の上限で切れた時は、エラーにせず読み直す
+      } else if (answerMode === 'research' || !recoverTimedOut(err.response?.status, input)) { // 29 秒の上限で切れた時は、エラーにせず読み直す
         setError(`エラーが発生しました: ${err.response?.data?.message || err.message || 'Unknown error'}`);
       }
       // ユーザーメッセージは残す
