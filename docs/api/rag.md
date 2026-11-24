@@ -135,11 +135,17 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 
 ## POST /rag/query/stream
 
-> 最終検証: 2026-11-20 — `itai` 環境（`rag-stream-itai`、`194f7cb3`）で、単体テスト・同じ質問 30 問の実測・画面からの確認。`develop` へのマージと dev・本番への SAM デプロイは前。設計は [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md)。
+> 最終検証: 2026-11-24 — 使える人（403 `StreamingNotAllowed`）と「呼び出し側の決まり」を、#250 の `28b449d7` のコード・単体テストと照合。それ以外は 2026-11-20 に `itai` 環境（`rag-stream-itai`、`194f7cb3`）で、単体テスト・同じ質問 30 問の実測・画面から確認した内容のまま。`develop` へのマージと dev・本番への SAM デプロイは前。設計は [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md)。
 
 `POST /rag/query` と同じ処理を行い、回答を届いた順に返す。スタックのパラメータ `RagStreamingEnabled` が `true` のときだけ存在する（既定は `false`）。
 
-**対象:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。これらは `POST /rag/query` を使う。
+**使える人:** スタックのパラメータ `RagStreamingAudience` で決まる。`admin`（既定）は Cognito の管理者グループだけ、`all` は全員。対象の外の利用者には、検索・生成・保存の前に **403** を返す（下の JSON）。`code` が `StreamingNotAllowed` のときは何も処理されていないので、呼び出し側は同じ質問を `POST /rag/query` へ送ってよい。画面は `NEXT_PUBLIC_RAG_STREAMING`（`admin`／`on`）で同じ対象に合わせ、対象の外の利用者ではこの経路を呼ばない。
+
+```json
+{ "error": "Forbidden", "code": "StreamingNotAllowed", "message": "Streaming is not available for this user" }
+```
+
+**対象のモード:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。これらは `POST /rag/query` を使う。
 
 **Request:** `POST /rag/query` と同じ（`sessionId`・`query`・`mode`・`filters`）。メソッドは POST だけ。
 
@@ -165,7 +171,8 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 
 **呼び出し側の決まり**
 
-- 200 が返った後は、同じ質問を自動で送り直さない（サーバーは最後まで走って回答を保存するので、2 回保存される）。途切れたときは、`GET /chat/sessions/{sessionId}/messages` で保存済みの回答を読む。
+- 同じ質問を自動で `POST /rag/query` へ送り直してよいのは、**処理されていないと応答で分かったときだけ**。経路が無い（404、または API Gateway の 403 `Missing Authentication Token`）ときと、対象の外（403 `StreamingNotAllowed`）のとき。
+- それ以外は送り直さない。200 が返った後はもちろん、**応答が返る前に通信が切れたときも送り直さない**（要求がサーバーに届いていることがあり、サーバーは最後まで走って回答を保存するので、2 回保存される）。会話の ID が分かっていれば、`GET /chat/sessions/{sessionId}/messages` で保存済みの回答を読む。
 - 読み取りを途中でやめても、サーバーの処理は止まらない。回答は保存される。
 - `userId` は ID トークンから決まる。要求の本文の `userId` は使わない（`POST /rag/query` と同じ）。
 
