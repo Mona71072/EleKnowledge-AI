@@ -7,6 +7,8 @@ version = 0.1
 #     --parameter-overrides Environment=dev ProjectName=EleKnowledge \
 #       AlertEmailPrimary=<mail1> AlertEmailSecondary=<mail2>
 # (--parameter-overrides replaces the whole parameter_overrides list below, so pass every value)
+# Streaming alarms (5 alarms + 2 metric filters) are created only when RagStreamFunctionName is set,
+# e.g. RagStreamFunctionName=rag-stream-dev. The log group /aws/lambda/rag-stream-dev must exist first.
 # NOTE: keep this file ASCII-only; SAM CLI on Windows reads samconfig with the system code page.
 
 [default]
