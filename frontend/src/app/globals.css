@@ -10,15 +10,37 @@
   --app-font-sans: "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", "Meiryo", "MS PGothic", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --app-font-mono: "Cascadia Code", "Consolas", "Courier New", monospace;
   
-  /* プライマリカラー（青系） */
-  --primary-50: #eff6ff;
+  /* 画面の共通デザイン基準（docs/design-2026-11-19-screen-design-standard.md §2.1）。
+     値を変えるときは文書を先に直す。tests/design-tokens.test.mjs が文書の値と照合する */
+  --ds-ground: #F4F5F7;
+  --ds-line: #DDE1E7;
+  --ds-line-soft: #EEF0F3;
+  --ds-text: #17202B;
+  --ds-sub: #556070;
+  --ds-primary: #1D5BD8;
+  --ds-primary-strong: #1746A8;
+  --ds-primary-soft: #E8EFFC;
+  --ds-good: #1B6B3A;
+  --ds-good-soft: #E1F3E7;
+  --ds-caution: #8A4B00;
+  --ds-caution-soft: #FCEFD6;
+  --ds-caution-box: #FFF8EA;
+  --ds-caution-line: #E9C98A;
+  --ds-problem: #A32626;
+  --ds-problem-soft: #FBE6E6;
+  --ds-law: #0F5E5A;
+  --ds-law-soft: #DDF2EF;
+  --ds-admin: #17202B;
+
+  /* プライマリカラー（青系）。50・600・700 は基準の主色に合わせた（2026-11-19） */
+  --primary-50: #E8EFFC;
   --primary-100: #dbeafe;
   --primary-200: #bfdbfe;
   --primary-300: #93c5fd;
   --primary-400: #60a5fa;
   --primary-500: #3b82f6;
-  --primary-600: #2563eb;
-  --primary-700: #1d4ed8;
+  --primary-600: #1D5BD8;
+  --primary-700: #1746A8;
   --primary-800: #1e40af;
   --primary-900: #1e3a8a;
   
@@ -58,6 +80,32 @@
    デザインシステム - タイポグラフィ
    ============================================ */
 @theme inline {
+  /* 画面の共通デザイン基準の色（bg-ds-ground・text-ds-sub・border-ds-line などで使う） */
+  --color-ds-ground: var(--ds-ground);
+  --color-ds-line: var(--ds-line);
+  --color-ds-line-soft: var(--ds-line-soft);
+  --color-ds-text: var(--ds-text);
+  --color-ds-sub: var(--ds-sub);
+  --color-ds-primary: var(--ds-primary);
+  --color-ds-primary-strong: var(--ds-primary-strong);
+  --color-ds-primary-soft: var(--ds-primary-soft);
+  --color-ds-good: var(--ds-good);
+  --color-ds-good-soft: var(--ds-good-soft);
+  --color-ds-caution: var(--ds-caution);
+  --color-ds-caution-soft: var(--ds-caution-soft);
+  --color-ds-caution-box: var(--ds-caution-box);
+  --color-ds-caution-line: var(--ds-caution-line);
+  --color-ds-problem: var(--ds-problem);
+  --color-ds-problem-soft: var(--ds-problem-soft);
+  --color-ds-law: var(--ds-law);
+  --color-ds-law-soft: var(--ds-law-soft);
+  --color-ds-admin: var(--ds-admin);
+  /* 主色を全画面で基準の青に合わせる（itai 決定 2026-11-19）。
+     画面の多くが Tailwind の blue-50/600/700 を直接使っているので、その 3 つを差し替える */
+  --color-blue-50: var(--ds-primary-soft);
+  --color-blue-600: var(--ds-primary);
+  --color-blue-700: var(--ds-primary-strong);
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--app-font-sans);

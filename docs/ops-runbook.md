@@ -290,6 +290,10 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 2026-11-18 に初めての例外を登録した（[#224](https://github.com/yukiworkspace/EleKnowledge-AI/issues/224)）。修正版のない `picomatch` の GHSA-fc5q-39xc-vjpf（high）で、期限は 2026-12-18。`eslint-config-next` 経由の開発用の依存で、本番の依存監査には含まれない。同じ時に登録した `minimatch` の GHSA-g3hv-75wg-m249 は、typescript-eslint 8.73.0 と glob 14.0.6 で minimatch 11 系になり解消したため台帳から外した。picomatch は修正版が出たら依存を更新し、台帳から外す。
 
+> 最終検証: 2026-11-24 — GitHub の脆弱性情報（GHSA-fc5q-39xc-vjpf）と `npm run audit:all` の結果を照合
+
+2026-11-24 に picomatch の例外を台帳から外した。GHSA-fc5q-39xc-vjpf は 2026-11-18 に取り下げられており（GitHub の脆弱性情報の `withdrawn_at`）、`npm audit` は picomatch を検出しなくなった。依存の版は変えていない（picomatch は 4.0.7 のまま）。台帳は空で、`audit:all` は「未許可 0 件・期限付き例外 0 件」。例外を残したままにすると、期限（2026-12-18）を過ぎた日から、期限切れの記録として全 PR の監査が失敗する。
+
 ## 11. 変更履歴
 
 - 2026-09-10 初版（issue #86 の P0 反映後）
