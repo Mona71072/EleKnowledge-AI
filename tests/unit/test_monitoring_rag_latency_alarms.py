@@ -45,7 +45,10 @@ def test_the_25_second_alarm_is_an_early_warning_and_real_failures_stay_p1(resou
     props = resources["RagDurationMaxAlarm"]["Properties"]
     assert _sub(props["AlarmName"]) == "${ProjectName}-${Environment}-P2-rag-duration-max"
     # 1 回の実行の最大は Lambda の数字のまま（行を出せずに制限時間で切れた実行も拾う）
-    assert (props["Namespace"], props["MetricName"], props["Statistic"]) == ("AWS/Lambda", "Duration", "Maximum")
+    # 最大値も質問の 1 行から数える（Lambda の Duration は見出し生成の実行を含む。2026-11-24 mona の指摘）
+    assert _sub(props["Namespace"]) == "${ProjectName}/Rag"
+    assert (props["MetricName"], props["Statistic"]) == ("RequestLatencyMs", "Maximum")
+    assert "Dimensions" not in props
     assert props["Threshold"] == "RagDurationMaxThresholdMs"
     assert "P1-rag-api-5xx" in props["AlarmDescription"]
     # 実際に失敗した時の即時対応のアラームは残っている

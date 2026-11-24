@@ -653,10 +653,10 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-duration-max
-      AlarmDescription: "1 回の同期の回答が API Gateway の 29 秒の上限に近づいた（25 秒超え。早期警告）。実際に 504 になった時は P1-rag-api-5xx が鳴る → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests。連続するなら §7 の代替モデルへ"
-      Namespace: AWS/Lambda
-      MetricName: Duration
-      Dimensions: [{ Name: FunctionName, Value: !Ref RagFunctionName }]
+      AlarmDescription: "1 回の同期の回答（POST /rag/query。rag_request 行の latencyMs の最大値）が API Gateway の 29 秒の上限に近づいた（25 秒超え。早期警告）。同じ関数で動く見出し生成の実行は数えない。実際に 504 になった時は P1-rag-api-5xx が鳴る → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests。連続するなら §7 の代替モデルへ"
+      # p90 と同じメトリクス（質問の 1 行）。Lambda の Duration は見出し生成の非同期の実行も含むので使わない
+      Namespace: !Sub ${ProjectName}/Rag
+      MetricName: RequestLatencyMs
       Statistic: Maximum
       Period: 300
       EvaluationPeriods: 1

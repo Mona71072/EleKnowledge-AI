@@ -66,7 +66,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90（未デプロイ・監視スタック） | 15 分間の p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超 | 同上（`latencyMs`・`firstDeltaMs`）。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
-| P2-rag-duration-max（2026-11-24 に P1 から変更。未デプロイ） | 1 回の同期の回答が 25 秒超（API Gateway の 29 秒制限の手前） | 保存クエリ `rag-slow-requests` | 早期警告。実際に 504 になった時は `P1-rag-api-5xx` が鳴る。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかり、単発で超える。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
+| P2-rag-duration-max（2026-11-24 に P1 から変更。未デプロイ） | 1 回の同期の回答が 25 秒超（API Gateway の 29 秒制限の手前）。数える元は `P2-rag-duration-p90` と同じ `rag_request` 行の `latencyMs`（最大値）で、同じ関数で動く見出し生成の実行は入らない | 保存クエリ `rag-slow-requests` | 早期警告。実際に 504 になった時は `P1-rag-api-5xx` が鳴る。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかり、単発で超える。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
 | P2-rag-duration-p90（2026-11-24 に計算の元を変更。未デプロイ） | 15 分間の p90 が 20 秒超。質問の 1 行（`rag_request` の `latencyMs`。200 と 500 以上）から計算する | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
 | P2-metrics-aggregator-errors / P2-metrics-schedule-failed | 日次・毎時集計の失敗 | `/aws/lambda/metrics-aggregator-dev` | 管理画面の数字が止まる。翌日 02:00 の再実行で埋まるか、手動再実行（`{"date": "YYYY-MM-DD"}` で invoke） |
 | P2-announcements-publisher-errors | 予約公開の昇格失敗 | `/aws/lambda/announcements-publisher-dev` | 予約した告知が「予約」のまま。read 側は期限到来分を表示するので利用者影響は小さい |
