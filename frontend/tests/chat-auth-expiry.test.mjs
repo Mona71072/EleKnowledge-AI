@@ -49,7 +49,7 @@ function setup() {
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
     // ストリーミング（useRagStream）は既定オフ。この検査は同期の経路を見る
-    RAG_STREAMING: false, runStream: async () => 'fallback', detachStream() {},
+    streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
   };
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);

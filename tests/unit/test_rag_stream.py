@@ -328,6 +328,7 @@ def test_invoke_model_stream_passes_text_deltas(rag_app):
 
 def test_stream_request_logs_one_line_without_text(rag_app, monkeypatch, handler_env, capsys):
     _pages(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', 'all')
     sink = Collector()
     rag_app.handle_stream_request(_event(), None, sink)
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()
@@ -337,6 +338,58 @@ def test_stream_request_logs_one_line_without_text(rag_app, monkeypatch, handler
     assert lines[0]['firstEventMs'] == 1 and lines[0]['firstDeltaMs'] == 2
     assert QUESTION not in json.dumps(lines[0], ensure_ascii=False)
     assert PARTS[0] not in json.dumps(lines[0], ensure_ascii=False)
+
+
+# --- 対象の利用者（管理者だけ／全員） ---
+
+def _event_with_groups(groups):
+    event = _event()
+    if groups is not None:
+        event['requestContext']['authorizer']['claims']['cognito:groups'] = groups
+    return event
+
+
+@pytest.mark.parametrize('audience', ['admin', '', 'all-users', 'everyone'])
+@pytest.mark.parametrize('groups', [None, '', 'keyman', 'keyman,viewer', ['keyman']])
+def test_non_admin_is_refused_before_any_work_unless_audience_is_all(
+        rag_app, monkeypatch, handler_env, capsys, audience, groups):
+    """対象が全員でなければ、管理者以外は 403。検索・生成・保存・途中経過のどれも起きない。"""
+    calls = []
+    _pages(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', audience)
+    sink = Collector()
+    response = rag_app.handle_stream_request(_event_with_groups(groups), None, sink)
+    assert response['statusCode'] == 403
+    assert json.loads(response['body'])['code'] == 'StreamingNotAllowed'
+    assert sink.events == [] and calls == [] and handler_env == []
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()
+             if line.startswith('{') and '"rag_request"' in line]
+    assert len(lines) == 1 and lines[0]['streamed'] is True
+
+
+@pytest.mark.parametrize('groups', ['admin', 'keyman,admin', ['admin']])
+def test_admin_can_stream_when_audience_is_admin(rag_app, monkeypatch, handler_env, groups):
+    _pages(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', 'admin')
+    sink = Collector()
+    response = rag_app.handle_stream_request(_event_with_groups(groups), None, sink)
+    assert response['statusCode'] == 200 and sink.text().endswith(''.join(PARTS))
+
+
+def test_everyone_can_stream_when_audience_is_all(rag_app, monkeypatch, handler_env):
+    _pages(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', 'all')
+    sink = Collector()
+    response = rag_app.handle_stream_request(_event_with_groups(None), None, sink)
+    assert response['statusCode'] == 200 and sink.text().endswith(''.join(PARTS))
+
+
+def test_the_sync_route_does_not_look_at_the_streaming_audience(rag_app, monkeypatch, handler_env):
+    """同期の回答は、対象の設定に関係なく今までどおり全員が使える。"""
+    _pages(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', 'admin')
+    response = rag_app.handle_rag_request(_event_with_groups(None), None, 1.0)
+    assert response['statusCode'] == 200
 
 
 # --- HTTP の入口（stream_app） ---
@@ -502,10 +555,15 @@ def test_template_stream_function_is_off_by_default_and_mirrors_rag():
     # 同じ処理を動かすので、rag の設定はすべて同じ値で持つ。足すのは Web Adapter の 3 つと見出しの呼び先だけ
     env = dict(properties['Environment']['Variables'])
     extra = {name: env.pop(name) for name in (
-        'AWS_LAMBDA_EXEC_WRAPPER', 'AWS_LWA_INVOKE_MODE', 'PORT', 'SESSION_TITLE_FUNCTION_NAME')}
+        'AWS_LAMBDA_EXEC_WRAPPER', 'AWS_LWA_INVOKE_MODE', 'PORT', 'SESSION_TITLE_FUNCTION_NAME',
+        'RAG_STREAMING_AUDIENCE')}
     assert env == rag['Environment']['Variables']
     assert extra == {'AWS_LAMBDA_EXEC_WRAPPER': '/opt/bootstrap', 'AWS_LWA_INVOKE_MODE': 'response_stream',
-                     'PORT': '8080', 'SESSION_TITLE_FUNCTION_NAME': 'rag-${Environment}'}
+                     'PORT': '8080', 'SESSION_TITLE_FUNCTION_NAME': 'rag-${Environment}',
+                     'RAG_STREAMING_AUDIENCE': 'RagStreamingAudience'}
+    # 対象は既定で管理者だけ。全員に開くのはパラメータの切り替えで行う
+    audience = template['Parameters']['RagStreamingAudience']
+    assert audience['Default'] == 'admin' and audience['AllowedValues'] == ['admin', 'all']
 
 
 def test_template_stream_route_is_post_only_with_streaming_integration():

@@ -109,13 +109,21 @@ export function markInterrupted(state) {
   return isFinished(state) ? state : { ...state, phase: 'interrupted' };
 }
 
+/**
+ * 応答が返る前に通信が失敗した。質問がサーバーに届いたかどうかは、画面からは分からない。
+ * 届いていればサーバーは回答を作って保存するので、同じ質問を自動では送り直さない。
+ */
+export function markUnconfirmed(state) {
+  return isFinished(state) ? state : { ...state, phase: 'unconfirmed' };
+}
+
 /** 利用者が「止める」を押した。届いた分は残す。 */
 export function markStopped(state) {
   return isFinished(state) ? state : { ...state, phase: 'stopped' };
 }
 
 export function isFinished(state) {
-  return ['done', 'error', 'interrupted', 'stopped'].includes(state?.phase);
+  return ['done', 'error', 'interrupted', 'stopped', 'unconfirmed'].includes(state?.phase);
 }
 
 /**
@@ -154,6 +162,11 @@ export function streamNotice(state, recovering = false) {
       ? '通信が途切れました。回答を読み込み直しています'
       : '回答を最後まで受け取れませんでした。少し待ってから、この会話を開き直してください';
   }
+  if (state?.phase === 'unconfirmed') {
+    return recovering
+      ? '通信が途切れました。質問が届いたかを確かめています'
+      : '通信が途切れ、質問が届いたかを確かめられませんでした。会話の一覧に回答が無ければ、もう一度送ってください';
+  }
   return '';
 }
 
@@ -164,8 +177,11 @@ export function streamNotice(state, recovering = false) {
  * - 'done' / 'error'  … 最後のイベントまで届いた
  * - 'interrupted'     … 200 が返った後、done の前に切れた（送り直さない。履歴から読み直す）
  * - 'aborted'         … signal で止めた（利用者の「止める」）
- * - 'not_started'     … 応答が返る前に失敗した（要求が届いていない見込み。同期でやり直してよい）
+ * - 'unconfirmed'     … 応答が返る前に通信が失敗した。要求が届いたかどうかは分からない
+ *                        （本文が届いた後、応答の見出しが返る前に切れることがある）。送り直さない
  * - 'http_error'      … 200 以外が返った（入力の誤り・認証切れなど。status と body を返す）
+ *
+ * 同期の API でやり直してよいのは、経路が無いと応答で分かったときだけ（isStreamRouteMissing）。
  *
  * SECURITY: token はログに出さない。例外の内容も、呼び出し側へは種類だけを返す。
  *
@@ -182,7 +198,7 @@ export async function readRagStream({ url, token, payload, signal, onEvent, fetc
       signal,
     });
   } catch (error) {
-    return { outcome: signal?.aborted ? 'aborted' : 'not_started', errorName: error?.name || 'Error' };
+    return { outcome: signal?.aborted ? 'aborted' : 'unconfirmed', errorName: error?.name || 'Error' };
   }
   if (response.status !== 200) {
     let body = null;
@@ -224,9 +240,24 @@ export async function readRagStream({ url, token, payload, signal, onEvent, fetc
   return { outcome: last || 'interrupted' };
 }
 
-/** NEXT_PUBLIC_RAG_STREAMING の値からオン・オフを決める（既定はオフ）。 */
-export function isStreamingEnabled(value) {
-  return value === 'on';
+/**
+ * NEXT_PUBLIC_RAG_STREAMING の値から、画面でストリーミングを使う対象を決める（既定はオフ）。
+ * - 'on'    … 全員
+ * - 'admin' … 管理者だけ（ほかの利用者は今までの同期の回答）
+ * - それ以外 … オフ
+ * サーバー側の対象（RagStreamingAudience）と合わせる。画面の判定は無駄な呼び出しを避けるためで、
+ * 守るのはサーバー側（対象の外には 403 を返す）。
+ * @returns {'all' | 'admin' | 'off'}
+ */
+export function streamingAudience(value) {
+  if (value === 'on') return 'all';
+  if (value === 'admin') return 'admin';
+  return 'off';
+}
+
+/** この利用者の画面でストリーミングを使うか。管理者かどうかが分かるまで（isAdmin が false の間）は使わない。 */
+export function canUseStreaming(audience, isAdmin) {
+  return audience === 'all' || (audience === 'admin' && isAdmin === true);
 }
 
 /**
@@ -263,4 +294,12 @@ export function streamMessagePatch(state, elapsedSeconds, recovering = false) {
 export function isStreamRouteMissing(status, body) {
   if (status === 404) return true;
   return status === 403 && body?.message === 'Missing Authentication Token';
+}
+
+/**
+ * サーバーが「この利用者はストリーミングの対象の外」と断った応答かどうか（403・code が StreamingNotAllowed）。
+ * サーバーは検索も保存もせずに断るので、同期でやり直してよい。
+ */
+export function isStreamNotAllowed(status, body) {
+  return status === 403 && body?.code === 'StreamingNotAllowed';
 }

@@ -4,7 +4,7 @@ import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
 import type { ChatMode, Message } from '@/types/chat';
 import {
-  initialStreamState, isStreamRouteMissing, markInterrupted, markStopped,
+  initialStreamState, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped, markUnconfirmed,
   readRagStream, reduceStreamEvent, streamMessagePatch,
 } from '@/lib/rag-stream.mjs';
 
@@ -85,7 +85,8 @@ export function useRagStream(options: RagStreamOptions) {
 
   /**
    * 質問を送り、届いた順に画面へ出す。
-   * 'fallback' を返すのは、要求がサーバーに届いていないと分かるときだけ（呼び出し側は同期でやり直してよい）。
+   * 'fallback' を返すのは、経路が無い・対象の外と応答で分かったときだけ（呼び出し側は同期でやり直してよい）。
+   * 応答が返る前の通信の失敗では返さない。質問が届いていることがあり、送り直すと回答と履歴が二重になる。
    */
   const runStream = async (
     payload: object, token: string, userMessageId: string,
@@ -134,13 +135,28 @@ export function useRagStream(options: RagStreamOptions) {
       if (abortRef.current === controller) abortRef.current = null;
       if (!isCurrent()) return 'handled';
 
-      if (outcome.outcome === 'not_started') {
-        removePlaceholder();
-        return 'fallback';
+      if (outcome.outcome === 'unconfirmed') {
+        // 質問が届いたか分からない。送り直さず、会話が分かっていれば履歴から読み直す
+        state = markUnconfirmed(state);
+        setStreamActive(false);
+        options.setLoading(false);
+        if (currentSession) {
+          render(true);
+          const recovered = await recoverAnswer(currentSession, knownAssistantCount, isCurrent);
+          if (!recovered) render(false);
+        } else {
+          // 新しい会話は ID が無いので読み直せない。届いていれば会話の一覧に出る
+          render(false);
+          void options.fetchSessions(options.ragMode);
+        }
+        return 'handled';
       }
       if (outcome.outcome === 'http_error') {
         removePlaceholder();
-        if (isStreamRouteMissing(outcome.status, outcome.body)) return 'fallback';
+        // 経路が無い・対象の外と応答で分かったとき。どちらも処理されていないので、同期でやり直してよい
+        if (isStreamRouteMissing(outcome.status, outcome.body) || isStreamNotAllowed(outcome.status, outcome.body)) {
+          return 'fallback';
+        }
         // SECURITY: 認証切れは同期と同じ扱い（ログイン画面へ）。送り直さない
         if (options.handleAuthenticationError(Object.assign(new Error('stream'), { status: outcome.status }))) {
           return 'handled';

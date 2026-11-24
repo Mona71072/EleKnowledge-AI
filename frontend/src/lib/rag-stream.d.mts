@@ -1,6 +1,6 @@
 export type StreamPhase =
   | 'waiting' | 'accepted' | 'searching' | 'answering'
-  | 'done' | 'error' | 'interrupted' | 'stopped';
+  | 'done' | 'error' | 'interrupted' | 'stopped' | 'unconfirmed';
 
 export interface StreamEvent {
   event: string;
@@ -24,7 +24,7 @@ export interface StreamState {
 
 export type StreamOutcome =
   | { outcome: 'done' | 'error' | 'interrupted' | 'aborted' }
-  | { outcome: 'not_started'; errorName: string }
+  | { outcome: 'unconfirmed'; errorName: string }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   | { outcome: 'http_error'; status: number; body: any };
 
@@ -33,6 +33,7 @@ export declare function initialStreamState(): StreamState;
 export declare function reduceStreamEvent(state: StreamState, event: StreamEvent): StreamState;
 export declare function markInterrupted(state: StreamState): StreamState;
 export declare function markStopped(state: StreamState): StreamState;
+export declare function markUnconfirmed(state: StreamState): StreamState;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
 export declare function streamStatusLabel(state: StreamState, elapsedSeconds?: number): string;
 export declare function streamNotice(state: StreamState, recovering?: boolean): string;
@@ -57,9 +58,13 @@ export interface StreamMessagePatch {
   stream: { phase: StreamPhase; label: string; notice: string };
 }
 
-export declare function isStreamingEnabled(value: string | undefined): boolean;
+export type StreamingAudience = 'all' | 'admin' | 'off';
+export declare function streamingAudience(value: string | undefined): StreamingAudience;
+export declare function canUseStreaming(audience: StreamingAudience, isAdmin: boolean): boolean;
 export declare function streamMessagePatch(
   state: StreamState, elapsedSeconds?: number, recovering?: boolean,
 ): StreamMessagePatch;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export declare function isStreamRouteMissing(status: number, body: any): boolean;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export declare function isStreamNotAllowed(status: number, body: any): boolean;

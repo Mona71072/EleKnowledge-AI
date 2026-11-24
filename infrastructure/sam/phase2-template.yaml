@@ -315,6 +315,16 @@ Parameters:
       When true, create the rag-stream function and POST /rag/query/stream (answers are sent
       as they are generated). Default off. See docs/design-2026-11-20-rag-streaming.md
 
+  RagStreamingAudience:
+    Type: String
+    Default: admin
+    AllowedValues:
+      - admin
+      - all
+    Description: >-
+      Who may call POST /rag/query/stream when RagStreamingEnabled is true. admin = only the Cognito
+      admin group (others get 403 and keep the sync answer). all = every signed-in user.
+
   RagStreamLambdaTimeout:
     Type: Number
     Default: 120
@@ -894,6 +904,7 @@ Resources:
           AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
           AWS_LWA_INVOKE_MODE: response_stream
           PORT: '8080'
+          RAG_STREAMING_AUDIENCE: !Ref RagStreamingAudience
           # 見出しの生成は同期の rag に頼む（この関数は内部の呼び出しを受けられない）
           SESSION_TITLE_FUNCTION_NAME: !Sub rag-${Environment}
           KNOWLEDGE_BASE_ID: !Ref KnowledgeBaseId

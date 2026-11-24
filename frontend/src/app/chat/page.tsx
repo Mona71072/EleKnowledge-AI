@@ -38,7 +38,7 @@ import {
   submitProductWish,
 } from '@/lib/chat-failures';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
-import { isStreamingEnabled } from '@/lib/rag-stream.mjs';
+import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
 import { useRagStream } from '@/hooks/useRagStream';
 
 interface ToastState {
@@ -54,8 +54,6 @@ const RESEARCH_MODE_SETTING = ['off', 'beta', 'on'].includes(
 
 // 回答を先に出し、百分率と弱い候補の旧表記を出さない表示（完成イメージの段階 1b）。既定はオフ
 const ANSWER_FIRST = isAnswerFirstEnabled(process.env.NEXT_PUBLIC_ANSWER_FIRST);
-// 通常モードの回答を、届いた順に出す（docs/design-2026-11-20-rag-streaming.md）。既定はオフ
-const RAG_STREAMING = isStreamingEnabled(process.env.NEXT_PUBLIC_RAG_STREAMING);
 
 export default function ChatPage() {
   const router = useRouter();
@@ -398,6 +396,8 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, [streamingMessages, streamingMessageId, messages]);
 
+  // 通常モードの回答を、届いた順に出すか（フラグと、対象が管理者だけのときは利用者のグループで決まる。既定はオフ）
+  const streamingAllowed = useStreamingAllowed();
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
   const { streamActive, runStream, stopStream, detachStream } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
@@ -637,8 +637,8 @@ export default function ChatPage() {
         filters: effectiveFilters
       };
       
-      // 届いた順に出す。要求がサーバーに届いていないと分かるときだけ、下の同期でやり直す
-      if (RAG_STREAMING && ragMode === 'normal' && await runStream(payload, token, userMessage.id) === 'handled') return;
+      // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
+      if (streamingAllowed && ragMode === 'normal' && await runStream(payload, token, userMessage.id) === 'handled') return;
 
       const response = await axios.post(`${API_URL}/rag/query`, payload, {
         headers: {
