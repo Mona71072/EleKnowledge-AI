@@ -180,7 +180,7 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 
 ## POST /rag/query/stream
 
-> 最終検証: 2026-11-24 — 使える人（403 `StreamingNotAllowed`）と「呼び出し側の決まり」を、#250 の `28b449d7` のコード・単体テストと照合。それ以外は 2026-11-20 に `itai` 環境（`rag-stream-itai`、`194f7cb3`）で、単体テスト・同じ質問 30 問の実測・画面から確認した内容のまま。`develop` へのマージと dev・本番への SAM デプロイは前。設計は [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md)。
+> 最終検証: 2026-11-25 — 使える人（403 `StreamingNotAllowed`）と「呼び出し側の決まり」（404 の区別を含む）を、#250 の `2ffdf9e5` のコード・単体テストと照合。それ以外は 2026-11-20 に `itai` 環境（`rag-stream-itai`、`194f7cb3`）で、単体テスト・同じ質問 30 問の実測・画面から確認した内容のまま。共有 dev には 2026-11-24 に `28b449d7` を SAM 配備済み（`rag-stream-dev`、`RAG_STREAMING_AUDIENCE=admin`。配備後の状態は AWS で確認、画面からの確認は前）。`develop` へのマージ・画面の配信・本番への配備は前。設計は [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md)。
 
 `POST /rag/query` と同じ処理を行い、回答を届いた順に返す。スタックのパラメータ `RagStreamingEnabled` が `true` のときだけ存在する（既定は `false`）。
 
@@ -216,7 +216,8 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 
 **呼び出し側の決まり**
 
-- 同じ質問を自動で `POST /rag/query` へ送り直してよいのは、**処理されていないと応答で分かったときだけ**。経路が無い（404、または API Gateway の 403 `Missing Authentication Token`）ときと、対象の外（403 `StreamingNotAllowed`）のとき。
+- 同じ質問を自動で `POST /rag/query` へ送り直してよいのは、**処理されていないと応答で分かったときだけ**。経路が無い（API Gateway の 403 `Missing Authentication Token`、または Lambda の返事ではない 404）ときと、対象の外（403 `StreamingNotAllowed`）のとき。
+  - Lambda が返す 404（本文に `error` がある。会話が存在しない・他人のものの `NotFound`「Session not found」）は、経路が無い 404 ではない。要求が届いた上での返事なので送り直さず、エラーとして扱う。
 - それ以外は送り直さない。200 が返った後はもちろん、**応答が返る前に通信が切れたときも送り直さない**（要求がサーバーに届いていることがあり、サーバーは最後まで走って回答を保存するので、2 回保存される）。会話の ID が分かっていれば、`GET /chat/sessions/{sessionId}/messages` で保存済みの回答を読む。
 - 読み取りを途中でやめても、サーバーの処理は止まらない。回答は保存される。
 - `userId` は ID トークンから決まる。要求の本文の `userId` は使わない（`POST /rag/query` と同じ）。
