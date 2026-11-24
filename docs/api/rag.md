@@ -113,6 +113,51 @@ RAGクエリ実行
   - **SECURITY:** 質問文は `<question>` タグで囲み、システムプロンプトで資料扱いを明示する。タスクは同一LambdaのIAM権限でのみ起動される。
   - 現行チャット UI はこのフィールドを直接使わず、一覧 API を再取得して表示する。
 
+### 質問からの機種の読み取りと、いまの前提・探した範囲（#251）
+
+> 最終検証: 2026-11-24 — #251 の `abfa93e6` のコード（`app.py`・`question_model.py`・`response_assumptions.py`）と単体テストを照合。`itai` 環境で試行中の実装を `develop` へ移したもので、`develop` へのマージと dev・本番への SAM デプロイは前。
+
+**質問からの機種の読み取り**
+
+- 要求の `filters.modelType` が無く（未選択）、質問の文言に **1 機種の呼び名だけ** があるとき、その機種を画面で選んだのと同じ絞り込みに使う。2 機種以上が出てくるとき・1 つも無いときは絞り込まない。法令モード（`mode: law`）は対象外。
+- 読み取りは決定的で、AI を使わない。呼び名の正本は語彙ファイルの `question_aliases`。長い呼び名を先に当て（「アクシーズリンクス」の中の「アクシーズ」で AXIEZ にしない）、前後が同じ種類の文字なら単語の一部とみなして当てない（「リンクスイッチ」の「リンクス」は当てない）。
+- 読み取ったときは、応答の `modelFromQuestion` に機種キー（例 `"AXIEZ-LINKs"`）が入る。読み取らなかったときは `null`。
+- 読み取ったときは、回答の冒頭に注記「※質問の文言から機種を {機種} と判断して絞り込みました（画面の「機種」で変更できます）。」が付く。
+- 決定: 先輩チャットは 2026-11-12、通常モードは 2026-11-13 の itai 決定。通常モードへ広げることは #251 で mona に確認中。
+
+**Request に足す項目**
+
+- `omitNotices`（真偽値、省略時 `false`）: `true` のとき、回答の冒頭の注記文（機種の読み取り・機種未指定）を `content` に足さない。注記の種類は下の `assumptions.notes` で伝わる。真偽値以外は **400** `ValidationError`（`omitNotices must be a boolean`）。先輩チャット（`includeKnowhow: true`）では無視する。
+
+**Response に足す項目**（通常のチャットの応答だけ。先輩チャットの応答には付けない）
+
+```json
+{
+  "modelFromQuestion": "AXIEZ-LINKs",
+  "assumptions": {
+    "model": { "value": "AXIEZ-LINKs", "source": "question" },
+    "categories": ["std"],
+    "notes": ["model_from_question"]
+  },
+  "notFound": {
+    "searched": { "requested": 20, "returned": 12, "afterFilter": 0 },
+    "reason": "filtered_out"
+  }
+}
+```
+
+- `assumptions`: いまの前提。`pages`・`clarify`・`not_found` のどの応答にも付く。質問文・検索語・資料名・回答の本文は入れない。
+  - `model.value`: 絞り込みに使った機種。無ければ `null`。
+  - `model.source`: `selected`（画面で選んだ）／`question`（質問から読み取った）／`none`（機種で絞り込んでいない。法令モードを含む）。
+  - `categories`: 絞り込みに使った資料の種類の安定キーの配列（`mode: spec` の上書きの後）。知らないキーは除く。無ければ空の配列。表示名への変換は画面が行う。
+  - `notes`: 回答の冒頭に足す注記の種類。`model_from_question`（上の注記）と `model_unspecified`（「※機種未指定のため、一般資料・取扱機種スコープ内の候補を含みます。…」。`pages` で、機種の絞り込みが無く、候補頁があるときだけ）。`omitNotices` の有無にかかわらず同じ値になる。
+- `notFound`: 探した範囲。`responseType` が `not_found` のときだけ付く。
+  - `searched`: 検索の記録（`retrievalTrace.searchAttempts`）と同じ数。`requested`（求めた件数）・`returned`（検索が返した件数）・`afterFilter`（取得後の絞り込みの後の件数）。略語展開で 2 回検索したときは合計。記録が無い数は `null`。
+  - `reason`: `no_results`（検索が 1 件も返さなかった。KB 側の絞り込みで 0 件になった場合も含み、区別できない）／`filtered_out`（返ったが、取扱機種スコープ・機種の照合で全部外れた）／`weak`（候補は残ったが、スコアが基準未満で根拠にできなかった）。
+- 会話の履歴（DynamoDB の回答の行）にも `assumptions` を残す。`omitNotices` で本文に注記が無い回答でも、後から前提が分かるようにするため。
+
+**画面との関係:** `develop` の画面は、まだ `omitNotices` を送らず、`assumptions`・`notFound` も読まない（注記文は従来どおり本文で届く）。「いまの前提」の欄に出す画面は `itai` ブランチにあり、`develop` へは別の PR で入れる。
+
 ### 生成モデルのリクエスト設定
 
 > 最終検証: 2026-10-01 — モデル能力プロファイル、InvokeModel / Converse 分岐、画像ブロック変換を照合
@@ -154,9 +199,9 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 | 順 | event | data | 出る時 |
 |---|---|---|---|
 | 1 | `stage` | `{ "key": "accepted", "sessionId" }` | 入力の検査と所有者の確認の直後 |
-| 2 | `context` | `{ "modelFromQuestion" }` | 同上。質問から機種を読むのは今は先輩チャットだけなので、`develop` では常に `null`（項目の形だけ先に決めておく） |
+| 2 | `context` | `{ "modelFromQuestion" }` | 同上。質問から読み取った機種キー。読み取らなかったときは `null`（#251 より前は常に `null`） |
 | 3 | `stage` | `{ "key": "search", "state": "start" }` → `{ "key": "search", "state": "done", "count" }` | 検索の前後。`count` は生成に渡す資料の件数（見つからないときは 0） |
-| 4 | `sources` | `{ "pageCandidates", "sourceDocuments", "citations" }` | 生成の前。回答（`responseType: pages`）のときだけ |
+| 4 | `sources` | `{ "pageCandidates", "sourceDocuments", "citations", "assumptions" }` | 生成の前。回答（`responseType: pages`）のときだけ。`assumptions` は `POST /rag/query` の応答と同じ形（#251 から） |
 | 5 | `stage` | `{ "key": "answer", "state": "start" }` | 生成の開始 |
 | 6 | `delta` | `{ "text" }` | 回答本文の続き。何回も届く |
 | 7 | `done` | `POST /rag/query` の 200 の本文と同じ JSON | 保存の後 |
@@ -176,7 +221,7 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 - 読み取りを途中でやめても、サーバーの処理は止まらない。回答は保存される。
 - `userId` は ID トークンから決まる。要求の本文の `userId` は使わない（`POST /rag/query` と同じ）。
 
-**`itai` 環境の試行との違い:** `itai` ブランチの実装は、`itai` にだけある項目（注記を省く `omitNotices`、`sources` の `assumptions`）も扱う。`develop` には `POST /rag/query` にその項目が無いので、この節には書いていない。項目を `develop` に入れるときに、この節へ足す。
+**#251 で足した項目（2026-11-24 に `abfa93e6` のコードと照合）:** 要求の `omitNotices`、`context` の `modelFromQuestion` の値、`sources` の `assumptions` は、#251 で `develop` に入る。形は上の「質問からの機種の読み取りと、いまの前提・探した範囲」と同じ。`omitNotices` が `true` のときは、最初の `delta` に注記文が入らない。#251 のマージ前（#250 まで）の実装には、これらの項目が無い。
 
 **ログ:** `rag_request` の 1 行に `streamed: true`・`firstEventMs`・`firstDeltaMs` が付く（`route` は `/rag/query/stream`）。本文と `delta` の中身は出さない。
 
