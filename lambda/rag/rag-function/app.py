@@ -2068,7 +2068,7 @@ KNOWHOW_NORMAL_RULE = """7. ノウハウMarkdown候補は調査の手掛かり�
 """
 # 機種で絞り込んで検索したときだけ足す規則（2026-11-24）。前提の文面は response_assumptions.build_premise。
 # 絞り込みが無いときは足さないので、そのときの指示文と promptVersion は変わらない。
-PREMISE_NORMAL_RULE = """8. 【この回答の前提】に機種が書かれているときは、その機種についての質問として答える。その機種で絞り込んで検索した結果なので、「どの機種を指すか未確定」「機種を特定できない」とは書かない。質問や会話に出てくる機種の呼び名・略称は、その機種を指すものとして扱う。model_type が general または * の参照と、model_type にその機種（前提に「この機種に含める model_type」があればそれも）を含む参照は、その機種に当てはまる資料として使う。ほかの機種だけの参照に書かれたことは、その機種の事実として書かない。その機種について参照資料に書かれていないことは、「参照資料には見当たらない」とそのまま書く
+PREMISE_NORMAL_RULE = """8. 【この回答の前提】に機種が書かれているときは、その機種についての質問として答える。その機種で絞り込んで検索した結果なので、「どの機種を指すか未確定」「機種を特定できない」とは書かない。前提に「この機種の呼び名」として挙げられた言葉だけを、その機種を指すものとして扱う。質問や会話にそれ以外の機種名・呼び名（別の機種の名前など）が出てきても、絞り込んだ機種に読み替えず、元の名前のまま別の機種として扱う。model_type が general または * の参照と、model_type にその機種（前提に「この機種に含める model_type」があればそれも）を含む参照は、その機種に当てはまる資料として使う。ほかの機種だけの参照に書かれたことは、その機種の事実として書かない。その機種について参照資料に書かれていないことは、「参照資料には見当たらない」とそのまま書く
 """
 LAW_SYSTEM_PROMPT_HEAD = """あなたは日本の現行法令を調べる補助アシスタントです。
 提示された法令本文とmetadataだけを根拠に、利用者の判断を支援してください。これは法律相談や法的判断の代行ではありません。
@@ -3794,7 +3794,8 @@ def handle_rag_request(event, context, started_at, progress=None):
             # 回答を作る AI にも、画面の「いまの前提」と同じ機種を伝える（先輩チャットの回答は変えない）
             kb_results['_premise'] = response_assumptions.build_premise(
                 assumptions, UI_MODEL_FILTERS,
-                aliases=question_model.aliases_in_question(query, model_from_question))
+                aliases=question_model.aliases_in_question(query, assumptions['model'].get('value')),
+                other_models=question_model.mentioned_models(query))
         # 途中経過の口があれば、資料の一覧を先に出してから本文の続きを出す
         # （法令・先輩チャットは入口で断っているので、ここへ来るのは通常モードだけ）
         early_citations = None

@@ -177,12 +177,12 @@ def test_mentioned_models_is_unchanged_by_the_refactor(question_model_module):
     assert question_model_module.model_from_question('リンクスイッチの交換') is None
 
 
-def test_premise_names_the_words_read_as_the_model_only_when_read_from_the_question(assumptions_module):
+def test_premise_names_only_the_vocabulary_words_for_that_model(assumptions_module):
     read = assumptions_module.build_premise(_assumptions('AXIEZ-LINKs', 'question'), UI_FILTERS, ['リンクス', 'ke-lg'])
     assert read.splitlines()[-1].startswith('質問の中の 「リンクス」・「ke-lg」 は、この機種の呼び名')
-    # 画面で選んだときは、質問の言葉を機種に結び付けない
+    # 画面で選んだときも、質問の中のその機種の呼び名は伝える（規則が「前提に挙げた言葉だけ」を対応づけるため）
     picked = assumptions_module.build_premise(_assumptions('AXIEZ-LINKs', 'selected'), UI_FILTERS, ['リンクス'])
-    assert '呼び名' not in picked
+    assert picked.splitlines()[-1].startswith('質問の中の 「リンクス」 は、この機種の呼び名')
     for aliases in (None, [], [''], [None, 3]):
         assert '呼び名' not in assumptions_module.build_premise(_assumptions('AXIEZ-LINKs', 'question'), UI_FILTERS, aliases)
 
@@ -201,3 +201,40 @@ def test_handler_passes_the_alias_it_read_from_the_question(rag_app, monkeypatch
     monkeypatch.setattr(rag_app, 'generate_response_with_claude', generate)
     rag_app.handle_rag_request(_event(query='リンクスのHMS配線方法を教えて'), None, 1.0)
     assert '質問の中の 「リンクス」 は、この機種の呼び名' in seen['premise']
+
+
+# --- 画面で選んだ機種と、質問に書かれた機種が違うとき（2026-11-24 mona の指摘） ---
+
+def test_the_rule_maps_only_the_listed_names_and_keeps_other_model_names(rag_app):
+    rule = rag_app.PREMISE_NORMAL_RULE
+    assert '前提に「この機種の呼び名」として挙げられた言葉だけを' in rule
+    assert '元の名前のまま別の機種として扱う' in rule
+    # 「出てくる呼び名はすべてその機種」と読める文は置かない
+    assert '質問や会話に出てくる機種の呼び名・略称は、その機種を指すものとして扱う' not in rule
+
+
+def test_premise_names_another_model_in_the_question_as_a_different_model(assumptions_module):
+    filters = dict(UI_FILTERS, NEXCUBE=('NEXCUBE',))
+    text = assumptions_module.build_premise(_assumptions('AXIEZ', 'selected'), filters, [], ['NEXCUBE', 'AXIEZ'])
+    assert text.splitlines()[-1].startswith('質問には別の機種の名前も出てくる: NEXCUBE（絞り込みには含めていない')
+    assert '呼び名' not in text
+    # 絞り込んだ機種だけ・語彙に無い値・壊れた値は足さない
+    for others in (None, [], ['AXIEZ'], ['知らない機種'], [None, 3]):
+        assert '別の機種' not in assumptions_module.build_premise(_assumptions('AXIEZ', 'selected'), filters, [], others)
+
+
+def test_handler_keeps_a_different_model_named_in_the_question_apart(rag_app, monkeypatch, handler_env):
+    # 画面は AXIEZ、質問は NEXCUBE。検索は AXIEZ のまま、NEXCUBE は呼び名にせず別の機種として伝える
+    seen, body = _run(monkeypatch, rag_app, model_from_question='NEXCUBE',
+                      query='NEXCUBEの戸開閉装置の調整', filters={'modelType': 'AXIEZ'})
+    assert body['assumptions']['model'] == {'value': 'AXIEZ', 'source': 'selected'}
+    lines = seen['premise'].splitlines()
+    assert lines[1].startswith('機種: AXIEZ（利用者が画面の「機種」で選び')
+    assert not any('呼び名' in line for line in lines)
+    assert lines[-1].startswith('質問には別の機種の名前も出てくる: NEXCUBE')
+
+
+def test_handler_names_the_alias_of_the_selected_model_but_not_other_models(rag_app, monkeypatch, handler_env):
+    seen, _ = _run(monkeypatch, rag_app, query='リンクスとNEXCUBEの違い', filters={'modelType': 'AXIEZ-LINKs'})
+    assert '質問の中の 「リンクス」 は、この機種の呼び名' in seen['premise']
+    assert '質問には別の機種の名前も出てくる: NEXCUBE' in seen['premise']
