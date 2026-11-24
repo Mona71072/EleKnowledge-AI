@@ -81,6 +81,7 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 | 検索トレース | 設計・実装前 | [検索トレース設計](docs/design-2026-09-10-retrieval-trace.md) |
 | ノウハウのヒントの別枠検索 | 設計（mona の確認待ち）。カード根拠の KB ファイル名の解決を含む | [ノウハウのヒントを別枠の検索にする](docs/design-2026-11-13-knowhow-pinned-retrieval.md) |
 | RAG 検索評価 | v2 候補はラベル確認前。正解資料・ページ確定前に採点しない | [評価セット v2](docs/eval-2026-09-25-golden-set-v2.md) ／ [評価運用の注意](docs/decisions-2026-07-29-layer1-eval-ops.md) |
+| 業務スコープの決定記録（共同確認待ち） | 記録なしで動く絞り込みの追認案（未決。確認者・期限などは未記入）。先輩チャットの機種別除外は再提案（ドラフト） | [追認案](docs/decisions-2026-11-19-scope-retroactive-review.md) ／ [機種別除外](docs/decisions-2026-10-20-senpai-model-filter-axiez.md) |
 
 ### 📐 アーキテクチャ
 
