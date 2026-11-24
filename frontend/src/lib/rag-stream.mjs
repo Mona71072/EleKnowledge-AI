@@ -290,9 +290,11 @@ export function streamMessagePatch(state, elapsedSeconds, recovering = false) {
 /**
  * ストリームの入口が無い環境（経路が未配備）の応答かどうか。要求は処理されていないので、同期でやり直してよい。
  * API Gateway は、無い経路に 403「Missing Authentication Token」を返す。
+ * 404 は、Lambda が返したもの（本文に error がある。例: 会話が見つからない `Session not found`）を除く。
+ * Lambda の 404 は要求が届いた上での返事なので、同じ質問を同期へ送り直さない。
  */
 export function isStreamRouteMissing(status, body) {
-  if (status === 404) return true;
+  if (status === 404) return !body?.error;
   return status === 403 && body?.message === 'Missing Authentication Token';
 }
 
