@@ -50,6 +50,8 @@ function setup() {
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
     // ストリーミング（useRagStream）は既定オフ。この検査は同期の経路を見る
     streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
+    // 29 秒の上限で切れた時の読み直し（useRagStream）。既定は「504 ではない」
+    recoverTimedOut: () => false,
   };
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);
@@ -106,6 +108,28 @@ for (const name of ['handleSendMessage', 'fetchSessions', 'fetchSessionMessages'
     }
   });
 }
+
+test('29 秒の上限で切れた質問（504）は、エラーにせず読み直しに回す。じっくり調べるとほかの失敗は従来どおり', async () => {
+  for (const [answerMode, status, recovers, expectError] of [
+    ['normal', 504, true, false],
+    ['normal', 500, false, true],
+    ['research', 504, true, true],
+  ]) {
+    const { context, events } = setup();
+    context.answerMode = answerMode;
+    const seen = [];
+    context.recoverTimedOut = (value) => { seen.push(value); return recovers && value === 504; };
+    const failure = Object.assign(new axios.AxiosError('failed'), { response: { status, data: { message: 'Endpoint request timed out' } } });
+    context.axios = { isAxiosError: axios.isAxiosError, post: async () => { events.requests += 1; throw failure; }, get: async () => ({ data: {} }) };
+    await compile(findVariable('handleSendMessage'), context)();
+    // 同じ質問を送り直さない
+    assert.equal(events.requests, 1);
+    assert.equal(events.errors.some((message) => /エラーが発生しました/u.test(message)), expectError, `${answerMode} ${status}`);
+    // じっくり調べるの受付は 202 を返す別の API なので、読み直しに回さない
+    assert.deepEqual(seen, answerMode === 'research' ? [] : [status]);
+    assert.deepEqual(events.redirects, []);
+  }
+});
 
 test('progress 401 stops the real poller without rescheduling or reporting give-up', async () => {
   const { context, events } = setup();

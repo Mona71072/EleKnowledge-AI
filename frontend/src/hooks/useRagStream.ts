@@ -4,7 +4,8 @@ import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
 import type { ChatMode, Message } from '@/types/chat';
 import {
-  initialStreamState, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped, markUnconfirmed,
+  initialStreamState, isGatewayTimeout, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped,
+  markTimedOut, markUnconfirmed,
   readRagStream, reduceStreamEvent, streamMessagePatch,
 } from '@/lib/rag-stream.mjs';
 
@@ -57,7 +58,7 @@ export function useRagStream(options: RagStreamOptions) {
 
   /** 保存済みの回答が増えたら、会話を読み込み直す */
   const recoverAnswer = async (
-    sessionId: string, knownAssistantCount: number, isCurrent: () => boolean,
+    sessionId: string, knownAssistantCount: number, isCurrent: () => boolean, mode: ChatMode = 'normal',
   ): Promise<boolean> => {
     for (let attempt = 0; attempt < RECOVERY_ATTEMPTS; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, RECOVERY_INTERVAL_MS));
@@ -65,14 +66,14 @@ export function useRagStream(options: RagStreamOptions) {
       try {
         const token = await options.getAuthToken();
         const response = await axios.get(`${options.chatApiUrl}/chat/sessions/${sessionId}/messages`, {
-          params: { mode: 'normal' },
+          params: { mode },
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         });
         const saved = (response.data.messages || []).filter((m: Message) => m.role === 'assistant').length;
         if (saved > knownAssistantCount) {
           if (!isCurrent()) return true;
-          await options.fetchSessionMessages(sessionId, 'normal');
-          void options.fetchSessions('normal');
+          await options.fetchSessionMessages(sessionId, mode);
+          void options.fetchSessions(mode);
           return true;
         }
       } catch (err) {
@@ -213,5 +214,46 @@ export function useRagStream(options: RagStreamOptions) {
     }
   };
 
-  return { streamActive, runStream, stopStream, detachStream };
+  /**
+   * 同期の API（POST /rag/query）が 29 秒の上限で切れた（504）ときの扱い。504 でなければ何もせず false を返す。
+   *
+   * サーバーは処理を続けて回答を保存するので、エラーとして見せず、同じ質問も送り直さない。
+   * 続きの会話なら、保存された回答を履歴から読み直して出す。新しい会話は ID が画面に無いので、
+   * 会話の一覧を読み込み直し、開き直すよう案内する。
+   */
+  const recoverTimedOut = (status: unknown): boolean => {
+    if (!isGatewayTimeout(status)) return false;
+    const { setMessages, currentSession, ragMode } = options;
+    const localId = `timeout-${crypto.randomUUID()}`;
+    const knownAssistantCount = options.messages.filter((m) => m.role === 'assistant').length;
+    const state = markTimedOut(initialStreamState(), currentSession);
+    runRef.current = localId;
+    const isCurrent = () => runRef.current === localId;
+    const render = (recovering: boolean) => {
+      if (!isCurrent()) return;
+      const patch = streamMessagePatch(state, 0, recovering);
+      setMessages((previous) => previous.map((m) => (m.clientKey === localId ? { ...m, ...patch } : m)));
+    };
+    setMessages((previous) => [...previous, {
+      id: localId, clientKey: localId, role: 'assistant', timestamp: new Date().toISOString(),
+      ...streamMessagePatch(state, 0, Boolean(currentSession)),
+    }]);
+    void (async () => {
+      try {
+        if (currentSession) {
+          const recovered = await recoverAnswer(currentSession, knownAssistantCount, isCurrent, ragMode);
+          if (!recovered) render(false);
+        } else {
+          await options.fetchSessions(ragMode);
+        }
+      } catch {
+        render(false);
+      } finally {
+        if (isCurrent()) runRef.current = null;
+      }
+    })();
+    return true;
+  };
+
+  return { streamActive, runStream, stopStream, detachStream, recoverTimedOut };
 }

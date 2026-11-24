@@ -399,7 +399,7 @@ export default function ChatPage() {
   // 通常モードの回答を、届いた順に出すか（フラグと、対象が管理者だけのときは利用者のグループで決まる。既定はオフ）
   const streamingAllowed = useStreamingAllowed();
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
-  const { streamActive, runStream, stopStream, detachStream } = useRagStream({
+  const { streamActive, runStream, stopStream, detachStream, recoverTimedOut } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError,
     fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode) => fetchSessionMessages(id, mode),
@@ -708,7 +708,7 @@ export default function ChatPage() {
         if (currentSession) void resumeResearchJob(currentSession);
       } else if (answerMode === 'research' && researchError === 'ResearchUnavailable') {
         setError('じっくり調査の受付に失敗しました。少し待ってから同じ質問を再送してください');
-      } else {
+      } else if (answerMode === 'research' || !recoverTimedOut(err.response?.status)) { // 29 秒の上限で切れた時は、エラーにせず読み直す
         setError(`エラーが発生しました: ${err.response?.data?.message || err.message || 'Unknown error'}`);
       }
       // ユーザーメッセージは残す

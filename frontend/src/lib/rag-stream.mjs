@@ -122,8 +122,22 @@ export function markStopped(state) {
   return isFinished(state) ? state : { ...state, phase: 'stopped' };
 }
 
+/**
+ * 同期の API（POST /rag/query）が、API Gateway の 29 秒の上限で切れた（504）。
+ * サーバーは処理を続けて回答を保存するので、失敗として扱わず、同じ質問を自動では送り直さない。
+ * sessionId は、読み直せる会話の ID（続きの会話）。新しい会話では画面に ID が無いので null。
+ */
+export function markTimedOut(state, sessionId = null) {
+  return isFinished(state) ? state : { ...state, phase: 'timed_out', sessionId: sessionId || null };
+}
+
+/** API Gateway が統合の制限時間（29 秒）で返す応答か。このとき Lambda は止まらず、回答は保存される。 */
+export function isGatewayTimeout(status) {
+  return status === 504;
+}
+
 export function isFinished(state) {
-  return ['done', 'error', 'interrupted', 'stopped', 'unconfirmed'].includes(state?.phase);
+  return ['done', 'error', 'interrupted', 'stopped', 'unconfirmed', 'timed_out'].includes(state?.phase);
 }
 
 /**
@@ -166,6 +180,12 @@ export function streamNotice(state, recovering = false) {
     return recovering
       ? '通信が途切れました。質問が届いたかを確かめています'
       : '通信が途切れ、質問が届いたかを確かめられませんでした。会話の一覧に回答が無ければ、もう一度送ってください';
+  }
+  if (state?.phase === 'timed_out') {
+    if (recovering) return '回答の作成に時間がかかっています。保存された回答を読み込んでいます';
+    return state.sessionId
+      ? '回答を画面で受け取れませんでした。少し待ってから、この会話を開き直してください（同じ質問を送り直す必要はありません）'
+      : '回答の作成に時間がかかり、画面に届きませんでした。左の会話の一覧からこの会話を開き直すと、回答を確認できます（同じ質問を送り直す必要はありません）';
   }
   return '';
 }

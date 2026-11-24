@@ -1,6 +1,6 @@
 export type StreamPhase =
   | 'waiting' | 'accepted' | 'searching' | 'answering'
-  | 'done' | 'error' | 'interrupted' | 'stopped' | 'unconfirmed';
+  | 'done' | 'error' | 'interrupted' | 'stopped' | 'unconfirmed' | 'timed_out';
 
 export interface StreamEvent {
   event: string;
@@ -34,6 +34,8 @@ export declare function reduceStreamEvent(state: StreamState, event: StreamEvent
 export declare function markInterrupted(state: StreamState): StreamState;
 export declare function markStopped(state: StreamState): StreamState;
 export declare function markUnconfirmed(state: StreamState): StreamState;
+export declare function markTimedOut(state: StreamState, sessionId?: string | null): StreamState;
+export declare function isGatewayTimeout(status: unknown): boolean;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
 export declare function streamStatusLabel(state: StreamState, elapsedSeconds?: number): string;
 export declare function streamNotice(state: StreamState, recovering?: boolean): string;

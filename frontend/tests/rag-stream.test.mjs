@@ -317,3 +317,37 @@ test('only a missing route allows the sync fallback', () => {
   assert.equal(isStreamRouteMissing(400, { message: 'Query is required' }), false);
   assert.equal(isStreamRouteMissing(401, null), false);
 });
+
+test('a sync answer cut by the 29 second gateway limit is not an error: it is read back, never resent', async () => {
+  const { markTimedOut, isGatewayTimeout, isFinished, initialStreamState, streamNotice, streamMessagePatch, reduceStreamEvent } =
+    await import('../src/lib/rag-stream.mjs');
+  assert.equal(isGatewayTimeout(504), true);
+  for (const status of [200, 400, 401, 403, 404, 429, 500, 502, 503, undefined, null, '504']) {
+    assert.equal(isGatewayTimeout(status), false, String(status));
+  }
+  // 続きの会話: 読み直している間の案内と、読み直せなかったときの案内
+  const known = markTimedOut(initialStreamState(), 'session-1');
+  assert.equal(known.phase, 'timed_out');
+  assert.equal(known.sessionId, 'session-1');
+  assert.equal(isFinished(known), true);
+  assert.match(streamNotice(known, true), /時間がかかっています。保存された回答を読み込んでいます/u);
+  assert.match(streamNotice(known, false), /この会話を開き直してください/u);
+  // 新しい会話: 画面に会話の ID が無いので、一覧から開き直すよう案内する
+  const fresh = markTimedOut(initialStreamState(), null);
+  assert.equal(fresh.sessionId, null);
+  assert.match(streamNotice(fresh, false), /左の会話の一覧からこの会話を開き直す/u);
+  // どの案内も、送り直しを勧めない・英語の原文や「エラー」を出さない
+  for (const notice of [streamNotice(known, true), streamNotice(known, false), streamNotice(fresh, false)]) {
+    assert.doesNotMatch(notice, /エラー|timed out|もう一度送/u);
+  }
+  for (const notice of [streamNotice(known, false), streamNotice(fresh, false)]) {
+    assert.match(notice, /同じ質問を送り直す必要はありません/u);
+  }
+  // 回答の欄には案内だけが出る（本文は空）。後から届いたイベントで状態は変わらない
+  const patch = streamMessagePatch(known, 0, true);
+  assert.equal(patch.content, '');
+  assert.equal(patch.stream.phase, 'timed_out');
+  assert.equal(patch.stream.notice, streamNotice(known, true));
+  assert.equal(reduceStreamEvent(known, { event: 'delta', data: { text: 'x' } }).phase, 'timed_out');
+  assert.equal(markTimedOut({ ...initialStreamState(), phase: 'done' }, 'session-1').phase, 'done');
+});
