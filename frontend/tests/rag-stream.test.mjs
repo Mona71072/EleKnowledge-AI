@@ -312,6 +312,9 @@ test('message patch for an interrupted answer keeps the text and explains', () =
 
 test('only a missing route allows the sync fallback', () => {
   assert.equal(isStreamRouteMissing(404, null), true);
+  assert.equal(isStreamRouteMissing(404, { message: 'Not Found' }), true);
+  // 会話が見つからない 404 は Lambda の返事。経路はあるので、同期へ送り直さない
+  assert.equal(isStreamRouteMissing(404, { error: 'NotFound', message: 'Session not found' }), false);
   assert.equal(isStreamRouteMissing(403, { message: 'Missing Authentication Token' }), true);
   assert.equal(isStreamRouteMissing(403, { error: 'Forbidden', message: 'このセッションは別の利用者のものです' }), false);
   assert.equal(isStreamRouteMissing(400, { message: 'Query is required' }), false);
