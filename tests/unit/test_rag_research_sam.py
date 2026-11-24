@@ -8,7 +8,7 @@ import pytest
 @pytest.fixture(scope="module")
 def template():
     from test_iam_function_permissions import _template
-    return _template("research-itai-template.yaml")
+    return _template("research-template.yaml")
 
 
 def _function(template, name):
@@ -153,3 +153,68 @@ def test_s5_cleanup_sweeps_hourly_reads_the_stream_when_present_and_can_only_del
     actions = _actions(template, "ResearchEvidenceCleanup")
     assert {"s3:DeleteObject", "s3:ListBucket", "dynamodb:Query"} <= actions  # F21: researchJobId で回答の行を探す
     assert not {"s3:GetObject", "s3:PutObject", "kms:Decrypt", "dynamodb:PutItem", "dynamodb:UpdateItem"} & actions
+
+
+def _named(value):
+    """!Sub の文字列（読み込み後は {"Fn::Sub": "..."} か素の文字列）を取り出す。"""
+    return value["Fn::Sub"] if isinstance(value, dict) else value
+
+
+def test_every_resource_name_ends_with_the_stack_suffix_so_itai_and_dev_never_share_one(template):
+    suffix = template["Parameters"]["StackSuffix"]
+    assert suffix["Default"] == "itai" and suffix["AllowedValues"] == ["itai", "dev"]
+    names = {
+        "ResearchJobsTable": ("TableName", "rag-research-jobs-${StackSuffix}"),
+        "ResearchFailureQueue": ("QueueName", "rag-research-failures-${StackSuffix}"),
+        "ResearchEvidenceCleanupQueue": ("QueueName", "rag-research-evidence-cleanup-failures-${StackSuffix}"),
+        "ResearchEvidenceCleanupRole": ("RoleName", "rag-research-evidence-cleanup-${StackSuffix}-role"),
+        "ResearchEvidenceCleanup": ("FunctionName", "rag-research-evidence-cleanup-${StackSuffix}"),
+        "ResearchApiRole": ("RoleName", "rag-research-api-${StackSuffix}-role"),
+        "ResearchWorkerRole": ("RoleName", "rag-research-worker-${StackSuffix}-role"),
+        "ResearchApi": ("Name", "rag-research-api-${StackSuffix}"),
+        "ResearchApiFunction": ("FunctionName", "rag-research-api-${StackSuffix}"),
+        "ResearchWorker": ("FunctionName", "rag-research-worker-${StackSuffix}"),
+    }
+    for resource, (key, expected) in names.items():
+        assert _named(_function(template, resource)[key]) == expected, resource
+    # 名前を直に書いた資源が残っていない（残ると、2 つ目のスタックの作成が名前の重複で失敗する）
+    for resource, body in template["Resources"].items():
+        if body["Type"] == "AWS::Lambda::EventSourceMapping":
+            continue  # FunctionName は関数への参照で、名前の定義ではない
+        for key in ("TableName", "QueueName", "RoleName", "FunctionName", "Name", "BucketName"):
+            value = body.get("Properties", {}).get(key)
+            if value is not None:
+                assert "${StackSuffix}" in _named(value), f"{resource}.{key}"
+
+
+def test_the_default_suffix_keeps_the_names_of_the_existing_itai_stack(template):
+    """既定（itai）で配備し直しても、既存の EleKnowledge-itai-research の資源は作り直されない。"""
+    existing = {
+        "ResearchJobsTable": ("TableName", "rag-research-jobs-itai"),
+        "ResearchFailureQueue": ("QueueName", "rag-research-failures-itai"),
+        "ResearchEvidenceCleanupQueue": ("QueueName", "rag-research-evidence-cleanup-failures-itai"),
+        "ResearchEvidenceCleanupRole": ("RoleName", "rag-research-evidence-cleanup-itai-role"),
+        "ResearchEvidenceCleanup": ("FunctionName", "rag-research-evidence-cleanup-itai"),
+        "ResearchApiRole": ("RoleName", "rag-research-api-itai-role"),
+        "ResearchWorkerRole": ("RoleName", "rag-research-worker-itai-role"),
+        "ResearchApi": ("Name", "rag-research-api-itai"),
+        "ResearchApiFunction": ("FunctionName", "rag-research-api-itai"),
+        "ResearchWorker": ("FunctionName", "rag-research-worker-itai"),
+    }
+    default = template["Parameters"]["StackSuffix"]["Default"]
+    for resource, (key, name) in existing.items():
+        assert _named(_function(template, resource)[key]).replace("${StackSuffix}", default) == name
+    assert template["Parameters"]["PurposeTag"]["Default"] == "itai-rag-research-validation"
+    assert template["Parameters"]["ChatLogsTableName"]["Default"] == "chatlogs-itai"
+
+
+def test_rules_refuse_the_chat_table_of_the_other_environment_and_evidence_storage_in_dev(template):
+    rules = template["Rules"]
+    text = {name: json.dumps(rule) for name, rule in rules.items()}
+    assert '"itai"' in json.dumps(rules["ItaiStackUsesItaiChatLogs"]["RuleCondition"])
+    assert "chatlogs-itai" in text["ItaiStackUsesItaiChatLogs"]
+    assert '"dev"' in json.dumps(rules["DevStackUsesDevChatLogs"]["RuleCondition"])
+    assert "chatlogs-dev" in text["DevStackUsesDevChatLogs"]
+    # 共有 dev では、根拠の断片の短期保存をオンにできない（PR #206 の条件）
+    assert "EvidenceStoreMode" in text["DevStackUsesDevChatLogs"] and '"off"' in text["DevStackUsesDevChatLogs"]
+    assert template["Parameters"]["ChatLogsTableName"]["AllowedValues"] == ["chatlogs-itai", "chatlogs-dev"]

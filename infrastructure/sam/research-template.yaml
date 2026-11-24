@@ -1,20 +1,51 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  Isolated itai-only RAG research API and worker. Does not update the existing itai Phase 2 stack.
+  RAG research ("じっくり調べる") API and worker as a stack of its own. Does not update the Phase 2 stack.
+  StackSuffix selects the environment: itai (EleKnowledge-itai-research, the default) or dev
+  (EleKnowledge-dev-research). Resource names end with the suffix, so the two stacks never share a resource.
+
+Rules:
+  # 取り違え防止: 会話の表は、スタックと同じ環境のものだけを受け付ける（回答を別の環境の会話へ書かない）
+  ItaiStackUsesItaiChatLogs:
+    RuleCondition: !Equals [!Ref StackSuffix, itai]
+    Assertions:
+      - Assert: !Equals [!Ref ChatLogsTableName, chatlogs-itai]
+        AssertDescription: StackSuffix=itai requires ChatLogsTableName=chatlogs-itai
+  DevStackUsesDevChatLogs:
+    RuleCondition: !Equals [!Ref StackSuffix, dev]
+    Assertions:
+      - Assert: !Equals [!Ref ChatLogsTableName, chatlogs-dev]
+        AssertDescription: StackSuffix=dev requires ChatLogsTableName=chatlogs-dev
+      # 根拠の断片の短期保存は、共有 KB の持ち主の了承（PR #206 の条件）が出るまで dev では有効にしない
+      - Assert: !Equals [!Ref EvidenceStoreMode, 'off']
+        AssertDescription: StackSuffix=dev requires EvidenceStoreMode=off (PR #206 condition)
 
 Parameters:
   Environment:
     Type: String
     Default: dev
     AllowedValues: [dev]
+  StackSuffix:
+    Type: String
+    Default: itai
+    AllowedValues: [itai, dev]
+    Description: >-
+      Suffix of every resource name in this stack (rag-research-api-<suffix> etc.). itai = the isolated
+      validation stack (existing names, unchanged). dev = the shared dev environment. Never change it on
+      an existing stack: it renames, i.e. replaces, every named resource.
+  PurposeTag:
+    Type: String
+    Default: itai-rag-research-validation
+    AllowedPattern: '^[a-z0-9-]{1,64}$'
+    Description: Value of the Purpose tag. Use rag-research for the shared dev stack.
   ResearchModeEnabled:
     Type: String
     Default: 'off'
     AllowedValues: ['off', 'beta', 'on']
   AllowedIPList:
     Type: CommaDelimitedList
-    Description: Existing itai API IP allowlist. Supply from the approved itai Phase 2 configuration.
+    Description: Existing API IP allowlist. Supply from the approved Phase 2 configuration of the same environment.
   WebAclArn:
     Type: String
     Description: Existing Regional WebACL ARN. This stack adds only a new association.
@@ -52,6 +83,8 @@ Parameters:
   ChatLogsTableName:
     Type: String
     Default: chatlogs-itai
+    AllowedValues: [chatlogs-itai, chatlogs-dev]
+    Description: Chat history table of the same environment (see Rules). Pass chatlogs-dev with StackSuffix=dev.
   RagSearchType:
     Type: String
     Default: HYBRID
@@ -124,7 +157,7 @@ Parameters:
     AllowedValues: ['off', 'on']
     Description: >-
       Keep 'off' until the shared KB owner approves short-term storage (PR #206 condition).
-      itai-only validation stack may set 'on' (itai decision 2026-11-13).
+      Only the itai validation stack (StackSuffix=itai) may set 'on' (itai decision 2026-11-13). Keep 'off' in dev.
   EvidenceRetentionDays:
     Type: Number
     Default: 7
@@ -181,7 +214,7 @@ Resources:
     Type: AWS::DynamoDB::Table
     Condition: ResearchEnabled
     Properties:
-      TableName: !Sub rag-research-jobs-itai
+      TableName: !Sub rag-research-jobs-${StackSuffix}
       BillingMode: PAY_PER_REQUEST
       AttributeDefinitions:
         - AttributeName: pk
@@ -217,13 +250,13 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
         - Key: Purpose
-          Value: itai-rag-research-validation
+          Value: !Ref PurposeTag
 
   ResearchFailureQueue:
     Type: AWS::SQS::Queue
     Condition: ResearchEnabled
     Properties:
-      QueueName: rag-research-failures-itai
+      QueueName: !Sub rag-research-failures-${StackSuffix}
       MessageRetentionPeriod: 1209600
       SqsManagedSseEnabled: true
       Tags:
@@ -234,13 +267,13 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
         - Key: Purpose
-          Value: itai-rag-research-validation
+          Value: !Ref PurposeTag
 
   ResearchEvidenceKey:
     Type: AWS::KMS::Key
     Condition: ResearchEnabled
     Properties:
-      Description: itai research evidence fragments (short-term, owner-only)
+      Description: !Sub ${StackSuffix} research evidence fragments (short-term, owner-only)
       EnableKeyRotation: true
       PendingWindowInDays: 7
       KeyPolicy:
@@ -261,7 +294,7 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
         - Key: Purpose
-          Value: itai-rag-research-validation
+          Value: !Ref PurposeTag
 
   ResearchEvidenceBucket:
     Type: AWS::S3::Bucket
@@ -294,7 +327,7 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
         - Key: Purpose
-          Value: itai-rag-research-validation
+          Value: !Ref PurposeTag
 
   ResearchEvidenceBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -319,7 +352,7 @@ Resources:
     Type: AWS::SQS::Queue
     Condition: ChatLogsStreamEnabled
     Properties:
-      QueueName: rag-research-evidence-cleanup-failures-itai
+      QueueName: !Sub rag-research-evidence-cleanup-failures-${StackSuffix}
       MessageRetentionPeriod: 1209600
       SqsManagedSseEnabled: true
       Tags:
@@ -330,13 +363,13 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
         - Key: Purpose
-          Value: itai-rag-research-validation
+          Value: !Ref PurposeTag
 
   ResearchEvidenceCleanupRole:
     Type: AWS::IAM::Role
     Condition: ResearchEnabled
     Properties:
-      RoleName: rag-research-evidence-cleanup-itai-role
+      RoleName: !Sub rag-research-evidence-cleanup-${StackSuffix}-role
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -390,7 +423,7 @@ Resources:
     Type: AWS::Serverless::Function
     Condition: ResearchEnabled
     Properties:
-      FunctionName: rag-research-evidence-cleanup-itai
+      FunctionName: !Sub rag-research-evidence-cleanup-${StackSuffix}
       CodeUri: ../../lambda/rag/rag-function/
       Handler: research_evidence_cleanup.lambda_handler
       Role: !GetAtt ResearchEvidenceCleanupRole.Arn
@@ -411,7 +444,7 @@ Resources:
         gyoumu012Project: !Ref CostProjectName
         gyoumu012Component: rag
         gyoumu012Usage: !Ref CostUsage
-        Purpose: itai-rag-research-validation
+        Purpose: !Ref PurposeTag
 
   ResearchEvidenceCleanupStream:
     Type: AWS::Lambda::EventSourceMapping
@@ -436,7 +469,7 @@ Resources:
     Type: AWS::IAM::Role
     Condition: ResearchEnabled
     Properties:
-      RoleName: rag-research-api-itai-role
+      RoleName: !Sub rag-research-api-${StackSuffix}-role
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -484,7 +517,7 @@ Resources:
     Type: AWS::IAM::Role
     Condition: ResearchEnabled
     Properties:
-      RoleName: rag-research-worker-itai-role
+      RoleName: !Sub rag-research-worker-${StackSuffix}-role
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
         Statement:
@@ -631,7 +664,7 @@ Resources:
           ignore_checks:
             - W1028
     Properties:
-      Name: rag-research-api-itai
+      Name: !Sub rag-research-api-${StackSuffix}
       StageName: !Ref Environment
       Cors:
         AllowMethods: "'GET,POST,OPTIONS'"
@@ -670,13 +703,13 @@ Resources:
         gyoumu012Project: !Ref CostProjectName
         gyoumu012Component: rag
         gyoumu012Usage: !Ref CostUsage
-        Purpose: itai-rag-research-validation
+        Purpose: !Ref PurposeTag
 
   ResearchApiFunction:
     Type: AWS::Serverless::Function
     Condition: ResearchEnabled
     Properties:
-      FunctionName: rag-research-api-itai
+      FunctionName: !Sub rag-research-api-${StackSuffix}
       CodeUri: ../../lambda/rag/rag-function/
       Handler: research_api.lambda_handler
       Role: !GetAtt ResearchApiRole.Arn
@@ -726,7 +759,7 @@ Resources:
         gyoumu012Project: !Ref CostProjectName
         gyoumu012Component: rag
         gyoumu012Usage: !Ref CostUsage
-        Purpose: itai-rag-research-validation
+        Purpose: !Ref PurposeTag
 
   ResearchApiWebAclAssociation:
     Type: AWS::WAFv2::WebACLAssociation
@@ -742,7 +775,7 @@ Resources:
     Type: AWS::Serverless::Function
     Condition: ResearchEnabled
     Properties:
-      FunctionName: rag-research-worker-itai
+      FunctionName: !Sub rag-research-worker-${StackSuffix}
       CodeUri: ../../lambda/rag/rag-function/
       Handler: research_worker.lambda_handler
       Role: !GetAtt ResearchWorkerRole.Arn
@@ -800,10 +833,10 @@ Resources:
         gyoumu012Project: !Ref CostProjectName
         gyoumu012Component: rag
         gyoumu012Usage: !Ref CostUsage
-        Purpose: itai-rag-research-validation
+        Purpose: !Ref PurposeTag
 
 Outputs:
   ResearchApiUrl:
     Condition: ResearchEnabled
-    Description: itai-only RAG research API URL
+    Description: RAG research API URL of this stack (set it as NEXT_PUBLIC_RESEARCH_API_URL)
     Value: !Sub https://${ResearchApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}
