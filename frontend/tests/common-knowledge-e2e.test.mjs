@@ -23,7 +23,7 @@ async function until(condition) {
 
 // Execute the actual TSX handlers with React state boundaries under test control.
 // HTTP, API validation and the SQLite ledger/working/canonical persistence are real.
-function mount() {
+function mount(testClient) {
   const state = [];
   let index = 0;
   const filename = new URL('../src/components/knowledge/common-knowledge-inbox.tsx', import.meta.url);
@@ -38,7 +38,7 @@ function mount() {
       return [state[slot], (value) => { state[slot] = value; }];
     } };
     if (name === '@/lib/auth-helpers') return { getIdToken: async () => { throw new Error('No real authentication in I1'); } };
-    if (name === '@/lib/common-knowledge.mjs') return client;
+    if (name === '@/lib/common-knowledge.mjs') return testClient;
     return require(name);
   }, compiled, compiled.exports);
   function tree() { index = 0; return compiled.exports.CommonKnowledgeInbox(); }
@@ -67,11 +67,26 @@ function mount() {
   };
 }
 
+// Keep the UI's configured synthetic URL and production guard intact. The
+// injected transport adapts only requests made by this test to the child
+// server's ephemeral loopback port.
+function loopbackTestTransport(serverPort) {
+  const expectedOrigin = 'http://127.0.0.1:8765';
+  return (input, init) => {
+    const url = new URL(input);
+    assert.equal(url.origin, expectedOrigin, 'synthetic client must retain its guarded origin');
+    url.port = String(serverPort);
+    return fetch(url, init);
+  };
+}
+
 test('actual UI handlers complete all three synthetic entry lifecycles over loopback HTTP', { timeout: 120000 }, async () => {
   const data = await mkdtemp(path.join(tmpdir(), 'common-knowledge-ui-'));
   const oldEnv = { ...process.env };
   const oldWindow = globalThis.window;
   let child;
+  let processDone = false;
+  let childClosed;
   try {
     process.env.NODE_ENV = 'development';
     process.env.NEXT_PUBLIC_COMMON_KNOWLEDGE_SYNTHETIC = 'true';
@@ -79,14 +94,20 @@ test('actual UI handlers complete all three synthetic entry lifecycles over loop
     globalThis.window = { location: { hostname: 'localhost' } };
     const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
     child = spawn(python, ['-X', 'utf8', path.join(ROOT, 'scripts/knowledge/run-common-knowledge-local.py'),
-      '--enable-synthetic', '--data-dir', data], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      '--enable-synthetic', '--data-dir', data, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    childClosed = new Promise((resolve) => child.once('close', () => { processDone = true; resolve(); }));
     let output = '';
     child.stdout.on('data', (value) => { output += value; });
     child.stderr.on('data', (value) => { output += value; });
     child.on('error', (error) => { output += error.message; });
-    await until(() => output.includes('persistent local ledger ready.') || child.exitCode !== null);
-    assert.equal(child.exitCode, null, output);
-    const ui = mount();
+    await until(() => output.includes('persistent local ledger ready.') || processDone);
+    assert.ok(!processDone, output);
+    const boundPort = Number(output.match(/Synthetic I1 only: http:\/\/127\.0\.0\.1:(\d+);/)?.[1]);
+    assert.ok(boundPort > 0, `Could not find ephemeral server port in: ${output}`);
+    const testTransport = loopbackTestTransport(boundPort);
+    const ui = mount({ ...client, requestKnowledge: (options) => client.requestKnowledge({
+      ...options, fetchImpl: testTransport,
+    }) });
     for (const [index, type] of ['field_report', 'unknown_term', 'correction'].entries()) {
       ui.select('合成の操作者', 'contributor');
       ui.select('候補の種類', type);
@@ -118,7 +139,7 @@ test('actual UI handlers complete all three synthetic entry lifecycles over loop
       await ui.click('公開版を毎回確認して読む');
       assert.match(ui.text(), /架空機種A・改訂1の説明/);
       const read = await client.requestKnowledge({ baseUrl: 'http://127.0.0.1:8765',
-        token: 'synthetic-agent', actor: 'agent', path: `/published/${cardId}` });
+        token: 'synthetic-agent', actor: 'agent', path: `/published/${cardId}`, fetchImpl: testTransport });
       assert.ok(ui.text().includes(read.rawSha256));
       ui.select('合成の操作者', 'publisher');
       await ui.click('公開を停止');
@@ -129,9 +150,9 @@ test('actual UI handlers complete all three synthetic entry lifecycles over loop
       assert.ok(!ui.text().includes(read.rawSha256));
     }
   } finally {
-    if (child && child.exitCode === null) {
+    if (child && !processDone) {
       child.kill();
-      await new Promise((resolve) => child.once('exit', resolve));
+      await childClosed;
     }
     process.env = oldEnv;
     globalThis.window = oldWindow;
