@@ -77,6 +77,9 @@ related-code: infrastructure/, lambda/rag/, lambda/chat/, lambda/metrics/, lambd
   retrievalTrace?: object;  // 検索の分析用。利用者向け API（GET .../messages）と CloudWatch には出さない
                             // 検索試行・候補（上位 30）と選ばれなかった理由・AI に渡した抜粋（1 件 1,200 字まで）・生成のトークン数と時間・requestId
                             // 項目が 400 KB に近づくと抜粋を落として truncatedTrace=true。保存に失敗したらトレースなしで保存し直す
+  // --- 2026-11-26 送信ごとの ID（assistant のみ。#255。develop マージ・SAM デプロイ前）---
+  clientRequestId?: string; // 画面が送信ごとに作る UUID。POST /rag/query・/rag/query/stream の要求の値を、検証のうえ回答の行に保存する
+                            // 504 や通信の途切れの後、画面が「この送信の回答」を履歴から見分けるのに使う。キー・認可には使わない
   deleted?: boolean;        // 論理削除
   ttl: number;              // TTL（保存時から約60日。Stream→S3 で保全）
 }

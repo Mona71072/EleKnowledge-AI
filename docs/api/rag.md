@@ -21,7 +21,7 @@ related-code: lambda/rag/, frontend/src/app/chat/
 
 ## POST /rag/query
 
-> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合
+> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`clientRequestId` は 2026-11-26 に app.py と単体テスト（`tests/unit/test_rag_client_request_id.py`）で照合（develop マージ・SAM デプロイ前）
 
 RAGクエリ実行
 
@@ -32,10 +32,18 @@ RAGクエリ実行
   "userId": "user_xxxxx",
   "query": "火災管制運転の動作は？",
   "mode": "normal",
+  "clientRequestId": "0f8fad5b-d9cb-469f-a165-70867728950e",
   "filters": { "category": "spec", "modelType": "AXIEZ" }
 }
 ```
 
+- `clientRequestId`（任意。2026-11-26 追加、#255。develop マージ・SAM デプロイ前）: 画面が送信ごとに作る ID（`crypto.randomUUID()`）。形は UUID（じっくり調べるの API の `clientRequestId` と同じ）。
+  - 文字列でない値・UUID でない形は **400** `ValidationError`（`clientRequestId must be a UUID`）。省略・`null` は従来どおり受け付ける（古い画面との互換）。
+  - サーバーはこの値を、その要求の **assistant の行** に `clientRequestId` として保存する（回答・該当なし・聞き返し・ノウハウだけの回答のすべて。user の行には付けない。送られたままの文字で保存する）。応答の本文には含めない。
+  - クライアントが決める値なので、認可や行の特定（キー）には使わない。`userId` は従来どおり JWT から取る。
+  - 用途: API Gateway の 29 秒の上限（504）や通信の途切れの後、画面は `GET /chat/sessions/{sessionId}/messages` を読み直し、同じ `clientRequestId` を持つ assistant の行がある時だけ「回答が届いた」とみなす。履歴の順序や質問の文面では照合しない（二つの要求の書き込みが交差して「質問 A → 質問 B → A への回答」の順に保存されることがあるため）。画面は 504 の後に同じ質問を自動で送り直さない。
+  - ストリーミングの経路（`POST /rag/query/stream`）でも同じ項目・同じ検証・同じ保存。
+  - 配備の順番: Lambda（同期とストリーミングの両方）が先、画面が後。画面が先だと、古い Lambda は値を保存しないので、読み直しは回答を見つけられず「開き直して確認」の案内になる（要求そのものは失敗しない）。
 - `mode`: `normal`（標準 RAG）| `spec`（仕様確認モード。非推奨）| `law`（法令モード）。省略・`null`・空文字（`""`）の場合は `normal` として扱う。実装 [app.py](../../lambda/rag/rag-function/app.py) 参照。
   - 上記の受理値・正規化対象以外の値（数値・真偽値・配列・オブジェクト等を含む）は **400** `ValidationError`（`Unsupported RAG mode`）。
   - `law` は開発環境で機能フラグと法令 KB が設定されているときだけ使える。無効のときは **403** `FeatureUnavailable`（`法令モードは利用できません`）。

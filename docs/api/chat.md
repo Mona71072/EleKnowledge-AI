@@ -39,9 +39,11 @@ related-code: lambda/chat/, frontend/src/app/chat/, frontend/src/app/admin/failu
 
 ## GET /chat/sessions/{sessionId}/messages
 
-> 最終検証: 2026-11-12 — PR #209 の `get_session_messages` と照合（未デプロイ）
+> 最終検証: 2026-11-26 — `get_session_messages` と照合（`retrievalTrace` の除外は PR #209、`clientRequestId` は #255。どちらも未デプロイ）
 
 メッセージ一覧。各メッセージに `retrievalTrace`（検索トレース）は**含めない**（サーバー側で除外。管理者が呼んでも同じ）。
+
+assistant の行に `clientRequestId` があれば、そのまま返す（2026-11-26 追加、#255）。`POST /rag/query`・`POST /rag/query/stream` の要求で画面が送った ID で、画面は 504 や通信の途切れの後、同じ ID の回答の行があるかを見て読み直す（[rag.md](rag.md) の `clientRequestId`）。この項目が入る前に保存された行と、ID を送らない経路の行には無い。所有者の確認（JWT 由来の `userId`。他人の会話は 404、管理者は読み取りのみ）は変わらない。
 
 ## DELETE /chat/sessions/{sessionId}
 論理削除（`deleted` フラグ。TTL と Stream→S3 アーカイブで保全）
