@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { startWebServer, stopWebServer, waitForWeb } from './web-server-process.mjs';
 
 const HOST = '127.0.0.1';
 const FRONTEND_DIRECTORY = fileURLToPath(new URL('../..', import.meta.url));
@@ -232,26 +232,6 @@ async function availablePort() {
   return port;
 }
 
-async function waitForWeb(url) {
-  const deadline = Date.now() + 90_000;
-  while (Date.now() < deadline) {
-    if (web.exitCode !== null) throw new Error(`Next.js exited early (${web.exitCode})`);
-    try {
-      const response = await fetch(url);
-      if (response.ok) return;
-    } catch { /* Wait for Next.js startup. */ }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  throw new Error('Next.js did not become ready within 90 seconds');
-}
-
-async function stop(child) {
-  if (!child || child.exitCode !== null) return;
-  child.kill('SIGTERM');
-  await Promise.race([once(child, 'exit'), new Promise((resolve) => setTimeout(resolve, 5_000))]);
-  if (child.exitCode === null) child.kill('SIGKILL');
-}
-
 async function testFieldMaterialWorkflow(page) {
   await page.clock.setFixedTime('2026-11-17T12:00:00+09:00');
   const field = page.getByRole('region', { name: '現場資料の取り込み' });
@@ -326,7 +306,7 @@ try {
   await once(api, 'listening');
 
   const webPort = await availablePort();
-  web = spawn(
+  web = await startWebServer(
     process.execPath,
     [NEXT_CLI, 'dev', '--turbopack', '--hostname', HOST, '--port', String(webPort)],
     {
@@ -349,7 +329,7 @@ try {
     },
   );
   const baseUrl = `http://${HOST}:${webPort}`;
-  await waitForWeb(`${baseUrl}/knowledge/chat`);
+  await waitForWeb(web, `${baseUrl}/knowledge/chat`);
 
   browser = await chromium.launch({
     headless: true,
@@ -794,7 +774,12 @@ source_refs:
   assert.deepEqual(pageErrors, [], `browser runtime errors: ${pageErrors.join(' | ')}`);
   console.log('PASS: synthetic Senpai and field-material workflows, excerpt-only suggestion, cited draft restore, lane retry, and mobile/desktop viewport.');
 } finally {
-  await browser?.close();
-  await stop(web);
-  if (api?.listening) await new Promise((resolve) => api.close(resolve));
+  try {
+    await browser?.close();
+  } finally {
+    await Promise.all([
+      stopWebServer(web),
+      api?.listening ? new Promise((resolve) => api.close(resolve)) : undefined,
+    ]);
+  }
 }
