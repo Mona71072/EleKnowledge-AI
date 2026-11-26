@@ -42,7 +42,7 @@ RAGクエリ実行
   - サーバーはこの値を、その要求の **assistant の行** に `clientRequestId` として保存する（回答・該当なし・聞き返し・ノウハウだけの回答のすべて。user の行には付けない。送られたままの文字で保存する）。応答の本文には含めない。
   - クライアントが決める値なので、認可や行の特定（キー）には使わない。`userId` は従来どおり JWT から取る。
   - 用途: 回答が画面に届かなかった時、画面は `GET /chat/sessions/{sessionId}/messages` を読み直し、同じ `clientRequestId` を持つ assistant の行がある時だけ「回答が届いた」とみなす。履歴の順序や質問の文面では照合しない（二つの要求の書き込みが交差して「質問 A → 質問 B → A への回答」の順に保存されることがあるため）。画面は同じ質問を自動で送り直さない。
-  - 画面が読み直す条件（2 秒おきに最大 60 秒。その間は同じ会話で次の質問を送れない）:
+  - 画面が読み直す条件（2 秒おきに最大 30 回で、およそ 60 秒。確認の通信が返らない時も、全体でおよそ 100 秒以内に打ち切る。その間は同じ会話で次の質問を送れない）:
     - 続きの会話（`sessionId` を付けた送信）で、同期の応答が 504（API Gateway の 29 秒の上限）だった時
     - 続きの会話で、ストリーミングが途中で切れた時・質問が届いたか分からない時。受付のイベントまで届いていれば、新しい会話でもその `sessionId` で読み直す
   - 読み直さない場合:
@@ -210,7 +210,7 @@ CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文�
 
 全行の共通項目: `schemaVersion`（現在 `1`）, `event`, `requestId`（API Gateway のリクエスト ID。アクセスログの `requestId` と同じ値）, `route`（API Gateway の `resourcePath`。パス値は含まない）, `statusCode`（HTTP 応答が決まる前の行は `null`）, `latencyMs`（リクエスト開始からその行を出すまでの経過ミリ秒）, `ragLogicVersion`（SAMの必須パラメータ`RagLogicVersion`から環境変数`RAG_LOGIC_VERSION`へ渡す、検証済みソースのGit SHA）。旧配信や環境変数未設定時の互換フォールバックだけを`unknown`とする。
 
-> 最終検証: 2026-10-14 — `RagLogicVersion`のSAM配線・必須指定・Git SHA形式をテンプレートと単体テストで照合。AWS未反映。
+> 最終検証: 2026-10-14 — `RagLogicVersion`のSAM配線・必須指定・Git SHA形式をテンプレートと単体テストで照合。AWS未反映。 `rag_request` の `clientRequestId`・`firstAnswerDeltaMs` は 2026-11-26 に `telemetry.py` と単体テストで照合（develop マージ・SAM デプロイ前）。
 
 `errorFingerprint` は `rag_error` に付く。段階（`stage`）・例外の型（`exceptionClass`）・エラーコードを `|` で連結した文字列の SHA-256 の先頭 16 文字。鍵は使わず、例外の文面・ID・本文は入力に含めないため、同一原因なら文面が違っても同じ値になる。
 

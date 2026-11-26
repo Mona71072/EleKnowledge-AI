@@ -226,7 +226,7 @@ assistant の行に `clientRequestId` があれば、そのまま返す（2026-1
 
 > 最終検証: 2026-11-26 — `lambda/chat/chat-management/app.py` の `validate_client_timing`・`log_client_timing` と単体テスト（`tests/unit/test_chat_client_timing.py`）、`phase2-template.yaml` の経路と照合。develop マージ・SAM デプロイ前。実環境（API Gateway・CloudWatch）では未確認
 
-画面で測った回答の表示時間を 1 件受け取り、構造化ログに 1 行出す（#255。設計 [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md) §6.5「計測の起点と終点」）。DynamoDB には書かない。SLO を、利用者が画面で待つ時間で判定するための記録。
+画面で測った回答の表示時間を 1 件受け取り、構造化ログに 1 行出す（#255。設計 [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md) §6.5「計測の起点と終点」。設計書は #245 で `develop` に入る）。DynamoDB には書かない。SLO を、利用者が画面で待つ時間で判定するための記録。
 
 - 認証: ほかの `/chat/*` と同じ Cognito のオーソライザー。呼び出し元は認証の確認にだけ使い、**ログには出さない**。
 - 画面は、ストリーミングの送信（`POST /rag/query/stream`）1 回につき 1 回だけ送る。既定はオフで、環境変数 `NEXT_PUBLIC_RAG_CLIENT_TIMING=on` の時だけ送る。送信の失敗は握りつぶし、回答の表示に影響させない。
@@ -255,9 +255,9 @@ assistant の行に `clientRequestId` があれば、そのまま返す（2026-1
 | `responseType` | string か null | `pages` / `clarify` / `not_found` / null。省略は null |
 | `hadNotice` | boolean | 定型の注記（`delta` の `kind: "notice"`）があったか。省略は false。null は不可 |
 | `httpStartMs` | 整数か null | HTTP の送信を始めるまで |
-| `acceptedMs` | 整数か null | ① 受付の表示まで（最初の `stage` の `accepted` を画面に出した時点） |
+| `acceptedMs` | 整数か null | ① 受付の表示まで。最初の `stage` の `accepted` を受けた分が、画面に描かれた時点。同じ描画で次の段階（検索の開始など）まで進んでいれば、その表示が出た時点になる（利用者が最初の反応を見た時点） |
 | `firstAnswerTextMs` | 整数か null | ② 生成本文の初文字の表示まで（注記を除く）。聞き返し・該当なしは null |
-| `doneMs` | 整数か null | ③ 全文の表示まで（`done`） |
+| `doneMs` | 整数か null | ③ 全文の表示まで。`done` を受けて全文を画面に描いた時点（応答の接続が閉じた時点ではない） |
 
 - ミリ秒の項目は 0〜600000 の整数。小数（`100.0` を含む）・真偽・文字列・負数・範囲外は 400。測れなかった時点は null。
 - 表に無いキーは読まない（ログにも出さない）。質問文・回答・`sessionId`・`userId` は送らない。
