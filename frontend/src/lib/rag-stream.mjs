@@ -181,29 +181,52 @@ export function createViewTracker(makeId = () => globalThis.crypto.randomUUID())
   };
 }
 
+/** 1 回の確認が時間切れになったことを表す値（応答もエラーも返らない GET を、失敗として次の回へ進むため）。 */
+const STEP_TIMED_OUT = Symbol('step-timed-out');
+
+/**
+ * step と、時間切れの合図（stepDeadline が返す Promise）を競わせる。stepDeadline が無ければ step をそのまま待つ。
+ * 時間切れなら STEP_TIMED_OUT を返す。後から届いた step の結果・失敗は捨てる。
+ */
+function raceStep(step, stepDeadline) {
+  if (!stepDeadline) return step;
+  return Promise.race([step, Promise.resolve(stepDeadline()).then(() => STEP_TIMED_OUT)]);
+}
+
 /**
  * この送信（clientRequestId）への回答が履歴に保存されるのを待ち、見つかったら会話を読み込み直す。
  *
- * - 読み込み直し（reload）が失敗したら、成功とみなさず次の回でやり直す（#255 レビュー ③）
+ * - 読み込み直し（reload）は 'ok' / 'failed' / 'auth' を返す。'failed' なら成功とみなさず次の回でやり直す
+ *   （#255 レビュー ③）。'auth'（認証切れ。画面はログインへ進めている）ならその場で終わる
+ * - 履歴の取得・読み込み直しが応答もエラーも返さないときは、stepDeadline で失敗とみなし次の回へ進む
+ *   （回数の上限が進まず、読み直しが終わらないのを防ぐ）
  * - 待っている間に画面が手放したら（isCurrent が false）、何もせずに終わる
  * - 回数が尽きたら 'gave_up'（呼び出し側が「読み直せなかった」の案内を出す）
+ * - isExpired が true を返したら、回数が残っていても 'gave_up' で終わる（1 回ごとの時間切れが続くと、
+ *   回数 × 時間切れの分だけ長引き、その間ずっと送信欄が止まるのを防ぐ全体の期限）
  *
  * @param {{ clientRequestId: unknown, attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
- *           fetchHistory: () => Promise<unknown>, reload: () => Promise<boolean>,
- *           isAuthError: (err: unknown) => boolean }} options
+ *           fetchHistory: () => Promise<unknown>, reload: () => Promise<'ok' | 'failed' | 'auth'>,
+ *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown>,
+ *           isExpired?: () => boolean }} options
  * @returns {Promise<'recovered' | 'gave_up' | 'left' | 'auth'>}
  */
 export async function recoverSavedAnswer({
-  clientRequestId, attempts, wait, isCurrent, fetchHistory, reload, isAuthError,
+  clientRequestId, attempts, wait, isCurrent, fetchHistory, reload, isAuthError, stepDeadline, isExpired,
 }) {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     await wait();
     if (!isCurrent()) return 'left';
+    if (isExpired?.()) break;
     try {
-      const savedMessages = await fetchHistory();
+      const savedMessages = await raceStep(fetchHistory(), stepDeadline);
       if (!isCurrent()) return 'left';
-      if (hasSavedAnswerFor(savedMessages, clientRequestId) && await reload()) return 'recovered';
-      // 回答がまだ無い・読み込み直しが失敗した: 次の回で読み直す
+      if (savedMessages !== STEP_TIMED_OUT && hasSavedAnswerFor(savedMessages, clientRequestId)) {
+        const reloaded = await raceStep(reload(), stepDeadline);
+        if (reloaded === 'ok') return 'recovered';
+        if (reloaded === 'auth') return 'auth';
+      }
+      // 回答がまだ無い・時間切れ・読み込み直しが失敗した: 次の回で読み直す
     } catch (err) {
       if (isAuthError(err)) return 'auth';
       // 一時的な失敗は次の回で読み直す
@@ -213,48 +236,57 @@ export async function recoverSavedAnswer({
 }
 
 /**
- * 新しい会話の回答が画面に届かなかったとき、会話の一覧を、新しい会話が出るまで読み込み直す（#255 レビュー ④）。
+ * 新しい会話の回答が画面に届かなかったとき、会話の一覧を一定の間確かめ直す（#255 レビュー ④）。
  *
- * 新しい会話の ID は画面に無いので、どの会話かは当てにいかない。読み直しを始めた時の一覧に無かった会話が
- * 出たら、画面の一覧を 1 回だけ新しくして終わる（毎回画面の一覧を読み込み直すと「読み込み中」がちらつくため、
- * 途中の確認は listSessionIds で一覧の ID だけを見る）。
+ * 新しい会話の ID は画面に無いので、どの会話かは当てにいかない。確認のたびに、それまでに見た一覧に無かった
+ * 会話が出たら画面の一覧を新しくし、見た会話に加えて、期限まで確認を続ける（別のタブで作った会話が先に出ても、
+ * 今回の会話が後から出たときに拾うため）。途中の確認は listSessionIds で一覧の ID だけを見る
+ * （毎回画面の一覧を読み込み直すと「読み込み中」がちらつくため）。
  *
  * @param {{ attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
  *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<unknown>,
- *           isAuthError: (err: unknown) => boolean }} options
- * @returns {Promise<'refreshed' | 'gave_up' | 'left' | 'auth'>}
+ *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown> }} options
+ * @returns {Promise<{ outcome: 'finished' | 'left' | 'auth', refreshes: number }>}
+ *   finished は期限まで確かめ終えた、left は画面が別の会話へ移った、auth は認証切れ。
+ *   refreshes は画面の一覧を新しくした回数（すぐの 1 回を含む）
  */
-export async function refreshSessionsUntilNew({
-  attempts, wait, isCurrent, listSessionIds, refresh, isAuthError,
+export async function refreshSessionsWhileWaiting({
+  attempts, wait, isCurrent, listSessionIds, refresh, isAuthError, stepDeadline,
 }) {
-  let baseline = null;
+  let seen = null;
+  let refreshes = 0;
   const readIds = async () => {
-    const ids = await listSessionIds();
+    const ids = await raceStep(listSessionIds(), stepDeadline);
+    if (ids === STEP_TIMED_OUT) throw new Error('session list timed out');
     return Array.isArray(ids) ? ids : [];
   };
+  const refreshList = async () => {
+    refreshes += 1;
+    await raceStep(refresh(), stepDeadline);
+  };
   try {
-    baseline = new Set(await readIds());
+    seen = new Set(await readIds());
   } catch (err) {
-    if (isAuthError(err)) return 'auth';
+    if (isAuthError(err)) return { outcome: 'auth', refreshes };
   }
-  await refresh(); // すぐ 1 回は画面の一覧を新しくする（それまでに保存されていれば、ここで出る）
+  await refreshList(); // すぐ 1 回は画面の一覧を新しくする（それまでに保存されていれば、ここで出る）
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     await wait();
-    if (!isCurrent()) return 'left';
+    if (!isCurrent()) return { outcome: 'left', refreshes };
     try {
       const ids = await readIds();
-      if (!isCurrent()) return 'left';
-      if (baseline === null) {
-        baseline = new Set(ids); // 最初の確認が失敗していたときは、ここから数える
-      } else if (ids.some((id) => !baseline.has(id))) {
-        await refresh();
-        return 'refreshed';
+      if (!isCurrent()) return { outcome: 'left', refreshes };
+      if (seen === null) {
+        seen = new Set(ids); // 最初の確認が失敗していたときは、ここから数える
+      } else if (ids.some((id) => !seen.has(id))) {
+        for (const id of ids) seen.add(id);
+        await refreshList();
       }
     } catch (err) {
-      if (isAuthError(err)) return 'auth';
+      if (isAuthError(err)) return { outcome: 'auth', refreshes };
     }
   }
-  return isCurrent() ? 'gave_up' : 'left';
+  return { outcome: isCurrent() ? 'finished' : 'left', refreshes };
 }
 
 /** API Gateway が統合の制限時間（29 秒）で返す応答か。このとき Lambda は止まらず、回答は保存される。 */

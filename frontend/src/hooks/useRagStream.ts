@@ -6,8 +6,11 @@ import type { ChatMode, Message } from '@/types/chat';
 import {
   createViewTracker, initialStreamState, isGatewayTimeout, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped,
   markTimedOut, markUnconfirmed,
-  readRagStream, recoverSavedAnswer, reduceStreamEvent, refreshSessionsUntilNew, streamMessagePatch,
+  readRagStream, recoverSavedAnswer, reduceStreamEvent, refreshSessionsWhileWaiting, streamMessagePatch,
+  type SessionLoadResult,
 } from '@/lib/rag-stream.mjs';
+
+export type { SessionLoadResult };
 
 // 途切れた回答を履歴から読み直す間隔と回数（2 秒おきに最大 60 秒）
 const RECOVERY_INTERVAL_MS = 2000;
@@ -15,6 +18,12 @@ const RECOVERY_ATTEMPTS = 30;
 // 新しい会話の回答が届かなかったとき、会話の一覧を確かめ直す間隔と回数（5 秒おきに最大 60 秒）
 const SESSION_LIST_REFRESH_INTERVAL_MS = 5000;
 const SESSION_LIST_REFRESH_ATTEMPTS = 12;
+// hook が自分で出す GET（履歴・会話一覧の ID）の上限。応答もエラーも返らないとき、読み直しが止まらないようにする
+const REQUEST_TIMEOUT_MS = 10000;
+// 1 回の確認（GET・画面に出すための読み込み直し）を失敗とみなすまでの時間。axios の上限より少し長くする
+const STEP_TIMEOUT_MS = 12000;
+// 読み直し全体の期限。確認が毎回時間切れになっても、ここで「読み直せなかった」に替えて送信欄を戻す
+const RECOVERY_TOTAL_LIMIT_MS = 90000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -31,8 +40,11 @@ export interface RagStreamOptions {
   getAuthToken: () => Promise<string>;
   handleAuthenticationError: (err: unknown) => boolean;
   fetchSessions: (mode?: ChatMode) => Promise<void>;
-  /** 会話を読み込み直す。画面へ反映できたら true（失敗は自分でエラーを出して false） */
-  fetchSessionMessages: (sessionId: string, mode?: ChatMode) => Promise<boolean>;
+  /**
+   * 会話を読み込み直す。画面へ反映できたら 'ok'、反映しなかったら 'failed'（失敗・後の呼び出しに追い越された）、
+   * 認証切れは 'auth'（画面がログインへ進める）。fromRecovery が true なら、一時的な失敗でもエラーを出さない
+   */
+  fetchSessionMessages: (sessionId: string, mode?: ChatMode, fromRecovery?: boolean) => Promise<SessionLoadResult>;
   /** 質問から読み取った機種が届いたとき（未選択なら「機種」に入れる処理は画面側が持つ） */
   onModelFromQuestion: (model: unknown) => void;
 }
@@ -87,6 +99,7 @@ export function useRagStream(options: RagStreamOptions) {
   ): Promise<boolean> => {
     recoveryRef.current = runId;
     setRecovering(true);
+    const startedAt = performance.now();
     try {
       const outcome = await recoverSavedAnswer({
         clientRequestId,
@@ -97,24 +110,28 @@ export function useRagStream(options: RagStreamOptions) {
           const token = await options.getAuthToken();
           const response = await axios.get(`${options.chatApiUrl}/chat/sessions/${sessionId}/messages`, {
             params: { mode },
+            timeout: REQUEST_TIMEOUT_MS,
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           });
           return response.data.messages;
         },
         reload: async () => {
-          let pending: Promise<boolean>;
+          let pending: Promise<SessionLoadResult>;
           ownReloadRef.current = true;
           try {
-            // fetchSessionMessages は、最初の await より前に detachStream を呼ぶ。その呼び出しだけを読み直し自身のものとみなす
-            pending = options.fetchSessionMessages(sessionId, mode);
+            // fetchSessionMessages は、最初の await より前に detachStream を呼ぶ。その呼び出しだけを読み直し自身のものとみなす。
+            // 途中の一時的な失敗ではエラーを出さない（回数を使い切ったときの「読み直せなかった」の案内に任せる）
+            pending = options.fetchSessionMessages(sessionId, mode, true);
           } finally {
             ownReloadRef.current = false;
           }
           const reloaded = await pending;
-          if (reloaded) void options.fetchSessions(mode);
+          if (reloaded === 'ok') void options.fetchSessions(mode);
           return reloaded;
         },
         isAuthError: options.handleAuthenticationError,
+        stepDeadline: () => sleep(STEP_TIMEOUT_MS),
+        isExpired: () => performance.now() - startedAt > RECOVERY_TOTAL_LIMIT_MS,
       });
       return outcome !== 'gave_up';
     } finally {
@@ -126,12 +143,12 @@ export function useRagStream(options: RagStreamOptions) {
   };
 
   /**
-   * 新しい会話の回答が画面に届かなかったとき（会話の ID が画面に無い）。会話の一覧を、新しい会話が出るまで
-   * 一定の間確かめ直す。画面を別の会話へ移したら止める（#255 レビュー ④）。
+   * 新しい会話の回答が画面に届かなかったとき（会話の ID が画面に無い）。会話の一覧を一定の間確かめ直し、
+   * 新しい会話が出るたびに画面の一覧を新しくする。画面を別の会話へ移したら止める（#255 レビュー ④）。
    */
   const refreshSessionList = async (mode: ChatMode) => {
     const generation = view.generation();
-    await refreshSessionsUntilNew({
+    await refreshSessionsWhileWaiting({
       attempts: SESSION_LIST_REFRESH_ATTEMPTS,
       wait: () => sleep(SESSION_LIST_REFRESH_INTERVAL_MS),
       isCurrent: () => view.generation() === generation,
@@ -139,6 +156,7 @@ export function useRagStream(options: RagStreamOptions) {
         const token = await options.getAuthToken();
         const response = await axios.get(`${options.chatApiUrl}/chat/sessions`, {
           params: { mode },
+          timeout: REQUEST_TIMEOUT_MS,
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         });
         const sessions: unknown[] = Array.isArray(response.data?.sessions) ? response.data.sessions : [];
@@ -146,6 +164,7 @@ export function useRagStream(options: RagStreamOptions) {
       },
       refresh: () => options.fetchSessions(mode),
       isAuthError: options.handleAuthenticationError,
+      stepDeadline: () => sleep(STEP_TIMEOUT_MS),
     });
   };
 

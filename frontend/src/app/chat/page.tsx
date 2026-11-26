@@ -39,7 +39,7 @@ import {
 } from '@/lib/chat-failures';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
-import { useRagStream } from '@/hooks/useRagStream';
+import { useRagStream, type SessionLoadResult } from '@/hooks/useRagStream';
 
 interface ToastState {
   message: string;
@@ -71,6 +71,7 @@ export default function ChatPage() {
   const [researchRateLimited, setResearchRateLimited] = useState(false);
   const researchPollerRef = useRef<JobPoller | null>(null);
   const loginRedirectedRef = useRef(false);
+  const sessionLoadRef = useRef(0); // fetchSessionMessages の呼び出しの通し番号。最後に呼ばれたものだけを画面に出す（#255）
   const pendingResearchRequestRef = useRef<{
     query: string;
     sessionId: string | null;
@@ -405,7 +406,7 @@ export default function ChatPage() {
   } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError,
-    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode) => fetchSessionMessages(id, mode),
+    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode, fromRecovery) => fetchSessionMessages(id, mode, fromRecovery),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
       if (model) {
@@ -484,7 +485,8 @@ export default function ChatPage() {
     }
   };
 
-  const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode): Promise<boolean> => {
+  const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode, fromRecovery = false): Promise<SessionLoadResult> => {
+    const call = (sessionLoadRef.current += 1);
     try {
       detachStream();
       researchPollerRef.current?.stopAll();
@@ -499,6 +501,7 @@ export default function ChatPage() {
           'Content-Type': 'application/json'
         }
       });
+      if (call !== sessionLoadRef.current) return 'failed'; // 後から開いた会話に追い越された。画面は書き換えない
       // 履歴の行を時刻順に並べ、ID の無い行に画面用の ID を付ける（F21）
       const normalizedMessages = historyToMessages(response.data.messages, sessionId);
       setMessages(normalizedMessages);
@@ -509,12 +512,13 @@ export default function ChatPage() {
       setCurrentSession(sessionId);
       setReadOnlySession(Boolean(response.data.readOnly));
       if (!response.data.readOnly && mode === 'normal') void resumeResearchJob(sessionId);
-      return true;
+      return 'ok';
     } catch (err) {
-      if (handleAuthenticationError(err)) return false;
+      if (call !== sessionLoadRef.current) return 'failed';
+      if (handleAuthenticationError(err)) return 'auth';
       console.error('Error fetching messages');
-      setError('メッセージ取得に失敗しました');
-      return false;
+      if (!fromRecovery) setError('メッセージ取得に失敗しました'); // 読み直しの途中の失敗は、回数を使い切った時の案内に任せる
+      return 'failed';
     }
   };
 

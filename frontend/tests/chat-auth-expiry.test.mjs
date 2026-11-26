@@ -54,6 +54,8 @@ function setup() {
     recoverTimedOut: () => false,
     // 読み直し中（useRagStream の recovering）は送らせない。既定は読み直していない
     recovering: false,
+    // fetchSessionMessages の呼び出しの通し番号（最後に呼ばれたものだけを画面に出す）
+    sessionLoadRef: { current: 0 },
   };
   // 送信ごとの ID は useRagStream の issueRequestId が作る（送信の時点の画面と対で覚える。#255 レビュー ①）
   context.issueRequestId = () => context.crypto.randomUUID();
@@ -223,8 +225,8 @@ test('② 送信欄は、読み直している間も送信中と同じく止ま�
   assert.match(source, /<ChatComposer[\s\S]*?loading=\{loading \|\| recovering\}/u);
 });
 
-test('③ fetchSessionMessages は、画面へ反映できたら true、取得に失敗したら false を返す。detachStream は最初の await より前に呼ぶ', async () => {
-  for (const [status, expected] of [[200, true], [500, false], [401, false]]) {
+test('③ fetchSessionMessages は、画面へ反映できたら ok、取得に失敗したら failed、認証切れなら auth を返す。detachStream は最初の await より前に呼ぶ', async () => {
+  for (const [status, expected] of [[200, 'ok'], [500, 'failed'], [401, 'auth']]) {
     const { context, events } = setup();
     let detached = 0;
     context.detachStream = () => { detached += 1; };
@@ -246,8 +248,91 @@ test('③ fetchSessionMessages は、画面へ反映できたら true、取得�
     // 読み直し（useRagStream）は、この同期の呼び出しを自分の読み込み直しとして見分ける
     assert.equal(detached, 1, String(status));
     assert.equal(await pending, expected, String(status));
-    if (expected) assert.equal(shown[0].id, 'a1');
+    if (expected === 'ok') assert.equal(shown[0].id, 'a1');
     else assert.equal(shown, null);
-    assert.equal(events.errors.length > 0, !expected, String(status));
+    assert.equal(events.errors.length > 0, expected !== 'ok', String(status));
   }
+});
+
+function sessionLoadContext() {
+  const { context, events } = setup();
+  context.detachStream = () => {};
+  context.shown = [];
+  context.setMessages = (value) => context.shown.push(Array.from(value, (m) => m.id));
+  context.setStreamingMessages = () => {};
+  context.setStreamingMessageId = () => {};
+  context.setCurrentSession = (id) => { context.current = id; };
+  context.setReadOnlySession = () => {};
+  context.resumeResearchJob = async () => {};
+  return { context, events };
+}
+
+test('続き 1: 会話 A の読み込み直しを待つ間に会話 B を開き、B が先に返っても、後から返った A で画面を B から A に戻さない', async () => {
+  const { context, events } = sessionLoadContext();
+  const pending = {};
+  context.axios = {
+    isAxiosError: axios.isAxiosError,
+    get: (url) => new Promise((resolve) => {
+      const sessionId = url.split('/').at(-2);
+      pending[sessionId] = () => resolve({ data: { messages: [{ messageId: `${sessionId}-answer`, role: 'assistant', content: '回答', timestamp: '2026-11-26T00:00:00Z' }] } });
+    }),
+  };
+  const fetchSessionMessages = compile(findVariable('fetchSessionMessages'), context);
+  const loadA = fetchSessionMessages('A', 'normal', true); // 読み直しが回答を見つけて A を読み込み直す
+  const loadB = fetchSessionMessages('B', 'normal'); // その間に利用者が B を開く
+  await new Promise((resolve) => setImmediate(resolve));
+  pending.B();
+  assert.equal(await loadB, 'ok');
+  pending.A();
+  assert.equal(await loadA, 'failed'); // 追い越された。読み直しは「反映できなかった」と読み、次の回で left になる
+  assert.deepEqual(context.shown, [['B-answer']]);
+  assert.equal(context.current, 'B');
+  assert.deepEqual(events.errors, []);
+});
+
+test('続き 1: 追い越された読み込みが失敗しても、エラーを出さない（画面は後から開いた会話のもの）', async () => {
+  const { context, events } = sessionLoadContext();
+  const pending = {};
+  context.axios = {
+    isAxiosError: axios.isAxiosError,
+    get: (url) => new Promise((resolve, reject) => {
+      const sessionId = url.split('/').at(-2);
+      pending[sessionId] = sessionId === 'A'
+        ? () => reject(Object.assign(new axios.AxiosError('failed'), { response: { status: 500 } }))
+        : () => resolve({ data: { messages: [] } });
+    }),
+  };
+  const fetchSessionMessages = compile(findVariable('fetchSessionMessages'), context);
+  const loadA = fetchSessionMessages('A', 'normal');
+  const loadB = fetchSessionMessages('B', 'normal');
+  await new Promise((resolve) => setImmediate(resolve));
+  pending.B();
+  pending.A();
+  assert.equal(await loadB, 'ok');
+  assert.equal(await loadA, 'failed');
+  assert.deepEqual(events.errors, []);
+});
+
+test('続き 4: 読み直しからの読み込み直しの一時的な失敗（500）ではエラーを出さず、利用者が自分で開いた時の失敗は今までどおり出す', async () => {
+  for (const fromRecovery of [true, false]) {
+    const { context, events } = sessionLoadContext();
+    context.axios = {
+      isAxiosError: axios.isAxiosError,
+      get: async () => { throw Object.assign(new axios.AxiosError('failed'), { response: { status: 500 } }); },
+    };
+    const result = await compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal', fromRecovery);
+    assert.equal(result, 'failed');
+    assert.deepEqual(events.errors, fromRecovery ? [] : ['メッセージ取得に失敗しました']);
+  }
+});
+
+test('続き 4: 読み直しからの読み込み直しでも、認証切れ（401）は auth を返してログインへ進める', async () => {
+  const { context, events } = sessionLoadContext();
+  context.axios = {
+    isAxiosError: axios.isAxiosError,
+    get: async () => { throw Object.assign(new axios.AxiosError('Unauthorized'), { response: { status: 401 } }); },
+  };
+  const result = await compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal', true);
+  assert.equal(result, 'auth');
+  assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
 });

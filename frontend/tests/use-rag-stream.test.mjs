@@ -23,8 +23,10 @@ async function settle(rounds = 400) {
 /**
  * フックを 1 回呼び、状態の変化（setter の呼び出し）を記録する。
  * get(url) は axios.get の代わり。fetchSessionMessages は画面と同じく、最初に detachStream を呼ぶ。
+ * reloadResults は読み込み直しの結果（'ok' / 'failed' / 'auth'、または結果を返す関数）を呼ばれた順に並べる。
+ * 待ち時間のうち 1 回の確認の時間切れ（12 秒）は自動では進めず、fireSlowTimers() で進める。
  */
-function loadHook({ get, reloadResults = [true], currentSession = 'session-A', readRagStream } = {}) {
+function loadHook({ get, reloadResults = ['ok'], currentSession = 'session-A', readRagStream } = {}) {
   const slots = [];
   const react = {
     useState(init) {
@@ -34,14 +36,18 @@ function loadHook({ get, reloadResults = [true], currentSession = 'session-A', r
     },
     useRef: (value) => ({ current: value }),
   };
-  const calls = { get: [], reloads: [], sessions: 0, errors: [] };
-  const axios = { __esModule: true, default: { get: async (url, config) => { calls.get.push(url); return get(url, config); } } };
+  const calls = { get: [], configs: [], reloads: [], reloadArgs: [], sessions: 0, errors: [] };
+  const axios = {
+    __esModule: true,
+    default: { get: async (url, config) => { calls.get.push(url); calls.configs.push(config); return get(url, config); } },
+  };
+  const slowTimers = [];
   const lib = readRagStream ? { ...ragStream, readRagStream } : ragStream;
   const moduleObject = { exports: {} };
   const context = {
     module: moduleObject, exports: moduleObject.exports,
     require: (name) => ({ react, axios, '@/lib/rag-stream.mjs': lib })[name],
-    setTimeout: (fn) => setImmediate(fn),
+    setTimeout: (fn, ms) => { if (ms >= 10000) slowTimers.push(fn); else setImmediate(fn); },
     crypto: globalThis.crypto, performance, requestAnimationFrame: (fn) => setImmediate(fn), cancelAnimationFrame() {},
     AbortController, Error,
   };
@@ -56,18 +62,22 @@ function loadHook({ get, reloadResults = [true], currentSession = 'session-A', r
     getAuthToken: async () => 'synthetic-token',
     handleAuthenticationError: (err) => err?.status === 401,
     fetchSessions: async () => { calls.sessions += 1; },
-    fetchSessionMessages: (sessionId) => {
+    fetchSessionMessages: (sessionId, _mode, fromRecovery) => {
       hook.detachStream(); // 画面の fetchSessionMessages と同じく、最初の await より前に呼ぶ
       calls.reloads.push(sessionId);
-      const ok = reloadResults[Math.min(calls.reloads.length - 1, reloadResults.length - 1)];
-      if (ok) messages = [{ id: 'u1', role: 'user', content: '質問 A' }, { id: 'a1', role: 'assistant', content: '保存された回答' }];
-      return Promise.resolve(ok);
+      calls.reloadArgs.push(fromRecovery);
+      const planned = reloadResults[Math.min(calls.reloads.length - 1, reloadResults.length - 1)];
+      return Promise.resolve(typeof planned === 'function' ? planned(hook) : planned).then((result) => {
+        if (result === 'ok') messages = [{ id: 'u1', role: 'user', content: '質問 A' }, { id: 'a1', role: 'assistant', content: '保存された回答' }];
+        return result;
+      });
     },
     onModelFromQuestion() {},
   };
   hook = moduleObject.exports.useRagStream(options);
   // useState の順: streamActive, recovering, 画面の世代
-  return { hook, calls, recovering: slots[1], notices: () => Array.from(messages, (m) => m.stream?.notice).filter(Boolean), messages: () => messages };
+  const fireSlowTimers = () => { for (const fn of slowTimers.splice(0)) fn(); };
+  return { hook, calls, fireSlowTimers, recovering: slots[1], notices: () => Array.from(messages, (m) => m.stream?.notice).filter(Boolean), messages: () => messages };
 }
 
 const answerFor = (id) => ({ data: { messages: [{ role: 'user', content: '質問 A' }, { role: 'assistant', content: '回答', clientRequestId: id }] } });
@@ -163,7 +173,7 @@ test('② ストリーミングの途切れ・受付未確認の読み直しで�
 
 test('③ 回答を見つけた直後の読み込み直しが失敗したら、確認中のまま終わらず次の回でやり直す', async () => {
   let id;
-  const { hook, calls, notices, recovering } = loadHook({ get: async () => answerFor(id), reloadResults: [false, true] });
+  const { hook, calls, notices, recovering } = loadHook({ get: async () => answerFor(id), reloadResults: ['failed', 'ok'] });
   id = hook.issueRequestId();
   hook.recoverTimedOut(504, id);
   await settle();
@@ -174,7 +184,7 @@ test('③ 回答を見つけた直後の読み込み直しが失敗したら、�
 
 test('③ 読み込み直しが最後まで失敗したら、「確認しています」を「読み直せなかった」の案内に替える', async () => {
   let id;
-  const { hook, calls, notices, recovering } = loadHook({ get: async () => answerFor(id), reloadResults: [false] });
+  const { hook, calls, notices, recovering } = loadHook({ get: async () => answerFor(id), reloadResults: ['failed'] });
   id = hook.issueRequestId();
   hook.recoverTimedOut(504, id);
   await settle(1000);
@@ -183,7 +193,7 @@ test('③ 読み込み直しが最後まで失敗したら、「確認してい�
   assert.equal(recovering.value, false);
 });
 
-test('④ 新しい会話の 504 は、後から一覧に出た会話を拾うまで一覧を確かめ直す（送信は止めない）', async () => {
+test('④ 新しい会話の 504 は、後から一覧に出た会話を拾い、期限まで一覧を確かめ直す（送信は止めない）', async () => {
   let listReads = 0;
   const { hook, calls, notices, recovering } = loadHook({
     currentSession: null,
@@ -197,7 +207,7 @@ test('④ 新しい会話の 504 は、後から一覧に出た会話を拾う�
   // 新しい会話は ID が画面に無いので、案内は最初から「一覧で確かめる」
   assert.deepEqual(notices(), ['回答が画面に届きませんでした。少し待ってから、左の会話一覧に今回の会話があるか確認してください']);
   await settle();
-  assert.equal(listReads, 4);
+  assert.equal(listReads, 13); // 基準の 1 回と、期限までの 12 回（新しい会話が出ても終えない）
   assert.equal(calls.sessions, 2); // すぐの 1 回と、新しい会話が出た時の 1 回
   assert.equal(recovering.history.includes(true), false);
 });
@@ -221,4 +231,92 @@ test('④ 新しい会話の一覧の確かめ直しは、別の会話へ移っ�
     assert.ok(listReads <= stoppedAt + 1, path); // 移った時に読んでいた 1 回を除き、それ以上読まない
     assert.equal(calls.sessions, 1, path);
   }
+});
+
+test('続き 1: 読み直しが画面に出すための GET を待っている間に会話 B を開いたら、A の読み込み直しは反映されず、読み直しは left で終わる', async () => {
+  let id;
+  const { hook, calls, notices, recovering } = loadHook({
+    get: async () => answerFor(id),
+    // A の GET を待つ間に利用者が B を開く（detachStream）。B が先に返り、A は追い越されて画面に出さない
+    reloadResults: [async (current) => { await tick(); current.detachStream(); return 'failed'; }],
+  });
+  id = hook.issueRequestId();
+  hook.recoverTimedOut(504, id);
+  await settle();
+  assert.deepEqual(calls.reloads, ['session-A']); // もう取りに行かない
+  assert.equal(calls.get.length, 1);
+  assert.equal(notices().includes(TIMED_OUT_GAVE_UP), false); // B の画面に「読み直せなかった」を出さない
+  assert.equal(recovering.value, false);
+  assert.equal(calls.sessions, 0);
+});
+
+test('続き 2: 履歴の GET が応答もエラーも返さなくても、時間切れで回数が進み、尽きたら「読み直せなかった」に替わって recovering が false に戻る', async () => {
+  const { hook, calls, notices, recovering, fireSlowTimers } = loadHook({ get: () => new Promise(() => {}) });
+  hook.recoverTimedOut(504, hook.issueRequestId());
+  for (let i = 0; i < 100 && recovering.value; i += 1) {
+    await settle(5);
+    fireSlowTimers();
+  }
+  await settle(5);
+  assert.equal(calls.get.length, 30);
+  assert.deepEqual(notices(), [TIMED_OUT_GAVE_UP]);
+  assert.equal(recovering.value, false);
+  // hook が自分で出す GET には上限を付ける
+  assert.ok(calls.configs.every((config) => config.timeout === 10000));
+});
+
+test('続き 2: 画面に出すための読み込み直しが返らなくても、時間切れで次の回へ進む', async () => {
+  let id;
+  const { hook, calls, recovering, fireSlowTimers } = loadHook({
+    get: async () => answerFor(id),
+    reloadResults: [() => new Promise(() => {}), 'ok'],
+  });
+  id = hook.issueRequestId();
+  hook.recoverTimedOut(504, id);
+  await settle(20);
+  assert.equal(recovering.value, true);
+  fireSlowTimers();
+  await settle();
+  assert.deepEqual(calls.reloads, ['session-A', 'session-A']);
+  assert.equal(recovering.value, false);
+});
+
+test('続き 3: 新しい会話の 504 の後、別のタブの会話 B が先に一覧に出ても確かめ続け、今回の会話 A が出た時にも一覧を新しくする', async () => {
+  let listReads = 0;
+  const lists = [['old'], ['old', 'B'], ['old', 'B'], ['old', 'B', 'A']];
+  const { hook, calls } = loadHook({
+    currentSession: null,
+    get: async () => {
+      const ids = lists[Math.min(listReads, lists.length - 1)];
+      listReads += 1;
+      return { data: { sessions: ids.map((sessionId) => ({ sessionId })) } };
+    },
+  });
+  hook.recoverTimedOut(504, hook.issueRequestId());
+  await settle();
+  assert.equal(calls.sessions, 3); // すぐの 1 回・B が出た時・A が出た時
+  assert.equal(listReads, 13);
+  assert.ok(calls.configs.every((config) => config.timeout === 10000));
+});
+
+test('続き 4: 画面に出すための GET が認証切れなら、読み直しはその場で終わり、もう取りに行かない', async () => {
+  let id;
+  const { hook, calls, notices, recovering } = loadHook({ get: async () => answerFor(id), reloadResults: ['auth'] });
+  id = hook.issueRequestId();
+  hook.recoverTimedOut(504, id);
+  await settle();
+  assert.deepEqual(calls.reloads, ['session-A']);
+  assert.equal(calls.get.length, 1);
+  assert.equal(notices().includes(TIMED_OUT_GAVE_UP), false); // ログインへ進むので「読み直せなかった」は出さない
+  assert.equal(recovering.value, false);
+});
+
+test('続き 4: 読み直しからの読み込み直しは「読み直しからの呼び出し」と伝える（途中の一時的な失敗でエラーを出させない）', async () => {
+  let id;
+  const { hook, calls } = loadHook({ get: async () => answerFor(id), reloadResults: ['failed', 'ok'] });
+  id = hook.issueRequestId();
+  hook.recoverTimedOut(504, id);
+  await settle();
+  assert.deepEqual(calls.reloadArgs, [true, true]);
+  assert.deepEqual(calls.errors, []);
 });

@@ -37,6 +37,8 @@ export declare function markUnconfirmed(state: StreamState): StreamState;
 export declare function markTimedOut(state: StreamState, sessionId?: string | null): StreamState;
 export declare function isGatewayTimeout(status: unknown): boolean;
 export declare function hasSavedAnswerFor(savedMessages: unknown, clientRequestId: unknown): boolean;
+/** 会話の読み込み直しの結果。ok は画面へ反映した、failed は反映しなかった（失敗・後の呼び出しに追い越された）、auth は認証切れ */
+export type SessionLoadResult = 'ok' | 'failed' | 'auth';
 export interface ViewTracker {
   generation(): number;
   advance(): void;
@@ -50,17 +52,20 @@ export declare function recoverSavedAnswer(options: {
   wait: () => Promise<unknown>;
   isCurrent: () => boolean;
   fetchHistory: () => Promise<unknown>;
-  reload: () => Promise<boolean>;
+  reload: () => Promise<SessionLoadResult>;
   isAuthError: (err: unknown) => boolean;
+  stepDeadline?: () => Promise<unknown>;
+  isExpired?: () => boolean;
 }): Promise<'recovered' | 'gave_up' | 'left' | 'auth'>;
-export declare function refreshSessionsUntilNew(options: {
+export declare function refreshSessionsWhileWaiting(options: {
   attempts: number;
   wait: () => Promise<unknown>;
   isCurrent: () => boolean;
   listSessionIds: () => Promise<unknown[]>;
   refresh: () => Promise<unknown>;
   isAuthError: (err: unknown) => boolean;
-}): Promise<'refreshed' | 'gave_up' | 'left' | 'auth'>;
+  stepDeadline?: () => Promise<unknown>;
+}): Promise<{ outcome: 'finished' | 'left' | 'auth'; refreshes: number }>;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
 export declare function streamStatusLabel(state: StreamState, elapsedSeconds?: number): string;
 export declare function streamNotice(state: StreamState, recovering?: boolean): string;
