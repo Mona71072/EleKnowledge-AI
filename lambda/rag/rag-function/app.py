@@ -490,7 +490,9 @@ RAG_SESSION_ID_MAX_LENGTH = 128
 # 画面が送信ごとに作る ID（clientRequestId。crypto.randomUUID の 36 文字）。回答の行に保存し、
 # 画面が 29 秒の上限や通信の途切れの後に「この送信の回答」を履歴から見分けるのに使う（#255）。
 # クライアントが決める値なので、認可や行の特定（キー）には使わない。
-RAG_CLIENT_REQUEST_ID_PATTERN = re.compile(r'[A-Za-z0-9-]{1,64}')
+# 形は UUID に限る。じっくり調べるの API（POST /rag/research）の clientRequestId と同じ名前・同じ形にそろえる。
+RAG_CLIENT_REQUEST_ID_PATTERN = re.compile(
+    r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 # 見出し生成は Claude（既定はチャットと同じ Haiku 4.5 の推論プロファイル）で行う。
 # 失敗・無効時は質問文の切り詰めにフォールバックするため、可用性は落とさない。
 SESSION_TITLE_MODEL_ID = os.environ.get('SESSION_TITLE_MODEL_ID') or BEDROCK_MODEL_ID
@@ -3288,9 +3290,7 @@ def handle_rag_request(event, context, started_at, progress=None):
             not isinstance(client_request_id, str)
             or not RAG_CLIENT_REQUEST_ID_PATTERN.fullmatch(client_request_id)
         ):
-            return validation_error(
-                'clientRequestId must be 1 to 64 letters, digits or hyphens'
-            )
+            return validation_error('clientRequestId must be a UUID')
         if not isinstance(filters, dict):
             return validation_error('filters must be an object')
         category_filter = filters.get('category')

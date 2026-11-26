@@ -131,8 +131,8 @@ export function markTimedOut(state, sessionId = null) {
   return isFinished(state) ? state : { ...state, phase: 'timed_out', sessionId: sessionId || null };
 }
 
-/** 画面が送信ごとに作る要求の ID（clientRequestId）の形。サーバーの検証（英数字とハイフン、64 文字まで）と合わせる。 */
-const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/u;
+/** 画面が送信ごとに作る要求の ID（clientRequestId）の形。サーバーの検証（UUID）と合わせる。 */
+const CLIENT_REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 /**
  * 読み直した履歴に、この送信（clientRequestId）への回答が保存されているか。

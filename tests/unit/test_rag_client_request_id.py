@@ -139,10 +139,11 @@ def test_omitted_id_keeps_the_old_behaviour(rag_app, monkeypatch, table, route):
 
 @pytest.mark.parametrize('route', ['sync', 'stream'])
 @pytest.mark.parametrize('bad', [
-    123, True, ['x'], {'id': 'x'}, '', 'a' * 65, 'abc def', 'abc_def', '<script>', 'ａｂｃ', 'abc\n',
+    123, True, ['x'], {'id': 'x'}, '', 'a', 'a' * 65, 'abc def', 'abc_def', '<script>', 'ａｂｃ', 'abc\n',
+    '12345678-abcd', REQUEST_ID.replace('-', ''), REQUEST_ID + '\n', REQUEST_ID + '0', 'g' + REQUEST_ID[1:],
 ])
 def test_malformed_id_is_a_validation_error(rag_app, monkeypatch, table, route, bad):
-    """形式の誤り（型・長さ・文字種）は 400 ValidationError。途中経過も保存も無い。"""
+    """形式の誤り（型・UUID でない形）は 400 ValidationError。途中経過も保存も無い。"""
     _set_kind(monkeypatch, rag_app, 'pages')
     response, sink = _call(rag_app, route, clientRequestId=bad)
     assert response['statusCode'] == 400
@@ -154,9 +155,12 @@ def test_malformed_id_is_a_validation_error(rag_app, monkeypatch, table, route, 
         assert sink.events == []
 
 
-@pytest.mark.parametrize('good', ['a', 'A' * 64, REQUEST_ID.upper(), '12345678-abcd'])
-def test_letters_digits_and_hyphens_up_to_64_are_accepted(rag_app, monkeypatch, table, good):
-    """英数字とハイフンの 64 文字までは受け付ける。"""
+@pytest.mark.parametrize('good', [REQUEST_ID, REQUEST_ID.upper()])
+def test_a_uuid_is_accepted_and_saved_as_sent(rag_app, monkeypatch, table, good):
+    """UUID は受け付け、送られたままの文字で保存する（画面は自分が送った文字列と比べる）。
+
+    形は、じっくり調べるの API（POST /rag/research）の clientRequestId と同じ UUID にそろえている。
+    """
     _set_kind(monkeypatch, rag_app, 'pages')
     response, _ = _call(rag_app, 'sync', clientRequestId=good)
     assert response['statusCode'] == 200
