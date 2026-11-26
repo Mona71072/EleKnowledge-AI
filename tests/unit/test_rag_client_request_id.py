@@ -26,13 +26,14 @@ class Collector:
         self.events = []
         self.first_event_ms = None
         self.first_delta_ms = None
+        self.first_answer_delta_ms = None
 
     def emit(self, name, data):
         self.events.append((name, data))
 
-    def delta(self, text):
+    def delta(self, text, kind=None):
         if text:
-            self.events.append(('delta', {'text': text}))
+            self.events.append(('delta', {'text': text} if kind is None else {'text': text, 'kind': kind}))
 
 
 @pytest.fixture
@@ -165,3 +166,46 @@ def test_a_uuid_is_accepted_and_saved_as_sent(rag_app, monkeypatch, table, good)
     response, _ = _call(rag_app, 'sync', clientRequestId=good)
     assert response['statusCode'] == 200
     assert _rows(table)[1]['clientRequestId'] == good
+
+
+# --- rag_request のログ行（画面の計測 rag_client_timing との突き合わせ） ---
+
+def _request_lines(capsys):
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()
+            if line.startswith('{') and '"rag_request"' in line]
+
+
+@pytest.mark.parametrize('route', ['sync', 'stream'])
+def test_request_line_carries_a_valid_client_request_id(rag_app, monkeypatch, table, capsys, route):
+    """UUID の形を通った clientRequestId は、同期・ストリーミングの両方の rag_request 行に出る。質問文は出ない。"""
+    _set_kind(monkeypatch, rag_app, 'pages')
+    response, _ = _call(rag_app, route, clientRequestId=REQUEST_ID)
+    assert response['statusCode'] == 200
+    lines = _request_lines(capsys)
+    assert len(lines) == 1
+    assert lines[0]['clientRequestId'] == REQUEST_ID
+    assert QUESTION not in json.dumps(lines[0], ensure_ascii=False)
+
+
+@pytest.mark.parametrize('route', ['sync', 'stream'])
+@pytest.mark.parametrize('body', [{}, {'clientRequestId': None}, {'clientRequestId': '<script>'},
+                                  {'clientRequestId': 123}, {'clientRequestId': REQUEST_ID + '\n'}])
+def test_request_line_has_no_unvalidated_client_request_id(rag_app, monkeypatch, table, capsys, route, body):
+    """省略・UUID でない値は None（検証していない値をログに出さない）。不正な値の要求は 400 でも 1 行出る。"""
+    _set_kind(monkeypatch, rag_app, 'pages')
+    _call(rag_app, route, **body)
+    lines = _request_lines(capsys)
+    assert len(lines) == 1
+    assert 'clientRequestId' in lines[0] and lines[0]['clientRequestId'] is None
+    assert '<script>' not in json.dumps(lines[0], ensure_ascii=False)
+
+
+def test_request_line_ignores_a_body_that_is_not_json(rag_app):
+    """本文が JSON でない・オブジェクトでない要求でも、記録の関数は例外を出さず None を返す。"""
+    for raw in ('not json', '[1, 2]', None, '"text"'):
+        assert rag_app.telemetry.request_client_request_id_of({'body': raw}) is None
+
+
+def test_rag_and_telemetry_use_the_same_pattern(rag_app):
+    """入力の検証とログ行の検証は同じ正規表現（ずれると検証済みの値がログに出ない・その逆が起きる）。"""
+    assert rag_app.RAG_CLIENT_REQUEST_ID_PATTERN is rag_app.telemetry.CLIENT_REQUEST_ID_PATTERN

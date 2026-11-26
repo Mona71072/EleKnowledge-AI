@@ -1128,6 +1128,14 @@ Resources:
             RestApiId: !Ref ChatApi
             Path: /chat/admin/suggestions
             Method: GET
+        # 画面で測った回答の表示時間（ログに 1 行出すだけ。IAM は足さない）。設計 docs/design-2026-11-20-rag-streaming.md §6.5
+        # 認可は API の DefaultAuthorizer（Cognito）、CORS の OPTIONS は API の Cors 設定が作る（ほかの /chat/* と同じ）
+        RecordClientTiming:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ChatApi
+            Path: /chat/client-timing
+            Method: POST
 
   # ============================================================================
   # API Gateway

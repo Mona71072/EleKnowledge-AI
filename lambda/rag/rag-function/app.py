@@ -491,8 +491,8 @@ RAG_SESSION_ID_MAX_LENGTH = 128
 # 画面が 29 秒の上限や通信の途切れの後に「この送信の回答」を履歴から見分けるのに使う（#255）。
 # クライアントが決める値なので、認可や行の特定（キー）には使わない。
 # 形は UUID に限る。じっくり調べるの API（POST /rag/research）の clientRequestId と同じ名前・同じ形にそろえる。
-RAG_CLIENT_REQUEST_ID_PATTERN = re.compile(
-    r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+# 正規表現は rag_request のログ行と同じもの（telemetry.CLIENT_REQUEST_ID_PATTERN）を使う。
+RAG_CLIENT_REQUEST_ID_PATTERN = telemetry.CLIENT_REQUEST_ID_PATTERN
 # 見出し生成は Claude（既定はチャットと同じ Haiku 4.5 の推論プロファイル）で行う。
 # 失敗・無効時は質問文の切り詰めにフォールバックするため、可用性は落とさない。
 SESSION_TITLE_MODEL_ID = os.environ.get('SESSION_TITLE_MODEL_ID') or BEDROCK_MODEL_ID
@@ -3077,6 +3077,8 @@ def handle_stream_request(event, context, progress):
         'streamed': True,
         'firstEventMs': progress.first_event_ms,
         'firstDeltaMs': progress.first_delta_ms,
+        # 注記を除いた、生成本文の最初の delta まで（firstDeltaMs は注記も含む）
+        'firstAnswerDeltaMs': progress.first_answer_delta_ms,
     })
     return response
 
@@ -3747,7 +3749,8 @@ def handle_rag_request(event, context, started_at, progress=None):
                 'sourceDocuments': early_citations[1],
             })
             progress.emit('stage', {'key': 'answer', 'state': 'start'})
-            progress.delta(notice_prefix)
+            # 注記は AI が作った本文ではない定型文。種別を付け、画面が「生成本文の初文字」を見分けられるようにする
+            progress.delta(notice_prefix, kind='notice')
         generated = generate_response_with_claude(
             query, kb_results, chat_history, mode,
             search_query=search_query,
