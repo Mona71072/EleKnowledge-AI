@@ -221,3 +221,60 @@ assistant の行に `clientRequestId` があれば、そのまま返す（2026-1
 
 - `ragMode` は関連セッションのモード（`law` のみ `law`、それ以外・記録なしは `normal`）。法令モードのセッションを開くリンクに `mode=law` を付けるために使う
 - `sessionId` と `triage` は 2026-09-11 に追加（PR #114）。要望の既読 / 対応済みは上記 PUT triage で保存する（`in_progress` = 既読）
+
+## POST /chat/client-timing
+
+> 最終検証: 2026-11-26 — `lambda/chat/chat-management/app.py` の `validate_client_timing`・`log_client_timing` と単体テスト（`tests/unit/test_chat_client_timing.py`）、`phase2-template.yaml` の経路と照合。develop マージ・SAM デプロイ前。実環境（API Gateway・CloudWatch）では未確認
+
+画面で測った回答の表示時間を 1 件受け取り、構造化ログに 1 行出す（#255。設計 [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md) §6.5「計測の起点と終点」）。DynamoDB には書かない。SLO を、利用者が画面で待つ時間で判定するための記録。
+
+- 認証: ほかの `/chat/*` と同じ Cognito のオーソライザー。呼び出し元は認証の確認にだけ使い、**ログには出さない**。
+- 画面は、ストリーミングの送信（`POST /rag/query/stream`）1 回につき 1 回だけ送る。既定はオフで、環境変数 `NEXT_PUBLIC_RAG_CLIENT_TIMING=on` の時だけ送る。送信の失敗は握りつぶし、回答の表示に影響させない。
+- 起点は、画面で送信の処理を始めた時点（トークンの取得より前）。値は起点からの経過ミリ秒。
+
+**Request:**
+```json
+{
+  "clientRequestId": "0f8fad5b-d9cb-469f-a165-70867728950e",
+  "transport": "stream",
+  "outcome": "done",
+  "responseType": "pages",
+  "hadNotice": true,
+  "httpStartMs": 3,
+  "acceptedMs": 420,
+  "firstAnswerTextMs": 2150,
+  "doneMs": 6400
+}
+```
+
+| 項目 | 型 | 内容・検証 |
+|---|---|---|
+| `clientRequestId` | string・必須 | その送信の `clientRequestId`（UUID）。サーバーの `rag_request` のログ行と突き合わせる |
+| `transport` | string・必須 | `stream` だけ |
+| `outcome` | string・必須 | `done`（最後まで届いた）/ `interrupted`（途中で切れた）/ `unconfirmed`（質問が届いたか分からない）/ `stopped`（利用者が止めた）/ `fallback`（経路が無い・対象の外で同期へ切り替えた）/ `error` |
+| `responseType` | string か null | `pages` / `clarify` / `not_found` / null。省略は null |
+| `hadNotice` | boolean | 定型の注記（`delta` の `kind: "notice"`）があったか。省略は false。null は不可 |
+| `httpStartMs` | 整数か null | HTTP の送信を始めるまで |
+| `acceptedMs` | 整数か null | ① 受付の表示まで（最初の `stage` の `accepted` を画面に出した時点） |
+| `firstAnswerTextMs` | 整数か null | ② 生成本文の初文字の表示まで（注記を除く）。聞き返し・該当なしは null |
+| `doneMs` | 整数か null | ③ 全文の表示まで（`done`） |
+
+- ミリ秒の項目は 0〜600000 の整数。小数（`100.0` を含む）・真偽・文字列・負数・範囲外は 400。測れなかった時点は null。
+- 表に無いキーは読まない（ログにも出さない）。質問文・回答・`sessionId`・`userId` は送らない。
+
+**Response:** `200 {"message": "Timing recorded"}`
+
+**エラー:**
+- `401` `Unauthorized`（認証が無い）
+- `400` `ValidationError`。`message` は `body must be a JSON object` / `clientRequestId must be a UUID` / `transport must be stream` / `outcome must be one of …` / `responseType must be one of … or null` / `hadNotice must be a boolean` / `<項目名> must be an integer from 0 to 600000 or null` のどれか。受け取った値は `message` に入れない
+
+**ログ行（`/aws/lambda/<chat の関数>`）:**
+```json
+{"event":"rag_client_timing","schemaVersion":1,"clientRequestId":"0f8fad5b-d9cb-469f-a165-70867728950e","transport":"stream","outcome":"done","responseType":"pages","hadNotice":true,"httpStartMs":3,"acceptedMs":420,"firstAnswerTextMs":2150,"doneMs":6400}
+```
+
+- 集計の分け方（設計 §6.5）: 回答（`responseType: pages`）は ①②③ を集計し、② は `hadNotice` で分けて出す。聞き返し・該当なしは件数と ①③ だけ。`done` 以外の `outcome` は件数だけ。
+- 「画面に出した時点」は、そのイベントを反映する描画の処理を呼んだ時刻で近似している。
+- 注記と生成本文の区別は、RAG の Lambda が `delta` に `kind` を付けるようになってから有効になる。古い Lambda の間は、注記も生成本文として数えられる（`hadNotice` は false、② は注記の時点）。
+- 配備の順番: SAM（phase2。RAG とチャットの両 Lambda と、この経路）が先、画面のフラグをオンにするのは後。経路が無いうちに送ると API の 4xx になり、4xx のアラームが鳴る。
+- 認証済みの利用者は任意の値を送れる（`clientRequestId` が本人の送信のものかは確かめていない）。値は集計の参考で、認可や課金には使わない。

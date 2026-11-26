@@ -216,7 +216,7 @@ CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文�
 
 | event | 主な項目（共通項目に加えて） | 用途 |
 |---|---|---|
-| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
+| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`, `clientRequestId`（2026-11-26 追加。要求の値が UUID の形の時だけ。それ以外・省略は `null`。画面の計測 `rag_client_timing`（[chat.md](chat.md) の `POST /chat/client-timing`）と突き合わせる）。ストリーミングの行には `streamed`, `firstEventMs`, `firstDeltaMs`（種別を問わない最初の `delta` まで）, `firstAnswerDeltaMs`（2026-11-26 追加。注記を除いた最初の生成本文の `delta` まで。聞き返し・該当なしは `null`）。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
 | `rag_error` | `statusCode`（500）, `stage`（retrieve / generate / save / history / `unknown`）, `errorCode`, `exceptionClass`, `errorFingerprint` | 500 の段階と原因。同一原因の集約は `errorFingerprint` で行う |
 | `document_open` | `statusCode`（200）, `documentName` | 資料到達の追跡 |
 | `reformulation` | `statusCode` は `null`（共通項目のみ） | 直前の回答に言い換えの印（`reformulatedAt`）を付けた |
