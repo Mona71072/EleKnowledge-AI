@@ -11,7 +11,7 @@
 | `queues/repair/` | frontmatter不正など、回答から隔離 | 使わない |
 | `validation/` | ナビゲーション・更新循環の確認記録 | 運用 |
 
-※ `source-snapshots/`・`drafts/`・`validation/`・`queues/` の実体はリポジトリに含めず、リポジトリ外で管理する（`.gitignore` 済み）。上の表はその前提での説明で、オフライン処理（`scripts/knowledge/`）はローカルに置いた写しを読む。
+※ `develop` では `source-snapshots/`・`drafts/`・`validation/`・`queues/` の実体を追跡しない（`.gitignore` 済み）。オフライン処理（`scripts/knowledge/`）はローカルに置いた写しを読む。既存の OneNote 照合資料の保管先は下記のとおり。
 
 契約の正本: [CONTRACT.md](./CONTRACT.md)  
 機種・制御方式・Vault 棚: [registry/APPLICABILITY-TAXONOMY.md](./registry/APPLICABILITY-TAXONOMY.md)  
@@ -21,3 +21,11 @@ Wave 突合記録: validation/snapshot-crosswalk-wave1-2.md（リポジトリ外
 保全方針（2026-10-19）: [PRESERVATION-2026-10-19.md](./PRESERVATION-2026-10-19.md)
 
 **KB:** 資料番号 → カタログ索引 → PDF 本文確認 → カード要約（[KB-REF-WORKFLOW.md](./KB-REF-WORKFLOW.md)）。Wave 突合表: validation/kb-ref-status-wave1-2.md（リポジトリ外で管理）。RAG アプリ連携は後続 PR。
+
+## OneNoteの保管先と参照方法
+
+- `develop` の [OneNote参照索引](./registry/onenote-jump-index.jsonl) と [カード別の参照表](./registry/card-onenote-jumps.jsonl) を、カードの出典を照合するときに使う。
+- OneNote の写し1,039件と照合記録82本は、非公開リポジトリの `mona` の保管版（`c304cbd7`）に置く。写しは `knowledge/source-snapshots/onenote/`、照合記録は同じ版の `knowledge/source-snapshots/RECONCILE-WAVE*.md` にある。[保管版](https://github.com/yukiworkspace/EleKnowledge-AI/tree/c304cbd7fd3c38db3489a79cc46b316c7f776944/knowledge/source-snapshots)
+- 索引の `snapshot_file` は、保管版の `knowledge/source-snapshots/onenote/` にある写しのファイル名。参照時はそのファイルの `onenote_id` と索引を照合する。ライブの OneNote リンクは検証していない。写しと照合記録は出典確認に使い、一般利用者向けの検索対象は従来のカードと索引で管理する。
+
+保管方針の合意は [#240](https://github.com/yukiworkspace/EleKnowledge-AI/pull/240) と [#195の引き継ぎ](https://github.com/yukiworkspace/EleKnowledge-AI/pull/195#issuecomment-7180968801) を参照。
