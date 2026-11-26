@@ -72,9 +72,12 @@ export default function AdminAnnouncementsPage() {
   const [scheduleAt, setScheduleAt] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Announcement | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | AnnouncementStatus>('all');
   const formRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const deletingRef = useRef(false);
 
   const scrollToForm = () => {
     setTimeout(() => {
@@ -244,15 +247,31 @@ export default function AdminAnnouncementsPage() {
   };
 
   const doDelete = async () => {
-    if (!confirmDelete) return;
+    if (!confirmDelete || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError(null);
     try {
       await deleteAnnouncement(confirmDelete.announcementId);
       setConfirmDelete(null);
       if (editingId === confirmDelete.announcementId) resetForm();
       await load();
     } catch (e) {
-      setError((e as Error).message);
+      setDeleteError((e as Error).message || '削除に失敗しました');
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
+  };
+
+  const openDeleteConfirmation = (announcement: Announcement) => {
+    if (deletingRef.current) return;
+    setDeleteError(null);
+    setConfirmDelete(announcement);
+  };
+
+  const closeDeleteConfirmation = () => {
+    if (!deletingRef.current) setConfirmDelete(null);
   };
 
   const now = useMemo(() => new Date(), [list]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -342,7 +361,7 @@ export default function AdminAnnouncementsPage() {
                         variant="outline"
                         size="sm"
                         title="開始前のメンテナンスは表示終了できません。取りやめる場合は削除してください"
-                        onClick={() => setConfirmDelete(a)}
+                        onClick={() => openDeleteConfirmation(a)}
                       >
                         削除（開始前）
                       </Button>
@@ -456,7 +475,7 @@ export default function AdminAnnouncementsPage() {
                       </button>
                       <button
                         className="p-1.5 rounded-md text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors ml-1"
-                        onClick={() => setConfirmDelete(a)}
+                        onClick={() => openDeleteConfirmation(a)}
                         aria-label="削除"
                         title="削除"
                       >
@@ -655,7 +674,8 @@ export default function AdminAnnouncementsPage() {
           role="dialog"
           aria-modal="true"
           aria-label="削除の確認"
-          onClick={() => setConfirmDelete(null)}
+          aria-busy={deleting}
+          onClick={closeDeleteConfirmation}
         >
           <div className="absolute inset-0 bg-black/40" />
           <div className="relative w-full max-w-md rounded-xl bg-white shadow-xl border border-gray-200 p-6" onClick={(e) => e.stopPropagation()}>
@@ -666,12 +686,17 @@ export default function AdminAnnouncementsPage() {
                 ? '表示だけ止めたい場合は「表示終了」を使ってください。'
                 : '開始前のメンテナンスは表示終了できないため、取りやめる場合は削除します。'}
             </p>
+            {deleteError && (
+              <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 mb-4">
+                削除できませんでした: {deleteError}
+              </p>
+            )}
             <div className="flex justify-end gap-3">
-              <Button variant="ghost" onClick={() => setConfirmDelete(null)}>
+              <Button variant="ghost" onClick={closeDeleteConfirmation} disabled={deleting}>
                 キャンセル
               </Button>
-              <Button variant="danger" onClick={doDelete}>
-                削除する
+              <Button variant="danger" onClick={doDelete} disabled={deleting}>
+                {deleting ? '削除中…' : '削除する'}
               </Button>
             </div>
           </div>
