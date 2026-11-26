@@ -278,7 +278,7 @@ test('続き 1: 会話 A の読み込み直しを待つ間に会話 B を開き�
     }),
   };
   const fetchSessionMessages = compile(findVariable('fetchSessionMessages'), context);
-  const loadA = fetchSessionMessages('A', 'normal', true); // 読み直しが回答を見つけて A を読み込み直す
+  const loadA = fetchSessionMessages('A', 'normal', () => true); // 読み直しが回答を見つけて A を読み込み直す
   const loadB = fetchSessionMessages('B', 'normal'); // その間に利用者が B を開く
   await new Promise((resolve) => setImmediate(resolve));
   pending.B();
@@ -320,7 +320,8 @@ test('続き 4: 読み直しからの読み込み直しの一時的な失敗（5
       isAxiosError: axios.isAxiosError,
       get: async () => { throw Object.assign(new axios.AxiosError('failed'), { response: { status: 500 } }); },
     };
-    const result = await compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal', fromRecovery);
+    const stillWanted = fromRecovery ? () => true : undefined; // 利用者が自分で開いた時は渡さない
+    const result = await compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal', stillWanted);
     assert.equal(result, 'failed');
     assert.deepEqual(events.errors, fromRecovery ? [] : ['メッセージ取得に失敗しました']);
   }
@@ -332,7 +333,41 @@ test('続き 4: 読み直しからの読み込み直しでも、認証切れ（4
     isAxiosError: axios.isAxiosError,
     get: async () => { throw Object.assign(new axios.AxiosError('Unauthorized'), { response: { status: 401 } }); },
   };
-  const result = await compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal', true);
+  const result = await compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal', () => true);
   assert.equal(result, 'auth');
   assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+});
+
+test('続き 5: 有効でなくなった読み込み直し（読み直しが終わった後に返った GET）は、setMessages を呼ばずに failed を返す', async () => {
+  for (const status of [200, 500]) {
+    const { context, events } = sessionLoadContext();
+    let wanted = true;
+    let respond;
+    context.axios = {
+      isAxiosError: axios.isAxiosError,
+      get: () => new Promise((resolve, reject) => {
+        respond = () => (status === 200
+          ? resolve({ data: { messages: [{ messageId: 'old-answer', role: 'assistant', content: '回答', timestamp: '2026-11-26T00:00:00Z' }] } })
+          : reject(Object.assign(new axios.AxiosError('failed'), { response: { status } })));
+      }),
+    };
+    const load = compile(findVariable('fetchSessionMessages'), context)('A', 'normal', () => wanted);
+    await new Promise((resolve) => setImmediate(resolve));
+    wanted = false; // 読み直しが時間切れで終わり、利用者が次の質問 B を送った
+    respond();
+    assert.equal(await load, 'failed', String(status));
+    assert.deepEqual(context.shown, [], String(status)); // 画面の B を消さない
+    assert.equal(context.current, undefined, String(status));
+    assert.deepEqual(events.errors, [], String(status));
+  }
+});
+
+test('続き 5: 利用者が自分で開いた時（stillWanted なし）は今までどおり反映する', async () => {
+  const { context } = sessionLoadContext();
+  context.axios = {
+    isAxiosError: axios.isAxiosError,
+    get: async () => ({ data: { messages: [{ messageId: 'a1', role: 'assistant', content: '回答', timestamp: '2026-11-26T00:00:00Z' }] } }),
+  };
+  assert.equal(await compile(findVariable('fetchSessionMessages'), context)('A', 'normal'), 'ok');
+  assert.deepEqual(context.shown, [['a1']]);
 });

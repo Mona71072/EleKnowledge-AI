@@ -75,10 +75,10 @@ function loadHook({
     getAuthToken: async () => 'synthetic-token',
     handleAuthenticationError: (err) => err?.status === 401,
     fetchSessions: async () => { calls.sessions += 1; },
-    fetchSessionMessages: (sessionId, _mode, fromRecovery) => {
+    fetchSessionMessages: (sessionId, _mode, stillWanted) => {
       hook.detachStream(); // 画面の fetchSessionMessages と同じく、最初の await より前に呼ぶ
       calls.reloads.push(sessionId);
-      calls.reloadArgs.push(fromRecovery);
+      calls.reloadArgs.push(stillWanted);
       const planned = reloadResults[Math.min(calls.reloads.length - 1, reloadResults.length - 1)];
       return Promise.resolve(typeof planned === 'function' ? planned(hook) : planned).then((result) => {
         if (result === 'ok') messages = [{ id: 'u1', role: 'user', content: '質問 A' }, { id: 'a1', role: 'assistant', content: '保存された回答' }];
@@ -330,7 +330,8 @@ test('続き 4: 読み直しからの読み込み直しは「読み直しから�
   id = hook.issueRequestId();
   hook.recoverTimedOut(504, id);
   await settle();
-  assert.deepEqual(calls.reloadArgs, [true, true]);
+  // 「この読み込み直しはまだ有効か」を返す関数を渡す（渡されたら、画面は一時的な失敗でエラーを出さない）
+  assert.deepEqual(calls.reloadArgs.map((arg) => typeof arg), ['function', 'function']);
   assert.deepEqual(calls.errors, []);
 });
 
@@ -464,4 +465,82 @@ test('計測: 起点（issueRequestId で作った ID）が分からない送信
   await hook.runStream({ clientRequestId: globalThis.crypto.randomUUID() }, 'synthetic-token', 'u1');
   await settle(10);
   assert.deepEqual(calls.timing, []);
+});
+
+test('続き 5: 読み込み直しの GET を保留したまま読み直しが終わったら、その後に GET が返っても「有効か」は false', async () => {
+  let id;
+  const { hook, calls, recovering, notices, fireSlowTimers } = loadHook({
+    get: async () => answerFor(id),
+    reloadResults: [() => new Promise(() => {})], // 画面に出すための GET が返らない
+  });
+  id = hook.issueRequestId();
+  hook.recoverTimedOut(504, id);
+  await settle(20);
+  assert.equal(calls.reloads.length, 1);
+  const [first] = calls.reloadArgs;
+  assert.equal(first(), true); // 読み直しが続いていて、この回が最新
+  fireSlowTimers(); // 1 回目が時間切れ
+  await settle(20);
+  assert.equal(calls.reloads.length, 2);
+  assert.equal(first(), false); // 次の回の読み込み直しが始まった後に返った古い GET は反映しない
+  assert.equal(calls.reloadArgs[1](), true);
+  for (let i = 0; i < 100 && recovering.value; i += 1) {
+    fireSlowTimers();
+    await settle(5);
+  }
+  assert.equal(recovering.value, false); // 読み直しが終わり、送信欄が戻った
+  assert.deepEqual(notices(), [TIMED_OUT_GAVE_UP]);
+  // 利用者が次の質問を送った後に古い GET が返っても、どの回の読み込み直しも有効でない
+  assert.ok(calls.reloadArgs.every((stillWanted) => stillWanted() === false));
+});
+
+test('続き 5: 読み直しを手放したら（別の会話へ移った）、保留中の読み込み直しは有効でない', async () => {
+  let id;
+  const { hook, calls } = loadHook({ get: async () => answerFor(id), reloadResults: [() => new Promise(() => {})] });
+  id = hook.issueRequestId();
+  hook.recoverTimedOut(504, id);
+  await settle(20);
+  assert.equal(calls.reloadArgs[0](), true);
+  hook.detachStream();
+  assert.equal(calls.reloadArgs[0](), false);
+});
+
+test('計測: doneMs は応答の接続が終わった時点ではなく、done を描いた時点になる', async () => {
+  let clock = 0;
+  const realNow = performance.now.bind(performance);
+  let endStream;
+  const streamEnded = new Promise((resolve) => { endStream = resolve; });
+  // 時刻を手で進める（ID を作った時刻・各描画の時刻）
+  performance.now = () => clock;
+  try {
+    const { hook, calls } = loadHook({
+      clientTiming: 'on',
+      readRagStream: async ({ onEvent }) => {
+        clock = 100;
+        onEvent({ event: 'stage', data: { key: 'accepted' } });
+        await settle(3); // 受付を描く
+        clock = 400;
+        onEvent({ event: 'delta', data: { text: '溝の幅は' } });
+        await settle(3);
+        clock = 1000;
+        onEvent({ event: 'done', data: { content: '溝の幅は 10 mm', responseType: 'pages', aiMessageId: 'a1' } });
+        await settle(3); // done を反映した描画（1 秒）
+        clock = 10000;
+        await streamEnded; // 応答の終端だけ 10 秒まで遅れる
+        return { outcome: 'done' };
+      },
+    });
+    const running = hook.runStream({ clientRequestId: hook.issueRequestId() }, 'synthetic-token', 'u1');
+    await settle(20);
+    endStream();
+    assert.equal(await running, 'handled');
+    await settle(5);
+    assert.equal(calls.timing.length, 1);
+    const { body } = calls.timing[0];
+    assert.equal(body.acceptedMs, 100);
+    assert.equal(body.firstAnswerTextMs, 400);
+    assert.equal(body.doneMs, 1000);
+  } finally {
+    performance.now = realNow;
+  }
 });

@@ -784,3 +784,22 @@ test('計測の送信は投げっぱなし: keepalive で 1 回 POST し、失�
   assert.doesNotThrow(() => sendClientTiming({ url: 'u', token: 'T', body, fetchImpl: () => { throw new Error('sync'); } }));
   await new Promise((resolve) => setImmediate(resolve)); // 取り扱われない拒否にならない
 });
+
+test('計測: done の時点は、done を反映した描画で決まり、その後の mark(done)（応答の終端）で動かない', () => {
+  let clock = 0;
+  const recorder = createClientTimingRecorder(0, () => clock);
+  let state = reduceStreamEvent(initialStreamState(), { event: 'stage', data: { key: 'accepted' } });
+  clock = 100;
+  recorder.markRendered(state);
+  state = reduceStreamEvent(state, { event: 'done', data: { content: '全文', responseType: 'pages' } });
+  clock = 1000;
+  recorder.markRendered(state); // done を反映した最初の描画
+  clock = 10000;
+  recorder.mark('done'); // 応答の接続が終わった（安全網）
+  recorder.markRendered(state); // その後の描画
+  assert.deepEqual(recorder.marks(), { accepted: 100, done: 1000 });
+  // 描画より前に接続が終わったときは、安全網の mark(done) で決まる
+  const early = createClientTimingRecorder(0, () => clock);
+  early.mark('done');
+  assert.deepEqual(early.marks(), { done: 10000 });
+});

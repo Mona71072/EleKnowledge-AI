@@ -536,10 +536,14 @@ export function createClientTimingRecorder(startedAt, now = () => globalThis.per
   return {
     /** 時点を覚える（'httpStart' / 'accepted' / 'firstAnswerText' / 'done'）。 */
     mark,
-    /** いまの状態を画面に描いた。受付と生成本文の最初の文字が、この描画で初めて出たなら覚える。 */
+    /**
+     * いまの状態を画面に描いた。受付・生成本文の最初の文字・全文（done）が、この描画で初めて出たなら覚える。
+     * done は応答の接続が終わった時点ではなく、done を反映した最初の描画の時点にする（終端が遅れても全文は出ている）。
+     */
     markRendered(state) {
       if (state?.accepted) mark('accepted');
       if (state?.answerTextStarted) mark('firstAnswerText');
+      if (state?.phase === 'done') mark('done');
     },
     /** 覚えた時点の写し。 */
     marks: () => ({ ...marks }),

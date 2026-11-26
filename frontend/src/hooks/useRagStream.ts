@@ -47,9 +47,11 @@ export interface RagStreamOptions {
   fetchSessions: (mode?: ChatMode) => Promise<void>;
   /**
    * 会話を読み込み直す。画面へ反映できたら 'ok'、反映しなかったら 'failed'（失敗・後の呼び出しに追い越された）、
-   * 認証切れは 'auth'（画面がログインへ進める）。fromRecovery が true なら、一時的な失敗でもエラーを出さない
+   * 認証切れは 'auth'（画面がログインへ進める）。
+   * stillWanted は読み直しからの呼び出しで渡す「この読み込み直しはまだ有効か」。渡されたら一時的な失敗でもエラーを出さず、
+   * 応答が返った時に false なら（読み直しが終わった・手放された・次の回の読み込み直しが始まった）、何も反映せず 'failed'
    */
-  fetchSessionMessages: (sessionId: string, mode?: ChatMode, fromRecovery?: boolean) => Promise<SessionLoadResult>;
+  fetchSessionMessages: (sessionId: string, mode?: ChatMode, stillWanted?: () => boolean) => Promise<SessionLoadResult>;
   /** 質問から読み取った機種が届いたとき（未選択なら「機種」に入れる処理は画面側が持つ） */
   onModelFromQuestion: (model: unknown) => void;
 }
@@ -105,6 +107,7 @@ export function useRagStream(options: RagStreamOptions) {
     recoveryRef.current = runId;
     setRecovering(true);
     const startedAt = performance.now();
+    let reloadCount = 0;
     try {
       const outcome = await recoverSavedAnswer({
         clientRequestId,
@@ -122,11 +125,16 @@ export function useRagStream(options: RagStreamOptions) {
         },
         reload: async () => {
           let pending: Promise<SessionLoadResult>;
+          reloadCount += 1;
+          const thisReload = reloadCount;
+          // この回の読み込み直しが有効なのは、同じ読み直しが続いていて、かつ、この回が最新の読み込み直しの間だけ。
+          // 時間切れの後に遅れて返った GET が、読み直しの終わった後に送った次の質問を一覧ごと消さないようにする
+          const stillWanted = () => recoveryRef.current === runId && thisReload === reloadCount;
           ownReloadRef.current = true;
           try {
             // fetchSessionMessages は、最初の await より前に detachStream を呼ぶ。その呼び出しだけを読み直し自身のものとみなす。
             // 途中の一時的な失敗ではエラーを出さない（回数を使い切ったときの「読み直せなかった」の案内に任せる）
-            pending = options.fetchSessionMessages(sessionId, mode, true);
+            pending = options.fetchSessionMessages(sessionId, mode, stillWanted);
           } finally {
             ownReloadRef.current = false;
           }
@@ -298,7 +306,7 @@ export function useRagStream(options: RagStreamOptions) {
         }));
         // 全文を画面に出した（描画の処理を呼んだ時刻で近似）。途中の描画を待たずに届いた時点も、ここで出たとみなす
         timing?.markRendered(state);
-        timing?.mark('done');
+        timing?.mark('done'); // 安全網。done を反映した描画（render）が先にあれば、その時点のまま動かない
         reportTiming('done', data.responseType);
         if (!currentSession && data.sessionId) {
           options.setCurrentSession(data.sessionId);
