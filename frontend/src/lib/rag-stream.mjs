@@ -150,6 +150,113 @@ export function hasSavedAnswerFor(savedMessages, clientRequestId) {
   return rows.some((row) => row?.role === 'assistant' && row.clientRequestId === clientRequestId);
 }
 
+/**
+ * 「画面の世代」を数える。会話を切り替える・新しい会話を始めるたびに advance() で進める。
+ *
+ * WHY: 送信の応答（504 など）は、利用者が別の会話へ移った後に返ることがある。送信の時点の世代を
+ * 要求の ID と対で覚えておき、応答が返った時に世代が変わっていれば、移動先の画面に案内を足さない・
+ * 元の会話へ引き戻さない（#255 レビュー ①）。
+ *
+ * @param {() => string} [makeId] 要求の ID（clientRequestId）を作る関数。既定は UUID
+ */
+export function createViewTracker(makeId = () => globalThis.crypto.randomUUID()) {
+  let generation = 0;
+  const issued = new Map();
+  return {
+    /** いまの世代。 */
+    generation: () => generation,
+    /** 画面を別の会話へ移した。前の世代で作った ID は、もう今の画面のものではない。 */
+    advance() {
+      generation += 1;
+      issued.clear();
+    },
+    /** 送信ごとの ID を作り、いまの世代と対で覚える。 */
+    issue() {
+      const id = makeId();
+      issued.set(id, generation);
+      return id;
+    },
+    /** この ID を作った時から、画面が同じ会話のままか（覚えていない ID は false）。 */
+    isSameView: (id) => issued.get(id) === generation,
+  };
+}
+
+/**
+ * この送信（clientRequestId）への回答が履歴に保存されるのを待ち、見つかったら会話を読み込み直す。
+ *
+ * - 読み込み直し（reload）が失敗したら、成功とみなさず次の回でやり直す（#255 レビュー ③）
+ * - 待っている間に画面が手放したら（isCurrent が false）、何もせずに終わる
+ * - 回数が尽きたら 'gave_up'（呼び出し側が「読み直せなかった」の案内を出す）
+ *
+ * @param {{ clientRequestId: unknown, attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
+ *           fetchHistory: () => Promise<unknown>, reload: () => Promise<boolean>,
+ *           isAuthError: (err: unknown) => boolean }} options
+ * @returns {Promise<'recovered' | 'gave_up' | 'left' | 'auth'>}
+ */
+export async function recoverSavedAnswer({
+  clientRequestId, attempts, wait, isCurrent, fetchHistory, reload, isAuthError,
+}) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    await wait();
+    if (!isCurrent()) return 'left';
+    try {
+      const savedMessages = await fetchHistory();
+      if (!isCurrent()) return 'left';
+      if (hasSavedAnswerFor(savedMessages, clientRequestId) && await reload()) return 'recovered';
+      // 回答がまだ無い・読み込み直しが失敗した: 次の回で読み直す
+    } catch (err) {
+      if (isAuthError(err)) return 'auth';
+      // 一時的な失敗は次の回で読み直す
+    }
+  }
+  return isCurrent() ? 'gave_up' : 'left';
+}
+
+/**
+ * 新しい会話の回答が画面に届かなかったとき、会話の一覧を、新しい会話が出るまで読み込み直す（#255 レビュー ④）。
+ *
+ * 新しい会話の ID は画面に無いので、どの会話かは当てにいかない。読み直しを始めた時の一覧に無かった会話が
+ * 出たら、画面の一覧を 1 回だけ新しくして終わる（毎回画面の一覧を読み込み直すと「読み込み中」がちらつくため、
+ * 途中の確認は listSessionIds で一覧の ID だけを見る）。
+ *
+ * @param {{ attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
+ *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<unknown>,
+ *           isAuthError: (err: unknown) => boolean }} options
+ * @returns {Promise<'refreshed' | 'gave_up' | 'left' | 'auth'>}
+ */
+export async function refreshSessionsUntilNew({
+  attempts, wait, isCurrent, listSessionIds, refresh, isAuthError,
+}) {
+  let baseline = null;
+  const readIds = async () => {
+    const ids = await listSessionIds();
+    return Array.isArray(ids) ? ids : [];
+  };
+  try {
+    baseline = new Set(await readIds());
+  } catch (err) {
+    if (isAuthError(err)) return 'auth';
+  }
+  await refresh(); // すぐ 1 回は画面の一覧を新しくする（それまでに保存されていれば、ここで出る）
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    await wait();
+    if (!isCurrent()) return 'left';
+    try {
+      const ids = await readIds();
+      if (!isCurrent()) return 'left';
+      if (baseline === null) {
+        baseline = new Set(ids); // 最初の確認が失敗していたときは、ここから数える
+      } else if (ids.some((id) => !baseline.has(id))) {
+        await refresh();
+        return 'refreshed';
+      }
+    } catch (err) {
+      if (isAuthError(err)) return 'auth';
+    }
+  }
+  return isCurrent() ? 'gave_up' : 'left';
+}
+
 /** API Gateway が統合の制限時間（29 秒）で返す応答か。このとき Lambda は止まらず、回答は保存される。 */
 export function isGatewayTimeout(status) {
   return status === 504;

@@ -6,7 +6,7 @@ import ts from 'typescript';
 import axios from 'axios';
 import { createJobPoller } from '../src/lib/research-polling.mjs';
 import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
-import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
+import { completedAnswerTexts, historyToMessages } from '../src/lib/chat-history.mjs';
 
 const source = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -45,14 +45,18 @@ function setup() {
     RESEARCH_MODE_SETTING: 'beta', loading: false, researchIsRunning: false,
     userId: 'synthetic-user', readOnlySession: false, input: 'synthetic question',
     currentSession: null, isLawMode: false, selectedCategories: [], selectedModel: '',
-    researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, sortMessagesByTime,
+    researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, historyToMessages, completedAnswerTexts,
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
     // ストリーミング（useRagStream）は既定オフ。この検査は同期の経路を見る
     streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
     // 29 秒の上限で切れた時の読み直し（useRagStream）。既定は「504 ではない」
     recoverTimedOut: () => false,
+    // 読み直し中（useRagStream の recovering）は送らせない。既定は読み直していない
+    recovering: false,
   };
+  // 送信ごとの ID は useRagStream の issueRequestId が作る（送信の時点の画面と対で覚える。#255 レビュー ①）
+  context.issueRequestId = () => context.crypto.randomUUID();
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);
   return { context, events };
@@ -196,4 +200,54 @@ test('progress 401 stops the real poller without rescheduling or reporting give-
   await tick();
   assert.equal(timers.size, 0);
   assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+});
+test('② 保存された回答を読み直している間（recovering）は、同じ会話で次の質問を送らない', async () => {
+  for (const answerMode of ['normal', 'research']) {
+    const { context, events } = setup();
+    context.answerMode = answerMode;
+    context.recovering = true;
+    const added = [];
+    context.setMessages = (update) => added.push(update);
+    context.axios = {
+      isAxiosError: axios.isAxiosError,
+      post: async () => { events.requests += 1; return { data: {} }; },
+      get: async () => { events.requests += 1; return { data: {} }; },
+    };
+    await compile(findVariable('handleSendMessage'), context)();
+    assert.equal(events.requests, 0, answerMode);
+    assert.deepEqual(added, [], answerMode); // 質問も画面に足さない（入力欄の文字は残る）
+  }
+});
+
+test('② 送信欄は、読み直している間も送信中と同じく止まる（ChatComposer に loading || recovering を渡す）', () => {
+  assert.match(source, /<ChatComposer[\s\S]*?loading=\{loading \|\| recovering\}/u);
+});
+
+test('③ fetchSessionMessages は、画面へ反映できたら true、取得に失敗したら false を返す。detachStream は最初の await より前に呼ぶ', async () => {
+  for (const [status, expected] of [[200, true], [500, false], [401, false]]) {
+    const { context, events } = setup();
+    let detached = 0;
+    context.detachStream = () => { detached += 1; };
+    let shown = null;
+    context.setMessages = (value) => { shown = value; };
+    context.setStreamingMessages = () => {};
+    context.setStreamingMessageId = () => {};
+    context.setCurrentSession = () => {};
+    context.setReadOnlySession = () => {};
+    context.resumeResearchJob = async () => {};
+    context.axios = {
+      isAxiosError: axios.isAxiosError,
+      get: async () => {
+        if (status !== 200) throw Object.assign(new axios.AxiosError('failed'), { response: { status } });
+        return { data: { messages: [{ messageId: 'a1', role: 'assistant', content: '回答', timestamp: '2026-11-26T00:00:00Z' }] } };
+      },
+    };
+    const pending = compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal');
+    // 読み直し（useRagStream）は、この同期の呼び出しを自分の読み込み直しとして見分ける
+    assert.equal(detached, 1, String(status));
+    assert.equal(await pending, expected, String(status));
+    if (expected) assert.equal(shown[0].id, 'a1');
+    else assert.equal(shown, null);
+    assert.equal(events.errors.length > 0, !expected, String(status));
+  }
 });

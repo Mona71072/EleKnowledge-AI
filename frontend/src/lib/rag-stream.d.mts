@@ -37,6 +37,30 @@ export declare function markUnconfirmed(state: StreamState): StreamState;
 export declare function markTimedOut(state: StreamState, sessionId?: string | null): StreamState;
 export declare function isGatewayTimeout(status: unknown): boolean;
 export declare function hasSavedAnswerFor(savedMessages: unknown, clientRequestId: unknown): boolean;
+export interface ViewTracker {
+  generation(): number;
+  advance(): void;
+  issue(): string;
+  isSameView(id: unknown): boolean;
+}
+export declare function createViewTracker(makeId?: () => string): ViewTracker;
+export declare function recoverSavedAnswer(options: {
+  clientRequestId: unknown;
+  attempts: number;
+  wait: () => Promise<unknown>;
+  isCurrent: () => boolean;
+  fetchHistory: () => Promise<unknown>;
+  reload: () => Promise<boolean>;
+  isAuthError: (err: unknown) => boolean;
+}): Promise<'recovered' | 'gave_up' | 'left' | 'auth'>;
+export declare function refreshSessionsUntilNew(options: {
+  attempts: number;
+  wait: () => Promise<unknown>;
+  isCurrent: () => boolean;
+  listSessionIds: () => Promise<unknown[]>;
+  refresh: () => Promise<unknown>;
+  isAuthError: (err: unknown) => boolean;
+}): Promise<'refreshed' | 'gave_up' | 'left' | 'auth'>;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
 export declare function streamStatusLabel(state: StreamState, elapsedSeconds?: number): string;
 export declare function streamNotice(state: StreamState, recovering?: boolean): string;

@@ -23,7 +23,7 @@ import { NoticeBanner } from '@/components/announcements/NoticeBanner';
 import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
-import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
+import { completedAnswerTexts, historyToMessages } from '@/lib/chat-history.mjs';
 import {
   availableResearchSources,
   normalizeResearchSources,
@@ -399,7 +399,10 @@ export default function ChatPage() {
   // 通常モードの回答を、届いた順に出すか（フラグと、対象が管理者だけのときは利用者のグループで決まる。既定はオフ）
   const streamingAllowed = useStreamingAllowed();
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
-  const { streamActive, runStream, stopStream, detachStream, recoverTimedOut } = useRagStream({
+  // recovering: 保存された回答を履歴から読み直している間。その間は同じ会話で次の質問を送らせない（#255）
+  const {
+    streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId,
+  } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError,
     fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode) => fetchSessionMessages(id, mode),
@@ -481,7 +484,7 @@ export default function ChatPage() {
     }
   };
 
-  const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode) => {
+  const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode): Promise<boolean> => {
     try {
       detachStream();
       researchPollerRef.current?.stopAll();
@@ -496,36 +499,27 @@ export default function ChatPage() {
           'Content-Type': 'application/json'
         }
       });
-      // 履歴 API は行の ID 順。じっくりの古い ID（research-<jobId>）が後ろに回るので時刻順に並べ直す（F21）
-      const fetchedMessages = sortMessagesByTime(response.data.messages || []);
-      const normalizedMessages = fetchedMessages.map((msg: any, idx: number) => ({
-        ...msg,
-        id: msg.id || msg.messageId || `msg-${sessionId}-${idx}-${Date.now()}`
-      }));
+      // 履歴の行を時刻順に並べ、ID の無い行に画面用の ID を付ける（F21）
+      const normalizedMessages = historyToMessages(response.data.messages, sessionId);
       setMessages(normalizedMessages);
-      
       // 既存のメッセージはタイプライター効果なしで表示
-      const completedMessages: Record<string, string> = {};
-      normalizedMessages.forEach((msg: Message) => {
-        if (msg.role === 'assistant') {
-          completedMessages[msg.id] = msg.content;
-        }
-      });
-      setStreamingMessages(completedMessages);
+      setStreamingMessages(completedAnswerTexts(normalizedMessages));
       setStreamingMessageId(null);
 
       setCurrentSession(sessionId);
       setReadOnlySession(Boolean(response.data.readOnly));
       if (!response.data.readOnly && mode === 'normal') void resumeResearchJob(sessionId);
+      return true;
     } catch (err) {
-      if (handleAuthenticationError(err)) return;
+      if (handleAuthenticationError(err)) return false;
       console.error('Error fetching messages');
       setError('メッセージ取得に失敗しました');
+      return false;
     }
   };
 
   const handleSendMessage = async () => {
-    if (!input.trim() || loading || researchIsRunning || !userId || readOnlySession) return;
+    if (!input.trim() || loading || recovering || researchIsRunning || !userId || readOnlySession) return;
 
     const trimmedQuery = input.trim();
     if (answerMode === 'research' && researchModeAvailable) {
@@ -562,7 +556,8 @@ export default function ChatPage() {
     }
     setLoading(true);
     setError('');
-    const ragClientRequestId = crypto.randomUUID(); // 送信ごとの ID。回答の行に保存され、読み直しは同じ ID の回答だけを探す（#255）
+    // 送信ごとの ID。回答の行に保存され、読み直しは同じ ID の回答だけを探す。送信の時点の画面と対で覚える（#255）
+    const ragClientRequestId = issueRequestId();
 
     try {
       const token = await getAuthToken();
@@ -635,7 +630,8 @@ export default function ChatPage() {
         userId: userId,
         query: input,
         mode: ragMode,
-        filters: effectiveFilters, clientRequestId: ragClientRequestId,
+        filters: effectiveFilters,
+        clientRequestId: ragClientRequestId,
       };
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
       if (streamingAllowed && ragMode === 'normal' && await runStream(payload, token, userMessage.id) === 'handled') return;
@@ -1083,7 +1079,7 @@ export default function ChatPage() {
               modelPickedFromQuestion, setModelPickedFromQuestion,
             }}
             readOnlySession={readOnlySession}
-            loading={loading}
+            loading={loading || recovering}
             researchIsRunning={researchIsRunning}
             textareaRef={textareaRef}
             input={input}

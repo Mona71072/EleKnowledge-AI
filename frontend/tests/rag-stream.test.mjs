@@ -412,3 +412,130 @@ test('ID の無い古い行だけの履歴（古い Lambda が保存した回答
   ];
   assert.equal(hasSavedAnswerFor(legacy, '55555555-5555-4555-8555-555555555555'), false);
 });
+
+// --- 読み直しの競合（#255 別ベンダーのレビュー ①〜④） ---
+
+import { createViewTracker, recoverSavedAnswer, refreshSessionsUntilNew } from '../src/lib/rag-stream.mjs';
+
+const ANSWER_ID = '66666666-6666-4666-8666-666666666666';
+const savedAnswer = [
+  { messageId: 'u1', role: 'user', content: '質問' },
+  { messageId: 'a1', role: 'assistant', content: '回答', clientRequestId: ANSWER_ID },
+];
+const noWait = async () => {};
+
+test('① 送信の後に別の会話へ移ったら（画面の世代が進んだら）、その送信の ID はもう今の画面のものではない', () => {
+  let n = 0;
+  const view = createViewTracker(() => `id-${(n += 1)}`);
+  const sentInA = view.issue();
+  assert.equal(view.isSameView(sentInA), true);
+  // 会話 B を開いた（detachStream）
+  view.advance();
+  assert.equal(view.isSameView(sentInA), false);
+  // B で送った質問は B の画面のもの
+  const sentInB = view.issue();
+  assert.equal(view.isSameView(sentInB), true);
+  assert.equal(view.generation(), 1);
+  // 覚えていない ID・壊れた値は「今の画面のもの」と読まない
+  for (const unknown of ['other', undefined, null]) assert.equal(view.isSameView(unknown), false);
+  // 既定の ID は UUID（サーバーの検証に合う）
+  assert.match(createViewTracker().issue(), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu);
+});
+
+test('② 手放された読み直し（次の質問・会話の切り替え）は、回答が見つかっても会話を読み込み直さない（画面の一覧を置き換えない）', async () => {
+  for (const leaveAt of ['before_fetch', 'during_fetch']) {
+    let current = true;
+    const reloads = [];
+    const outcome = await recoverSavedAnswer({
+      clientRequestId: ANSWER_ID, attempts: 5, wait: async () => { if (leaveAt === 'before_fetch') current = false; },
+      isCurrent: () => current,
+      fetchHistory: async () => { if (leaveAt === 'during_fetch') current = false; return savedAnswer; },
+      reload: async () => { reloads.push(1); return true; },
+      isAuthError: () => false,
+    });
+    assert.equal(outcome, 'left', leaveAt);
+    assert.deepEqual(reloads, [], leaveAt);
+  }
+});
+
+test('③ 回答を見つけた直後の読み込み直しが失敗したら、成功とみなさず次の回でやり直す', async () => {
+  const results = [false, false, true];
+  let reloads = 0;
+  const outcome = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 5, wait: noWait, isCurrent: () => true,
+    fetchHistory: async () => savedAnswer,
+    reload: async () => results[reloads++],
+    isAuthError: () => false,
+  });
+  assert.equal(outcome, 'recovered');
+  assert.equal(reloads, 3);
+});
+
+test('③ 読み込み直しが最後まで失敗したら「読み直せなかった」（gave_up）になり、確認中のまま終わらない', async () => {
+  let reloads = 0;
+  const outcome = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 4, wait: noWait, isCurrent: () => true,
+    fetchHistory: async () => savedAnswer,
+    reload: async () => { reloads += 1; return false; },
+    isAuthError: () => false,
+  });
+  assert.equal(outcome, 'gave_up');
+  assert.equal(reloads, 4);
+});
+
+test('読み直しの終わり方: 回答が来ないまま尽きる・一時的な失敗は続ける・認証切れで止まる', async () => {
+  const base = { clientRequestId: ANSWER_ID, attempts: 3, wait: noWait, isCurrent: () => true, reload: async () => true };
+  assert.equal(await recoverSavedAnswer({ ...base, fetchHistory: async () => savedAnswer.slice(0, 1), isAuthError: () => false }), 'gave_up');
+  let calls = 0;
+  const flaky = async () => { calls += 1; if (calls < 3) throw new Error('500'); return savedAnswer; };
+  assert.equal(await recoverSavedAnswer({ ...base, fetchHistory: flaky, isAuthError: () => false }), 'recovered');
+  const expired = Object.assign(new Error('401'), { status: 401 });
+  assert.equal(await recoverSavedAnswer({
+    ...base, fetchHistory: async () => { throw expired; }, isAuthError: (err) => err === expired,
+  }), 'auth');
+});
+
+test('④ 新しい会話の 504: 直後の一覧に無かった会話が後から出たら、画面の一覧をもう一度新しくする', async () => {
+  // 直後（基準）→ 2 回目まで無い → 3 回目に新しい会話が出る
+  const lists = [['old'], ['old'], ['old'], ['old', 'new-session']];
+  let reads = 0;
+  let refreshes = 0;
+  const outcome = await refreshSessionsUntilNew({
+    attempts: 12, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => lists[Math.min(reads++, lists.length - 1)],
+    refresh: async () => { refreshes += 1; },
+    isAuthError: () => false,
+  });
+  assert.equal(outcome, 'refreshed');
+  assert.equal(reads, 4);
+  // すぐの 1 回と、新しい会話が出た時の 1 回だけ（途中の確認では画面の一覧を読み込み直さない）
+  assert.equal(refreshes, 2);
+});
+
+test('④ 新しい会話が出ないまま尽きる・別の会話へ移る・認証切れでは、一覧の確かめ直しを止める', async () => {
+  let refreshes = 0;
+  const base = { wait: noWait, refresh: async () => { refreshes += 1; }, isAuthError: () => false };
+  assert.equal(await refreshSessionsUntilNew({
+    ...base, attempts: 3, isCurrent: () => true, listSessionIds: async () => ['old'],
+  }), 'gave_up');
+  assert.equal(refreshes, 1);
+  let current = true;
+  let reads = 0;
+  assert.equal(await refreshSessionsUntilNew({
+    ...base, attempts: 12, isCurrent: () => current,
+    listSessionIds: async () => { reads += 1; if (reads === 2) current = false; return ['old', `s${reads}`]; },
+  }), 'left');
+  const expired = Object.assign(new Error('401'), { status: 401 });
+  assert.equal(await refreshSessionsUntilNew({
+    ...base, attempts: 3, isCurrent: () => true,
+    listSessionIds: async () => { throw expired; }, isAuthError: (err) => err === expired,
+  }), 'auth');
+  // 最初の確認が一時的に失敗したときは、次の確認を基準にする（基準が無いまま「新しい会話」と読まない）
+  refreshes = 0;
+  reads = 0;
+  assert.equal(await refreshSessionsUntilNew({
+    ...base, attempts: 3, isCurrent: () => true,
+    listSessionIds: async () => { reads += 1; if (reads === 1) throw new Error('500'); return ['old']; },
+  }), 'gave_up');
+  assert.equal(refreshes, 1);
+});
