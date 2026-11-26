@@ -351,7 +351,10 @@ try {
   const baseUrl = `http://${HOST}:${webPort}`;
   await waitForWeb(`${baseUrl}/knowledge/chat`);
 
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {}),
+  });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo' });
   const pageErrors = [];
   page.on('pageerror', (error) => {

@@ -132,7 +132,10 @@ CommonKnowledge側の現行SAMフラグは `CommonKnowledgeEnabled`（既定 `fa
 
 すべて架空の利用者・機種・カード・根拠を使う。合成データの成功は実資料、業務受入、AWS配備の確認を意味しない。
 
-`frontend` で `npm ci` と `npx playwright install chromium` を済ませ、`npm run test:e2e:local` でブラウザ検証を再実行できる。
+`frontend` で `npm ci` を実行し、使うブラウザに合わせて次の手順で検証する。
+
+- 既定の Chromium は、`npx playwright install chromium` で導入してから `npm run test:e2e:local` を実行する。
+- Windows に Edge がインストール済みの場合は、PowerShell で `$env:PLAYWRIGHT_CHANNEL = 'msedge'; npm run test:e2e:local` を実行する。既存の Edge が使われるので、テスト用ブラウザのダウンロードは不要。
 
 | 段階 | 実装単位 | 合成データでの受入条件 |
 |---|---|---|
