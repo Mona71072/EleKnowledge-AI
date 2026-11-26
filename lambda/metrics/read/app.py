@@ -442,8 +442,11 @@ def log_hint(alarm: str, at_iso: str) -> dict:
         group, query = f'/aws/apigateway/{api}-api-{env}', f'EleKnowledge/{env}/api-4xx-breakdown'
     elif name.startswith('rag-duration'):
         # アラームが数えた行（rag_request の latencyMs）を遅い順に出す保存クエリ。slow-requests は
-        # API Gateway のログ用で、このロググループでは使えない（2026-11-26）
-        group, query = f'/aws/lambda/rag-{env}', f'EleKnowledge/{env}/rag-request-latency'
+        # API Gateway のログ用で、このロググループでは使えない（2026-11-26）。
+        # P1 だった頃の rag-duration-max は Lambda の実行時間（見出し生成の実行も含む）を見ていたので、
+        # その履歴は REPORT を出す rag-slow-requests へ案内する
+        saved = 'rag-slow-requests' if alarm.startswith('P1-') else 'rag-request-latency'
+        group, query = f'/aws/lambda/rag-{env}', f'EleKnowledge/{env}/{saved}'
     elif name.startswith('rag-'):
         group, query = f'/aws/lambda/rag-{env}', f'EleKnowledge/{env}/rag-error-lines'
     elif name.startswith('chat-archive'):
