@@ -5,11 +5,15 @@ import Link from 'next/link';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { getCurrentUser } from 'aws-amplify/auth';
-import { announcementDate, loadReadAnnouncementIds, markAnnouncementRead } from '@/lib/announcement-display.mjs';
+import {
+  announcementDate,
+  announcementSeverityMeta,
+  announcementTypeMeta,
+  loadReadAnnouncementIds,
+  markAnnouncementRead,
+} from '@/lib/announcement-display.mjs';
 import {
   Announcement,
-  TYPE_META,
-  SEVERITY_META,
   absoluteTime,
   daysUntil,
 } from '@/lib/announcements';
@@ -80,6 +84,8 @@ export function AnnouncementsSection({
   );
 
   const isNew = (a: Announcement) => !readIds.includes(a.announcementId);
+  const selectedType = announcementTypeMeta(selected?.type);
+  const selectedSeverity = announcementSeverityMeta(selected?.severity);
   const openAnnouncement = (a: Announcement) => {
     setSelected(a);
     setReadIds((current) => [...new Set([...current, a.announcementId])]);
@@ -125,8 +131,8 @@ export function AnnouncementsSection({
           </div>
         ) : (
           items.map((a) => {
-            const type = TYPE_META[a.type];
-            const sev = SEVERITY_META[a.severity];
+            const type = announcementTypeMeta(a.type);
+            const sev = announcementSeverityMeta(a.severity);
             const upcoming =
               a.type === 'maintenance' && a.startAt && new Date(a.startAt) > new Date()
                 ? daysUntil(a.startAt)
@@ -185,12 +191,12 @@ export function AnnouncementsSection({
           >
             <div className="flex items-start justify-between gap-4 mb-3">
               <div className="flex items-center gap-2 flex-wrap">
-                <span aria-hidden>{TYPE_META[selected.type].icon}</span>
+                <span aria-hidden>{selectedType.icon}</span>
                 <span
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium border ${SEVERITY_META[selected.severity].className}`}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium border ${selectedSeverity.className}`}
                 >
-                  <span aria-hidden>{SEVERITY_META[selected.severity].icon}</span>
-                  {TYPE_META[selected.type].label}
+                  <span aria-hidden>{selectedSeverity.icon}</span>
+                  {selectedType.label}
                 </span>
                 <h3 className="text-lg font-bold text-gray-900">{selected.title}</h3>
               </div>
