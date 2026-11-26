@@ -66,7 +66,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90（未デプロイ・監視スタック） | 15 分間の p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超 | 同上（`latencyMs`・`firstDeltaMs`）。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
-| P2-rag-duration-max（2026-11-24 に P1 から変更。未デプロイ） | 1 回の同期の回答が 25 秒超（API Gateway の 29 秒制限の手前）。数える元は `P2-rag-duration-p90` と同じ `rag_request` 行の `latencyMs`（最大値）で、同じ関数で動く見出し生成の実行は入らない | 保存クエリ `rag-slow-requests` | 早期警告。実際に 504 になった時は `P1-rag-api-5xx` が鳴る。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかり、単発で超える。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
+| P2-rag-duration-max（2026-11-24 に P1 から変更。未デプロイ） | 1 回の同期の回答が 25 秒超（API Gateway の 29 秒制限の手前）。数える元は `P2-rag-duration-p90` と同じ `rag_request` 行の `latencyMs`（最大値）で、同じ関数で動く見出し生成の実行は入らない。行を出す前に関数の制限時間で切れた実行も入らない（その時は `P1-rag-api-5xx` が鳴る） | 保存クエリ `rag-request-latency`（アラームと同じ行を遅い順に出す） | 早期警告。実際に 504 になった時は `P1-rag-api-5xx` が鳴る。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかり、単発で超える。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
 | P2-rag-duration-p90（2026-11-24 に計算の元を変更。未デプロイ） | 15 分間の p90 が 20 秒超。質問の 1 行（`rag_request` の `latencyMs`。200 と 500 以上）から計算する | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
 | P2-metrics-aggregator-errors / P2-metrics-schedule-failed | 日次・毎時集計の失敗 | `/aws/lambda/metrics-aggregator-dev` | 管理画面の数字が止まる。翌日 02:00 の再実行で埋まるか、手動再実行（`{"date": "YYYY-MM-DD"}` で invoke） |
 | P2-announcements-publisher-errors | 予約公開の昇格失敗 | `/aws/lambda/announcements-publisher-dev` | 予約した告知が「予約」のまま。read 側は期限到来分を表示するので利用者影響は小さい |
@@ -118,6 +118,9 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 3. 29 秒を超えると利用者には 504。連続するなら §7 の代替モデルへ切替
 4. 2026-11-24 の見直し: 25 秒超えのアラームを P1 から P2 に変えた。14 日で質問 73 件のうち 25 秒超が 11 件（アラーム 11 回）、29 秒超が 3 件で、25 秒超えの多くは失敗に至っていないため。管理画面の「インシデント」は名前が `P1-` で始まるアラームを数えるので、25 秒超えは数えなくなる
 5. p90 のアラームは、質問の 1 行から計算する（以前は Lambda の実行時間で、同じ関数で動く見出しの生成が混ざって低く出ていた）
+6. p90 と 25 秒超えの 2 つのアラームが見る数字は、環境ごとの名前空間 `EleKnowledge/<環境>/Rag`（dev なら `EleKnowledge/dev/Rag`）の `RequestLatencyMs`。ログから作る数字には次元が無いので、名前空間に環境を入れて dev と prd を分けている。配備の後は、通常チャットを 1 件送ってこの名前空間に値が入ることと、2 つのアラームがそこを見ていることを確かめる
+7. アラームが数えた行そのものは、保存クエリ `EleKnowledge/<環境>/rag-request-latency` で見る（条件はアラームのフィルターと同じ: `rag_request` 行・経路 `/rag/query`・200 と 500 以上）。`rag-slow-requests` は Lambda の実行時間（見出し生成の実行も出る）、`slow-requests` は API Gateway の時間で、どちらもアラームとは別の数字
+8. このアラームに入らないもの: 関数が制限時間で切れて `rag_request` 行を出せなかった実行。利用者には 504 が返り、`P1-rag-api-5xx` と Lambda の `Errors` で分かる
 
 ### 5.3 回答が空・変
 1. `/admin/failures` に not_found が増えていないか（KB 側の変化）

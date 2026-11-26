@@ -607,14 +607,19 @@ Resources:
   #   25 秒は「近づいた」の早期警告。即時対応の扱いにはしない
   # ------------------------------------------------------------------
   # 回答を返した質問（200）と、失敗した質問（500 以上）の時間。入力の誤りなどの 4xx は速いので入れない。
+  # 経路は POST /rag/query に限る。同じ関数に別の POST の経路が足されても、その行が混ざって p90 が下がらないようにする
+  # （共有 dev の直近 14 日の rag_request 行 79 件は、すべて route が /rag/query。2026-11-26 に実ログで確認）。
   # DefaultValue は置かない（0 を混ぜると p90 が下がる）。
+  # 名前空間には環境を入れる。ログから作る数字には次元が無いので、同じアカウント・リージョンに dev と prd を
+  # 既定の ProjectName のまま配備すると、名前空間が同じだと両方の値が 1 本の時系列に混ざる（2026-11-25 mona の指摘）。
+  # フィルターと 2 つのアラームで同じ名前空間を使うこと。
   RagRequestLatencyFilter:
     Type: AWS::Logs::MetricFilter
     Properties:
       LogGroupName: !Sub /aws/lambda/${RagFunctionName}
-      FilterPattern: '{ $.event = "rag_request" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
+      FilterPattern: '{ $.event = "rag_request" && $.route = "/rag/query" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
       MetricTransformations:
-        - MetricNamespace: !Sub ${ProjectName}/Rag
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
           MetricName: RequestLatencyMs
           MetricValue: '$.latencyMs'
           Unit: Milliseconds
@@ -630,8 +635,8 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-duration-p90
-      AlarmDescription: "同期の回答（POST /rag/query）の時間の p90（15 分間、rag_request 行の latencyMs）が長い（Bedrock / KB の遅延傾向） → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests、Bedrock メトリクス InvocationLatency"
-      Namespace: !Sub ${ProjectName}/Rag
+      AlarmDescription: "同期の回答（POST /rag/query）の時間の p90（15 分間、rag_request 行の latencyMs）が長い（Bedrock / KB の遅延傾向） → 最初に見る場所: ランブック §5.2 / 保存クエリ rag-request-latency（このアラームと同じ行を遅い順に出す）、Bedrock メトリクス InvocationLatency"
+      Namespace: !Sub ${ProjectName}/${Environment}/Rag
       MetricName: RequestLatencyMs
       ExtendedStatistic: p90
       Period: 900
@@ -653,9 +658,9 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-duration-max
-      AlarmDescription: "1 回の同期の回答（POST /rag/query。rag_request 行の latencyMs の最大値）が API Gateway の 29 秒の上限に近づいた（25 秒超え。早期警告）。同じ関数で動く見出し生成の実行は数えない。実際に 504 になった時は P1-rag-api-5xx が鳴る → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests。連続するなら §7 の代替モデルへ"
+      AlarmDescription: "1 回の同期の回答（POST /rag/query。rag_request 行の latencyMs の最大値）が API Gateway の 29 秒の上限に近づいた（25 秒超え。早期警告）。同じ関数で動く見出し生成の実行は数えない。行を出す前に関数の制限時間で切れた実行も数えない（その時は P1-rag-api-5xx が鳴る）→ 最初に見る場所: ランブック §5.2 / 保存クエリ rag-request-latency（このアラームと同じ行を遅い順に出す）。連続するなら §7 の代替モデルへ"
       # p90 と同じメトリクス（質問の 1 行）。Lambda の Duration は見出し生成の非同期の実行も含むので使わない
-      Namespace: !Sub ${ProjectName}/Rag
+      Namespace: !Sub ${ProjectName}/${Environment}/Rag
       MetricName: RequestLatencyMs
       Statistic: Maximum
       Period: 300
@@ -1249,6 +1254,20 @@ Resources:
         filter @type = "REPORT"
         | fields @timestamp, @requestId, @duration, @maxMemoryUsed / 1024 / 1024 as memMB
         | sort @duration desc
+        | limit 50
+
+  # 同期の回答の時間のアラーム（P2-rag-duration-p90 / P2-rag-duration-max）と同じ行を、遅い順に出す。
+  # 条件は RagRequestLatencyFilter と同じにすること（アラームが数えた行を、そのまま見られるようにするため）。
+  # rag-slow-requests は Lambda の REPORT（見出し生成の実行も出る）、slow-requests は API Gateway の時間で、どちらも別の数字。
+  QueryRagRequestLatency:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub ${ProjectName}/${Environment}/rag-request-latency
+      LogGroupNames: [!Sub '/aws/lambda/${RagFunctionName}']
+      QueryString: |
+        filter event = "rag_request" and route = "/rag/query" and (statusCode = 200 or statusCode >= 500)
+        | fields @timestamp, requestId, statusCode, latencyMs, responseType, mode
+        | sort latencyMs desc
         | limit 50
 
   # --- アクセスログ（API Gateway、JSON 1 行/リクエスト）用。設計 2026-09-10 dashboard v2 §4.3 I6 ---
