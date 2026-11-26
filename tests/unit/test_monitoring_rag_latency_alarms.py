@@ -92,7 +92,8 @@ def test_the_saved_query_shows_the_same_rows_the_alarms_count(resources):
     assert _sub(query["Name"]) == "${ProjectName}/${Environment}/rag-request-latency"
     assert [_sub(name) for name in query["LogGroupNames"]] == ["/aws/lambda/${RagFunctionName}"]
     text = query["QueryString"]
-    for condition in ('event = "rag_request"', 'route = "/rag/query"', "statusCode = 200", "statusCode >= 500"):
+    for condition in ('event = "rag_request"', 'route = "/rag/query"', "statusCode = 200", "statusCode >= 500",
+                      "latencyMs >= 0"):
         assert condition in text
     assert "sort latencyMs desc" in text
     for name in ("RagDurationP90Alarm", "RagDurationMaxAlarm"):

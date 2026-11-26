@@ -1265,7 +1265,7 @@ Resources:
       Name: !Sub ${ProjectName}/${Environment}/rag-request-latency
       LogGroupNames: [!Sub '/aws/lambda/${RagFunctionName}']
       QueryString: |
-        filter event = "rag_request" and route = "/rag/query" and (statusCode = 200 or statusCode >= 500)
+        filter event = "rag_request" and route = "/rag/query" and (statusCode = 200 or statusCode >= 500) and latencyMs >= 0
         | fields @timestamp, requestId, statusCode, latencyMs, responseType, mode
         | sort latencyMs desc
         | limit 50

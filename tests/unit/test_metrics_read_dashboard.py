@@ -151,7 +151,7 @@ def test_build_dashboard_incident_morning():
     assert [e["title"] for e in events] == ["P1-rag-api-5xx", "P1-rag-duration-max"]
     assert events[0]["durationSec"] is None and events[0]["resolvedAt"] is None
     assert events[1]["durationSec"] == 900 and events[1]["resolvedAt"] == "2026-09-23T14:25:00Z"
-    assert events[1]["logGroup"] == "/aws/lambda/rag-dev" and events[1]["queryName"] == "EleKnowledge/dev/slow-requests"
+    assert events[1]["logGroup"] == "/aws/lambda/rag-dev" and events[1]["queryName"] == "EleKnowledge/dev/rag-request-latency"
     assert events[1]["from"] == "2026-09-23T13:55:00Z" and events[1]["to"] == "2026-09-23T14:25:00Z"
 
 
@@ -184,6 +184,10 @@ def test_log_hint_maps_alarm_names():
     assert read.log_hint("P2-rag-api-4xx-spike", "2026-09-20T05:11:00Z")["queryName"] == "EleKnowledge/dev/api-4xx-breakdown"
     assert read.log_hint("P2-rag-api-4xx-spike", "2026-09-20T05:11:00Z")["logGroup"] == "/aws/apigateway/rag-api-dev"
     assert read.log_hint("P1-chat-api-5xx", "x")["queryName"] == "EleKnowledge/dev/chat-error-lines"
+    # 同期の回答の時間のアラームは、アラームと同じ行を出す保存クエリへ（P1 だった頃の履歴も同じ）
+    for alarm in ("P2-rag-duration-p90", "P2-rag-duration-max", "P1-rag-duration-max"):
+        hint = read.log_hint(alarm, "2026-11-26T02:00:00Z")
+        assert (hint["logGroup"], hint["queryName"]) == ("/aws/lambda/rag-dev", "EleKnowledge/dev/rag-request-latency")
     assert read.log_hint("P1-cognito-email-errors", "x")["logGroup"] is None
 
 
