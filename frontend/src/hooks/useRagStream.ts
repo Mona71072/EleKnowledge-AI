@@ -4,6 +4,8 @@ import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
 import type { ChatMode, Message } from '@/types/chat';
 import {
+  buildClientTimingBody, clientTimingEnabled, createClientTimingRecorder, sendClientTiming,
+  type ClientTimingOutcome,
   createViewTracker, initialStreamState, isGatewayTimeout, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped,
   markTimedOut, markUnconfirmed,
   readRagStream, recoverSavedAnswer, reduceStreamEvent, refreshSessionsWhileWaiting, streamMessagePatch,
@@ -24,6 +26,9 @@ const REQUEST_TIMEOUT_MS = 10000;
 const STEP_TIMEOUT_MS = 12000;
 // 読み直し全体の期限。確認が毎回時間切れになっても、ここで「読み直せなかった」に替えて送信欄を戻す
 const RECOVERY_TOTAL_LIMIT_MS = 90000;
+
+// 画面側の計測（利用者が画面で待つ時間）を送るか。'on' のときだけ（既定はオフ。受け口の配備の後でオンにする）
+const CLIENT_TIMING_ENABLED = clientTimingEnabled(process.env.NEXT_PUBLIC_RAG_CLIENT_TIMING);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -188,10 +193,29 @@ export function useRagStream(options: RagStreamOptions) {
     setStreamActive(true);
     const isCurrent = () => runRef.current === localId;
     const elapsed = () => (performance.now() - startedAt) / 1000;
+    // 画面側の計測。起点は issueRequestId() を呼んだ時刻（画面で送信の処理を始めた時点）。起点が分からなければ測らない
+    const timingOrigin = CLIENT_TIMING_ENABLED ? view.issuedAt(clientRequestId) : null;
+    const timing = timingOrigin === null ? null : createClientTimingRecorder(timingOrigin);
+    let timingSent = false;
+    /** 結果が決まった時に 1 回だけ送る（投げっぱなし）。手放された実行（別の会話へ移った）は送らない */
+    const reportTiming = (result: ClientTimingOutcome, responseType: unknown = null) => {
+      if (!timing || timingSent || !isCurrent()) return;
+      timingSent = true;
+      const body = buildClientTimingBody({
+        clientRequestId,
+        outcome: result,
+        responseType,
+        hadNotice: state.hadNotice,
+        marks: result === 'fallback' ? {} : timing.marks(), // 同期へ切り替える時は、どの時点も測っていない扱い
+      });
+      if (body) sendClientTiming({ url: `${options.chatApiUrl}/chat/client-timing`, token, body });
+    };
     const render = (recovering = false) => {
       if (!isCurrent()) return;
       const patch = streamMessagePatch(state, elapsed(), recovering);
       setMessages((previous) => previous.map((m) => (m.clientKey === localId ? { ...m, ...patch } : m)));
+      // 「画面に描かれた時点」は、描画の処理（setMessages）を呼んだ時刻で近似する（React の反映はその直後）
+      timing?.markRendered(state);
     };
     const removePlaceholder = () => setMessages((previous) => previous.filter((m) => m.clientKey !== localId));
     setMessages((previous) => [...previous, {
@@ -199,6 +223,7 @@ export function useRagStream(options: RagStreamOptions) {
       ...streamMessagePatch(state, 0),
     }]);
     try {
+      timing?.mark('httpStart'); // readRagStream は、最初の await より前に fetch を呼ぶ
       const outcome = await readRagStream({
         url: `${options.apiUrl}/rag/query/stream`,
         token,
@@ -223,6 +248,7 @@ export function useRagStream(options: RagStreamOptions) {
       if (outcome.outcome === 'unconfirmed') {
         // 質問が届いたか分からない。送り直さず、会話が分かっていれば履歴から読み直す
         state = markUnconfirmed(state);
+        reportTiming('unconfirmed'); // 読み直しを始める前に送る（読み直しの結果は含めない）
         setStreamActive(false);
         options.setLoading(false);
         if (currentSession) {
@@ -240,16 +266,20 @@ export function useRagStream(options: RagStreamOptions) {
         removePlaceholder();
         // 経路が無い・対象の外と応答で分かったとき。どちらも処理されていないので、同期でやり直してよい
         if (isStreamRouteMissing(outcome.status, outcome.body) || isStreamNotAllowed(outcome.status, outcome.body)) {
+          reportTiming('fallback'); // この後の同期の送信は測らない
           return 'fallback';
         }
-        // SECURITY: 認証切れは同期と同じ扱い（ログイン画面へ）。送り直さない
+        // SECURITY: 認証切れは同期と同じ扱い（ログイン画面へ）。送り直さない。
+        // 計測も送らない（切れたトークンで送ると 401 になり、API の 4xx が増えるだけで記録にならない）
         if (options.handleAuthenticationError(Object.assign(new Error('stream'), { status: outcome.status }))) {
           return 'handled';
         }
+        reportTiming('error');
         options.setError(`エラーが発生しました: ${outcome.body?.message || outcome.status}`);
         return 'handled';
       }
       if (outcome.outcome === 'error') {
+        reportTiming('error');
         removePlaceholder();
         options.setError(`エラーが発生しました: ${state.error?.message || 'Unknown error'}`);
         return 'handled';
@@ -266,6 +296,10 @@ export function useRagStream(options: RagStreamOptions) {
           }
           return m;
         }));
+        // 全文を画面に出した（描画の処理を呼んだ時刻で近似）。途中の描画を待たずに届いた時点も、ここで出たとみなす
+        timing?.markRendered(state);
+        timing?.mark('done');
+        reportTiming('done', data.responseType);
         if (!currentSession && data.sessionId) {
           options.setCurrentSession(data.sessionId);
           await options.fetchSessions(options.ragMode);
@@ -281,10 +315,12 @@ export function useRagStream(options: RagStreamOptions) {
       if (outcome.outcome === 'aborted') {
         state = markStopped(state);
         render();
+        reportTiming('stopped');
         return 'handled';
       }
       state = markInterrupted(state);
       render(true);
+      reportTiming('interrupted'); // 読み直しを始める前に送る（読み直しの結果は含めない）
       setStreamActive(false);
       options.setLoading(false);
       const recovered = sessionId ? await recoverAnswer(sessionId, clientRequestId, localId, isCurrent) : false;

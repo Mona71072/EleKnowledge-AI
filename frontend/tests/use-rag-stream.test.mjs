@@ -25,8 +25,13 @@ async function settle(rounds = 400) {
  * get(url) は axios.get の代わり。fetchSessionMessages は画面と同じく、最初に detachStream を呼ぶ。
  * reloadResults は読み込み直しの結果（'ok' / 'failed' / 'auth'、または結果を返す関数）を呼ばれた順に並べる。
  * 待ち時間のうち 1 回の確認の時間切れ（12 秒）は自動では進めず、fireSlowTimers() で進める。
+ * clientTiming は NEXT_PUBLIC_RAG_CLIENT_TIMING の値。計測の送信（sendClientTiming）は本物を使い、fetch だけを
+ * timingFetch に差し替えて calls.timing に記録する。
  */
-function loadHook({ get, reloadResults = ['ok'], currentSession = 'session-A', readRagStream } = {}) {
+function loadHook({
+  get, reloadResults = ['ok'], currentSession = 'session-A', readRagStream, clientTiming,
+  timingFetch = async () => ({ ok: true, status: 200 }),
+} = {}) {
   const slots = [];
   const react = {
     useState(init) {
@@ -36,13 +41,20 @@ function loadHook({ get, reloadResults = ['ok'], currentSession = 'session-A', r
     },
     useRef: (value) => ({ current: value }),
   };
-  const calls = { get: [], configs: [], reloads: [], reloadArgs: [], sessions: 0, errors: [] };
+  const calls = { get: [], configs: [], reloads: [], reloadArgs: [], sessions: 0, errors: [], timing: [] };
   const axios = {
     __esModule: true,
     default: { get: async (url, config) => { calls.get.push(url); calls.configs.push(config); return get(url, config); } },
   };
   const slowTimers = [];
-  const lib = readRagStream ? { ...ragStream, readRagStream } : ragStream;
+  const lib = {
+    ...ragStream,
+    ...(readRagStream ? { readRagStream } : {}),
+    sendClientTiming: (sendOptions) => ragStream.sendClientTiming({
+      ...sendOptions,
+      fetchImpl: (url, init) => { calls.timing.push({ url, init, body: JSON.parse(init.body) }); return timingFetch(url, init); },
+    }),
+  };
   const moduleObject = { exports: {} };
   const context = {
     module: moduleObject, exports: moduleObject.exports,
@@ -50,6 +62,7 @@ function loadHook({ get, reloadResults = ['ok'], currentSession = 'session-A', r
     setTimeout: (fn, ms) => { if (ms >= 10000) slowTimers.push(fn); else setImmediate(fn); },
     crypto: globalThis.crypto, performance, requestAnimationFrame: (fn) => setImmediate(fn), cancelAnimationFrame() {},
     AbortController, Error,
+    process: { env: { NEXT_PUBLIC_RAG_CLIENT_TIMING: clientTiming } },
   };
   vm.runInNewContext(outputText, context);
   let messages = [{ id: 'u1', role: 'user', content: '質問 A' }];
@@ -319,4 +332,136 @@ test('続き 4: 読み直しからの読み込み直しは「読み直しから�
   await settle();
   assert.deepEqual(calls.reloadArgs, [true, true]);
   assert.deepEqual(calls.errors, []);
+});
+
+// --- 画面側の計測（POST /chat/client-timing） ---
+
+const sseEvents = (events) => async ({ onEvent }) => {
+  for (const [event, data] of events) {
+    await tick(); // 描画の 1 コマを挟む（requestAnimationFrame は setImmediate に差し替えてある）
+    await tick();
+    onEvent({ event, data });
+  }
+  await tick();
+  await tick();
+  return { outcome: 'done' };
+};
+const ANSWER_EVENTS = [
+  ['stage', { key: 'accepted', sessionId: 'session-A' }],
+  ['delta', { text: '機種が未指定です。', kind: 'notice' }],
+  ['delta', { text: '溝の幅は' }],
+  ['delta', { text: '10 mm です' }],
+  ['done', { sessionId: 'session-A', content: '機種が未指定です。溝の幅は 10 mm です', responseType: 'pages', aiMessageId: 'a1' }],
+];
+const TIMING_KEYS = ['clientRequestId', 'transport', 'outcome', 'responseType', 'hadNotice', 'httpStartMs', 'acceptedMs', 'firstAnswerTextMs', 'doneMs'];
+
+test('計測: フラグがオフ（未設定・on 以外）なら /chat/client-timing を呼ばない', async () => {
+  for (const clientTiming of [undefined, '', 'true', 'ON', 'admin']) {
+    const { hook, calls } = loadHook({ clientTiming, readRagStream: sseEvents(ANSWER_EVENTS) });
+    assert.equal(await hook.runStream({ clientRequestId: hook.issueRequestId() }, 'synthetic-token', 'u1'), 'handled');
+    await settle(10);
+    assert.deepEqual(calls.timing, [], String(clientTiming));
+  }
+});
+
+test('計測: フラグが on で done なら 1 回だけ送る（URL・メソッド・Authorization・本文）。① ≦ ② ≦ ③ の順', async () => {
+  const { hook, calls } = loadHook({ clientTiming: 'on', readRagStream: sseEvents(ANSWER_EVENTS) });
+  const id = hook.issueRequestId();
+  assert.equal(await hook.runStream({ clientRequestId: id, query: '質問 A', userId: 'synthetic-user' }, 'synthetic-token', 'u1'), 'handled');
+  await settle(10);
+  assert.equal(calls.timing.length, 1);
+  const [{ url, init, body }] = calls.timing;
+  assert.equal(url, 'https://chat.invalid/chat/client-timing');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.keepalive, true);
+  assert.equal(init.headers.Authorization, 'Bearer synthetic-token');
+  assert.deepEqual(Object.keys(body).sort(), [...TIMING_KEYS].sort());
+  assert.equal(body.clientRequestId, id);
+  assert.equal(body.transport, 'stream');
+  assert.equal(body.outcome, 'done');
+  assert.equal(body.responseType, 'pages');
+  assert.equal(body.hadNotice, true);
+  for (const key of ['httpStartMs', 'acceptedMs', 'firstAnswerTextMs', 'doneMs']) assert.ok(Number.isInteger(body[key]), key);
+  assert.ok(body.httpStartMs <= body.acceptedMs);
+  assert.ok(body.acceptedMs <= body.firstAnswerTextMs);
+  assert.ok(body.firstAnswerTextMs <= body.doneMs);
+  // 質問文・回答・sessionId・userId は送らない
+  assert.doesNotMatch(init.body, /質問 A|溝の幅|session-A|synthetic-user/u);
+});
+
+test('計測: fallback・stopped・interrupted・unconfirmed・error のそれぞれで outcome が合い、1 回だけ送る', async () => {
+  const cases = [
+    ['fallback', async () => ({ outcome: 'http_error', status: 403, body: { message: 'Missing Authentication Token' } }), 'fallback'],
+    ['stopped', async ({ onEvent }) => { onEvent({ event: 'stage', data: { key: 'accepted' } }); return { outcome: 'aborted' }; }, 'handled'],
+    ['interrupted', async ({ onEvent }) => { onEvent({ event: 'stage', data: { key: 'accepted' } }); return { outcome: 'interrupted' }; }, 'handled'],
+    ['unconfirmed', async () => ({ outcome: 'unconfirmed', errorName: 'TypeError' }), 'handled'],
+    ['error', async () => ({ outcome: 'http_error', status: 500, body: { message: 'failed' } }), 'handled'],
+    ['error', async ({ onEvent }) => { onEvent({ event: 'error', data: { message: 'failed' } }); return { outcome: 'error' }; }, 'handled'],
+  ];
+  for (const [expected, readRagStream, returned] of cases) {
+    let id;
+    const { hook, calls } = loadHook({ clientTiming: 'on', readRagStream, get: async () => answerFor(id) });
+    id = hook.issueRequestId();
+    assert.equal(await hook.runStream({ clientRequestId: id }, 'synthetic-token', 'u1'), returned, expected);
+    await settle();
+    assert.equal(calls.timing.length, 1, expected);
+    const { body } = calls.timing[0];
+    assert.equal(body.outcome, expected);
+    assert.equal(body.doneMs, null, expected);
+    assert.equal(body.firstAnswerTextMs, null, expected);
+    if (expected === 'fallback') {
+      // 同期へ切り替える時は、どの時点も測っていない扱い
+      for (const key of ['httpStartMs', 'acceptedMs']) assert.equal(body[key], null, key);
+    } else {
+      assert.ok(Number.isInteger(body.httpStartMs), expected);
+    }
+  }
+});
+
+test('計測: 認証切れ（401）では送らない（切れたトークンで送っても 401 になるだけ）', async () => {
+  const { hook, calls } = loadHook({ clientTiming: 'on', readRagStream: async () => ({ outcome: 'http_error', status: 401, body: null }) });
+  assert.equal(await hook.runStream({ clientRequestId: hook.issueRequestId() }, 'synthetic-token', 'u1'), 'handled');
+  await settle(10);
+  assert.deepEqual(calls.timing, []);
+});
+
+test('計測: 送信が失敗（reject・500・例外）しても、回答の表示と戻り値は変わらない', async () => {
+  const failures = [
+    async () => { throw new TypeError('Failed to fetch'); },
+    async () => ({ ok: false, status: 500 }),
+    () => { throw new Error('sync failure'); },
+  ];
+  for (const timingFetch of failures) {
+    const { hook, calls, messages } = loadHook({ clientTiming: 'on', timingFetch, readRagStream: sseEvents(ANSWER_EVENTS) });
+    assert.equal(await hook.runStream({ clientRequestId: hook.issueRequestId() }, 'synthetic-token', 'u1'), 'handled');
+    await settle(10);
+    assert.equal(calls.timing.length, 1);
+    assert.deepEqual(calls.errors, []);
+    const answer = Array.from(messages()).find((m) => m.id === 'a1');
+    assert.equal(answer.content, '機種が未指定です。溝の幅は 10 mm です');
+    assert.equal(answer.stream.phase, 'done');
+  }
+});
+
+test('計測: 別の会話へ移って手放された実行は送らない', async () => {
+  let current;
+  const { hook, calls } = loadHook({
+    clientTiming: 'on',
+    readRagStream: async ({ onEvent }) => {
+      onEvent({ event: 'stage', data: { key: 'accepted' } });
+      current.detachStream(); // 会話 B を開いた
+      return { outcome: 'aborted' };
+    },
+  });
+  current = hook;
+  assert.equal(await hook.runStream({ clientRequestId: hook.issueRequestId() }, 'synthetic-token', 'u1'), 'handled');
+  await settle(10);
+  assert.deepEqual(calls.timing, []);
+});
+
+test('計測: 起点（issueRequestId で作った ID）が分からない送信は測らない', async () => {
+  const { hook, calls } = loadHook({ clientTiming: 'on', readRagStream: sseEvents(ANSWER_EVENTS) });
+  await hook.runStream({ clientRequestId: globalThis.crypto.randomUUID() }, 'synthetic-token', 'u1');
+  await settle(10);
+  assert.deepEqual(calls.timing, []);
 });

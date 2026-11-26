@@ -642,3 +642,145 @@ test('続き 2: 会話一覧の確認が返らなくても、時間切れで次�
   assert.deepEqual(result, { outcome: 'finished', refreshes: 1 });
   assert.equal(reads, 4);
 });
+
+// --- 画面側の計測（POST /chat/client-timing） ---
+
+import {
+  buildClientTimingBody, clientTimingEnabled, createClientTimingRecorder, sendClientTiming,
+} from '../src/lib/rag-stream.mjs';
+
+const TIMING_ID = '77777777-7777-4777-8777-777777777777';
+
+/** 時刻を手で進める記録器。events を 1 件ずつ状態に重ね、その都度「描いた」とみなす */
+function replayWithClock(events) {
+  let clock = 1000;
+  const recorder = createClientTimingRecorder(1000, () => clock);
+  let state = initialStreamState();
+  clock += 5;
+  recorder.mark('httpStart');
+  for (const [event, data] of events) {
+    clock += 10;
+    state = reduceStreamEvent(state, { event, data });
+    recorder.markRendered(state);
+    if (event === 'done') recorder.mark('done');
+  }
+  return { state, marks: recorder.marks() };
+}
+
+test('計測: フラグは on のときだけ（未設定・ほかの値はオフ）', () => {
+  assert.equal(clientTimingEnabled('on'), true);
+  for (const value of [undefined, '', 'true', 'ON', 'admin', 'off']) assert.equal(clientTimingEnabled(value), false);
+});
+
+test('計測: 注記あり（notice の delta → 生成本文の delta）では、② は生成本文の時点になり hadNotice が true', () => {
+  const { state, marks } = replayWithClock([
+    ['stage', { key: 'accepted', sessionId: 's1' }],
+    ['delta', { text: '機種が未指定です。', kind: 'notice' }],
+    ['delta', { text: '溝の幅は' }],
+    ['done', { content: '機種が未指定です。溝の幅は', responseType: 'pages' }],
+  ]);
+  // 表示する本文の組み立ては今までどおり（注記もつなぐ）
+  assert.equal(state.text, '機種が未指定です。溝の幅は');
+  assert.equal(state.hadNotice, true);
+  assert.deepEqual(marks, { httpStart: 5, accepted: 15, firstAnswerText: 35, done: 45 });
+});
+
+test('計測: 注記なしでは、② は最初の delta の時点になり hadNotice が false', () => {
+  const { state, marks } = replayWithClock([
+    ['stage', { key: 'accepted' }],
+    ['delta', { text: '溝の幅は' }],
+    ['delta', { text: '10 mm' }],
+    ['done', { content: '溝の幅は10 mm', responseType: 'pages' }],
+  ]);
+  assert.equal(state.hadNotice, false);
+  assert.equal(marks.firstAnswerText, 25);
+});
+
+test('計測（今の限界）: kind を付けない古い Lambda では、注記も生成本文として数えられる', () => {
+  const { state, marks } = replayWithClock([
+    ['stage', { key: 'accepted' }],
+    ['delta', { text: '機種が未指定です。' }], // 古い Lambda は注記にも kind を付けない
+    ['delta', { text: '溝の幅は' }],
+    ['done', { content: '機種が未指定です。溝の幅は' }],
+  ]);
+  assert.equal(state.hadNotice, false);
+  assert.equal(marks.firstAnswerText, 25); // 注記の時点
+});
+
+test('計測: 聞き返し・該当なし（delta なしで done）では、② が null', () => {
+  for (const responseType of ['clarify', 'not_found']) {
+    const { state, marks } = replayWithClock([
+      ['stage', { key: 'accepted' }],
+      ['done', { content: '症状を教えてください', responseType }],
+    ]);
+    const body = buildClientTimingBody({ clientRequestId: TIMING_ID, outcome: 'done', responseType, hadNotice: state.hadNotice, marks });
+    assert.equal(body.firstAnswerTextMs, null, responseType);
+    assert.equal(body.acceptedMs, 15);
+    assert.equal(body.doneMs, 25);
+    assert.equal(body.responseType, responseType);
+  }
+});
+
+test('計測: 同じ時点は最初の 1 回だけ覚える（後の描画で動かない）', () => {
+  let clock = 0;
+  const recorder = createClientTimingRecorder(0, () => clock);
+  const accepted = reduceStreamEvent(initialStreamState(), { event: 'stage', data: { key: 'accepted' } });
+  clock = 7;
+  recorder.markRendered(accepted);
+  clock = 30;
+  recorder.markRendered(accepted);
+  assert.deepEqual(recorder.marks(), { accepted: 7 });
+});
+
+test('計測: 本文の時点は整数に丸め、範囲外（負数・600000 超）・未計測は null。決めたキーだけを持つ', () => {
+  const body = buildClientTimingBody({
+    clientRequestId: TIMING_ID,
+    outcome: 'done',
+    responseType: 'pages',
+    hadNotice: true,
+    marks: { httpStart: 12.4, accepted: -3, firstAnswerText: 600000.4, done: 600001 },
+    query: '質問', sessionId: 's1', userId: 'u1',
+  });
+  assert.deepEqual(body, {
+    clientRequestId: TIMING_ID,
+    transport: 'stream',
+    outcome: 'done',
+    responseType: 'pages',
+    hadNotice: true,
+    httpStartMs: 12,
+    acceptedMs: null,
+    firstAnswerTextMs: 600000,
+    doneMs: null,
+  });
+  // -0.4 は 0（-0 にしない）、NaN・文字列は null
+  const edge = buildClientTimingBody({
+    clientRequestId: TIMING_ID, outcome: 'stopped', marks: { httpStart: -0.4, accepted: Number.NaN, done: '5' },
+  });
+  assert.equal(Object.is(edge.httpStartMs, 0), true);
+  assert.equal(edge.acceptedMs, null);
+  assert.equal(edge.doneMs, null);
+  for (const key of ['httpStartMs', 'acceptedMs', 'firstAnswerTextMs', 'doneMs']) {
+    assert.ok(edge[key] === null || Number.isInteger(edge[key]), key);
+  }
+  // hadNotice は必ず真偽、responseType は決めた値か null
+  assert.equal(edge.hadNotice, false);
+  assert.equal(edge.responseType, null);
+  assert.equal(buildClientTimingBody({ clientRequestId: TIMING_ID, outcome: 'done', responseType: 'research', hadNotice: null }).hadNotice, false);
+  assert.equal(buildClientTimingBody({ clientRequestId: TIMING_ID, outcome: 'done', responseType: 'research' }).responseType, null);
+  // 送れない入力は送らない
+  assert.equal(buildClientTimingBody({ clientRequestId: 'x', outcome: 'done' }), null);
+  assert.equal(buildClientTimingBody({ clientRequestId: TIMING_ID, outcome: 'aborted' }), null);
+});
+
+test('計測の送信は投げっぱなし: keepalive で 1 回 POST し、失敗（reject・例外）は外へ出さない', async () => {
+  const sent = [];
+  const body = buildClientTimingBody({ clientRequestId: TIMING_ID, outcome: 'done' });
+  sendClientTiming({ url: 'https://chat.invalid/chat/client-timing', token: 'T', body, fetchImpl: (url, init) => { sent.push({ url, init }); return Promise.reject(new TypeError('x')); } });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].init.method, 'POST');
+  assert.equal(sent[0].init.keepalive, true);
+  assert.equal(sent[0].init.headers.Authorization, 'Bearer T');
+  assert.deepEqual(JSON.parse(sent[0].init.body), body);
+  assert.doesNotThrow(() => sendClientTiming({ url: 'u', token: 'T', body, fetchImpl: () => { throw new Error('sync'); } }));
+  await new Promise((resolve) => setImmediate(resolve)); // 取り扱われない拒否にならない
+});

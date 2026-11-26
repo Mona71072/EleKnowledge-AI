@@ -20,6 +20,12 @@ export interface StreamState {
   result: Record<string, any> | null;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   error: Record<string, any> | null;
+  /** 受付（stage accepted）を受けた */
+  accepted: boolean;
+  /** 注記（kind: 'notice' の delta）を受けた */
+  hadNotice: boolean;
+  /** 生成本文（kind の無い delta）の最初の文字を受けた */
+  answerTextStarted: boolean;
 }
 
 export type StreamOutcome =
@@ -44,8 +50,9 @@ export interface ViewTracker {
   advance(): void;
   issue(): string;
   isSameView(id: unknown): boolean;
+  issuedAt(id: unknown): number | null;
 }
-export declare function createViewTracker(makeId?: () => string): ViewTracker;
+export declare function createViewTracker(makeId?: () => string, now?: () => number): ViewTracker;
 export declare function recoverSavedAnswer(options: {
   clientRequestId: unknown;
   attempts: number;
@@ -100,3 +107,37 @@ export declare function streamMessagePatch(
 export declare function isStreamRouteMissing(status: number, body: any): boolean;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export declare function isStreamNotAllowed(status: number, body: any): boolean;
+
+export type ClientTimingPoint = 'httpStart' | 'accepted' | 'firstAnswerText' | 'done';
+export type ClientTimingOutcome = 'done' | 'interrupted' | 'unconfirmed' | 'stopped' | 'fallback' | 'error';
+export interface ClientTimingRecorder {
+  mark(name: ClientTimingPoint): void;
+  markRendered(state: StreamState): void;
+  marks(): Partial<Record<ClientTimingPoint, number>>;
+}
+export interface ClientTimingBody {
+  clientRequestId: string;
+  transport: 'stream';
+  outcome: ClientTimingOutcome;
+  responseType: 'pages' | 'clarify' | 'not_found' | null;
+  hadNotice: boolean;
+  httpStartMs: number | null;
+  acceptedMs: number | null;
+  firstAnswerTextMs: number | null;
+  doneMs: number | null;
+}
+export declare function clientTimingEnabled(value: string | undefined): boolean;
+export declare function createClientTimingRecorder(startedAt: number, now?: () => number): ClientTimingRecorder;
+export declare function buildClientTimingBody(input: {
+  clientRequestId: unknown;
+  outcome: ClientTimingOutcome;
+  responseType?: unknown;
+  hadNotice?: unknown;
+  marks?: Partial<Record<ClientTimingPoint, number>>;
+}): ClientTimingBody | null;
+export declare function sendClientTiming(options: {
+  url: string;
+  token: string;
+  body: ClientTimingBody;
+  fetchImpl?: typeof fetch;
+}): void;

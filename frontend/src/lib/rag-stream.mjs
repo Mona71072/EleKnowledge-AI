@@ -63,6 +63,10 @@ export function initialStreamState() {
     text: '',
     result: null,
     error: null,
+    // 画面側の計測（createClientTimingRecorder）が使う印。表示には使わない
+    accepted: false,
+    hadNotice: false,
+    answerTextStarted: false,
   };
 }
 
@@ -75,7 +79,9 @@ export function reduceStreamEvent(state, event) {
   const data = event.data || {};
   switch (event.event) {
     case 'stage':
-      if (data.key === 'accepted') return { ...state, phase: 'accepted', sessionId: data.sessionId || state.sessionId };
+      if (data.key === 'accepted') {
+        return { ...state, phase: 'accepted', accepted: true, sessionId: data.sessionId || state.sessionId };
+      }
       if (data.key === 'search' && data.state === 'start') return { ...state, phase: 'searching' };
       if (data.key === 'search' && data.state === 'done') {
         return { ...state, sourceCount: typeof data.count === 'number' ? data.count : state.sourceCount };
@@ -86,8 +92,15 @@ export function reduceStreamEvent(state, event) {
       return { ...state, modelFromQuestion: data.modelFromQuestion || null };
     case 'sources':
       return { ...state, sources: data };
-    case 'delta':
-      return typeof data.text === 'string' ? { ...state, text: state.text + data.text } : state;
+    case 'delta': {
+      if (typeof data.text !== 'string') return state;
+      const next = { ...state, text: state.text + data.text };
+      // 注記（機種未指定の注意書きなど、AI が作っていない定型文）は kind: 'notice' が付く。表示は本文と同じくつなぐ。
+      // 限界: kind を付けない古い Lambda の間は、注記も生成本文として数える（区別する手がかりが無い）
+      if (data.kind === 'notice') next.hadNotice = true;
+      else if (data.text) next.answerTextStarted = true;
+      return next;
+    }
     case 'done':
       // done の content が正。delta をつないだものと同じはずだが、食い違えば done に合わせる
       return {
@@ -157,11 +170,15 @@ export function hasSavedAnswerFor(savedMessages, clientRequestId) {
  * 要求の ID と対で覚えておき、応答が返った時に世代が変わっていれば、移動先の画面に案内を足さない・
  * 元の会話へ引き戻さない（#255 レビュー ①）。
  *
+ * ID を作った時刻も覚える。画面側の計測（createClientTimingRecorder）は、この時刻を送信の起点にする。
+ *
  * @param {() => string} [makeId] 要求の ID（clientRequestId）を作る関数。既定は UUID
+ * @param {() => number} [now] 時刻（ミリ秒）。既定は performance.now()
  */
-export function createViewTracker(makeId = () => globalThis.crypto.randomUUID()) {
+export function createViewTracker(makeId = () => globalThis.crypto.randomUUID(), now = () => globalThis.performance.now()) {
   let generation = 0;
   const issued = new Map();
+  const issuedAt = new Map();
   return {
     /** いまの世代。 */
     generation: () => generation,
@@ -169,15 +186,19 @@ export function createViewTracker(makeId = () => globalThis.crypto.randomUUID())
     advance() {
       generation += 1;
       issued.clear();
+      issuedAt.clear();
     },
-    /** 送信ごとの ID を作り、いまの世代と対で覚える。 */
+    /** 送信ごとの ID を作り、いまの世代と作った時刻と対で覚える。 */
     issue() {
       const id = makeId();
       issued.set(id, generation);
+      issuedAt.set(id, now());
       return id;
     },
     /** この ID を作った時から、画面が同じ会話のままか（覚えていない ID は false）。 */
     isSameView: (id) => issued.get(id) === generation,
+    /** この ID を作った時刻（覚えていない ID は null）。 */
+    issuedAt: (id) => (issuedAt.has(id) ? issuedAt.get(id) : null),
   };
 }
 
@@ -483,4 +504,93 @@ export function isStreamRouteMissing(status, body) {
  */
 export function isStreamNotAllowed(status, body) {
   return status === 403 && body?.code === 'StreamingNotAllowed';
+}
+
+// --- 画面側の計測（利用者が画面で待つ時間。POST /chat/client-timing） ---
+
+/** 1 つの時点として送れる上限（ミリ秒）。サーバーの検証（0〜600000 の整数）と合わせる。 */
+const CLIENT_TIMING_MAX_MS = 600000;
+const CLIENT_TIMING_OUTCOMES = ['done', 'interrupted', 'unconfirmed', 'stopped', 'fallback', 'error'];
+const CLIENT_TIMING_RESPONSE_TYPES = ['pages', 'clarify', 'not_found'];
+
+/**
+ * NEXT_PUBLIC_RAG_CLIENT_TIMING の値から、画面側の計測を送るかを決める（既定はオフ）。
+ * 'on' のときだけ送る。受け口（POST /chat/client-timing）の配備より前にオンにすると、API の 4xx のアラームが鳴る。
+ */
+export function clientTimingEnabled(value) {
+  return value === 'on';
+}
+
+/**
+ * 1 回の送信の時点を、起点（startedAt。issueRequestId を呼んだ時刻）からのミリ秒で覚える。
+ * 同じ時点は最初の 1 回だけ覚える。「画面に描かれた時点」は、そのイベントを反映する描画の処理
+ * （setMessages）を呼んだ時刻で近似する（React が実際に画面へ反映するのはその直後）。
+ * @param {number} startedAt 起点の時刻（ミリ秒）
+ * @param {() => number} [now] 時刻（ミリ秒）。既定は performance.now()
+ */
+export function createClientTimingRecorder(startedAt, now = () => globalThis.performance.now()) {
+  const marks = {};
+  const mark = (name) => {
+    if (!(name in marks)) marks[name] = now() - startedAt;
+  };
+  return {
+    /** 時点を覚える（'httpStart' / 'accepted' / 'firstAnswerText' / 'done'）。 */
+    mark,
+    /** いまの状態を画面に描いた。受付と生成本文の最初の文字が、この描画で初めて出たなら覚える。 */
+    markRendered(state) {
+      if (state?.accepted) mark('accepted');
+      if (state?.answerTextStarted) mark('firstAnswerText');
+    },
+    /** 覚えた時点の写し。 */
+    marks: () => ({ ...marks }),
+  };
+}
+
+function timingMs(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  return rounded >= 0 && rounded <= CLIENT_TIMING_MAX_MS ? rounded + 0 : null; // + 0 で -0 を 0 にする
+}
+
+/**
+ * POST /chat/client-timing へ送る本文を作る。決めたキーだけを入れる（質問文・回答・sessionId・userId は入れない）。
+ * 時点は整数のミリ秒（小数はサーバーが 400 を返すので丸める）。測れなかった・範囲外は null。
+ * 送れない入力（ID が UUID でない・outcome が決めた値でない）なら null を返す（送らない）。
+ * @param {{ clientRequestId: unknown, outcome: string, responseType?: unknown, hadNotice?: unknown,
+ *           marks?: Record<string, number> }} input
+ */
+export function buildClientTimingBody({ clientRequestId, outcome, responseType = null, hadNotice = false, marks = {} }) {
+  if (typeof clientRequestId !== 'string' || !CLIENT_REQUEST_ID_PATTERN.test(clientRequestId)) return null;
+  if (!CLIENT_TIMING_OUTCOMES.includes(outcome)) return null;
+  return {
+    clientRequestId,
+    transport: 'stream',
+    outcome,
+    responseType: CLIENT_TIMING_RESPONSE_TYPES.includes(responseType) ? responseType : null,
+    hadNotice: hadNotice === true,
+    httpStartMs: timingMs(marks.httpStart),
+    acceptedMs: timingMs(marks.accepted),
+    firstAnswerTextMs: timingMs(marks.firstAnswerText),
+    doneMs: timingMs(marks.done),
+  };
+}
+
+/**
+ * 計測を送る。投げっぱなしで、失敗・例外・200 以外はすべて捨てる（回答の表示に影響させない。再送しない）。
+ * 画面を閉じる途中でも届くよう keepalive を付ける。
+ * SECURITY: token は Authorization だけに入れ、ログに出さない。
+ * @param {{ url: string, token: string, body: object, fetchImpl?: typeof fetch }} options
+ */
+export function sendClientTiming({ url, token, body, fetchImpl = globalThis.fetch }) {
+  try {
+    const sent = fetchImpl(url, {
+      method: 'POST',
+      keepalive: true,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    Promise.resolve(sent).catch(() => undefined);
+  } catch {
+    // 送れなくても何もしない
+  }
 }
