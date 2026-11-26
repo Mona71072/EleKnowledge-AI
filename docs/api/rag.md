@@ -129,7 +129,7 @@ RAGクエリ実行
 
 - `omitNotices`（真偽値、省略時 `false`）: `true` のとき、回答の冒頭の注記文（機種の読み取り・機種未指定）を `content` に足さない。注記の種類は下の `assumptions.notes` で伝わる。真偽値以外は **400** `ValidationError`（`omitNotices must be a boolean`）。先輩チャット（`includeKnowhow: true`）では無視する。
 
-**Response に足す項目**（通常のチャットの応答だけ。先輩チャットの応答には付けない）
+**Response に足す項目**（`assumptions`・`notFound` は通常のチャットの応答だけで、先輩チャットの応答には付けない。`modelFromQuestion` は先輩チャット（`includeKnowhow: true`）でも従来どおり返る）
 
 ```json
 {

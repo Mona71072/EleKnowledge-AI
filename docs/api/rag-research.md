@@ -35,6 +35,8 @@ related-code:
 
 ## POST /rag/research
 
+> 最終検証: 2026-11-26 — #251 の `85fd16bc` のコードと照合した範囲は、202 の `pollAfterMs`・`modelFromQuestion`（`research_api.py`）と `sources` の要素数の検証（`research_request.py`）。共有 dev への配備は前で、実環境では未確認
+
 調査ジョブを作成し、workerを非同期起動する。
 
 **Request:**
@@ -53,7 +55,7 @@ related-code:
 - `clientRequestId`: 必須UUID。同じ送信の再試行には同じIDを使う。既存要求があれば同じjobIdを返す。
 - `sessionId`: 省略時は新規作成。指定時は所有者を確認し、他人・不存在を同じ404にする。
 - `filters`: 任意。`category`（安定キー文字列または文字列配列）と `modelType` を受け付ける。
-- `sources`: 任意（段階 2'-c）。検索対象 `document`（技術資料）/ `law`（法令）/ `knowhow`（ノウハウ）の配列。省略時は `["document"]`。重複は除き、空配列・未知の値・その利用者に使えない対象は `400 ValidationError`。使える対象は `GET /rag/research/quota` の `sources.available` で返す。
+- `sources`: 任意（段階 2'-c）。検索対象 `document`（技術資料）/ `law`（法令）/ `knowhow`（ノウハウ）の配列。省略時は `["document"]`。重複は除く。重複を除く前の入力が 4 要素以上（種類の数の 3 を超える）・空配列・未知の値・その利用者に使えない対象は `400 ValidationError`。使える対象は `GET /rag/research/quota` の `sources.available` で返す。
 - userId、質問本文、検索語はジョブ表へ複製しない。質問本文はchatlogsのuserメッセージだけに保存し、worker起動ペイロードは `{ "jobId": "..." }` のみ。
 
 **202 Accepted:**
@@ -64,9 +66,14 @@ related-code:
   "sessionId": "session_xxxxx",
   "userMessageId": "msg_...",
   "status": "queued",
-  "quota": { "limit": 10, "used": 1, "remaining": 9, "resetsAt": "2026-11-05T00:00:00+09:00" }
+  "quota": { "limit": 10, "used": 1, "remaining": 9, "resetsAt": "2026-11-05T00:00:00+09:00" },
+  "pollAfterMs": 5000,
+  "modelFromQuestion": null
 }
 ```
+
+- `pollAfterMs`: 新しく受け付けたときは `5000`（最初の `GET /rag/research/{jobId}` までの待ち時間）。同じ `clientRequestId` の再送で既存のジョブを返すときは、`queued` なら `5000`、`completed` なら `0`、それ以外の状態では付かない。
+- `modelFromQuestion`: 質問から読み取った機種キー。読み取らなかったときは `null`（`docs/api/rag.md` の「質問からの機種の読み取り」と同じ）。新しく受け付けたときだけ付く。
 
 聞き返しが必要な質問は同期 `200` の `responseType: "clarify"` を返し、日次回数を消費しない。
 
@@ -101,7 +108,14 @@ related-code:
 
 ## GET /rag/research?sessionId=...
 
+> 最終検証: 2026-11-26 — #251 の `85fd16bc` の `research_api.py`（`sessionId` の有無・所有者の確認・実行中のジョブの探し方）と照合。共有 dev への配備は前で、実環境では未確認
+
 セッション所有者の実行中jobを最大1件返す。再表示時にフロントがpollingを再開する。他人・不存在のsessionIdは404。
+
+- 実行中（`queued`・`running`）のジョブがあるとき: `200 {"job": { ... }}`。中身は `GET /rag/research/{jobId}` と同じ形。
+- 対象のジョブが無いとき: `200 {"job": null}`（404 ではない）。
+- `sessionId` が無いとき: `400 ValidationError`。
+- 探す範囲は、利用者本人の新しい順 20 件のジョブ。
 
 ## GET /rag/research/quota
 
