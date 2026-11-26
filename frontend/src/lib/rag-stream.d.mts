@@ -36,7 +36,7 @@ export declare function markStopped(state: StreamState): StreamState;
 export declare function markUnconfirmed(state: StreamState): StreamState;
 export declare function markTimedOut(state: StreamState, sessionId?: string | null): StreamState;
 export declare function isGatewayTimeout(status: unknown): boolean;
-export declare function hasSavedAnswerFor(savedMessages: unknown, question: unknown, knownIds: Iterable<string>): boolean;
+export declare function hasSavedAnswerFor(savedMessages: unknown, clientRequestId: unknown): boolean;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
 export declare function streamStatusLabel(state: StreamState, elapsedSeconds?: number): string;
 export declare function streamNotice(state: StreamState, recovering?: boolean): string;

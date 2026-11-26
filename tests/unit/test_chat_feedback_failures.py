@@ -153,6 +153,36 @@ def test_get_session_messages_rejects_different_rag_mode():
     assert json.loads(response["body"])["error"] == "SessionModeMismatch"
 
 
+def test_session_messages_return_the_client_request_id_to_the_owner_only():
+    """#255: 履歴 API は回答の行の clientRequestId をそのまま返す（画面の読み直しの照合に使う）。
+    所有者の確認は今までどおりで、他人の会話は 404。"""
+    rows = [
+        {"sessionId": "s1", "messageId": "m1", "userId": "user-1", "role": "user",
+         "ragMode": "normal", "content": "質問", "timestamp": "2026-11-25T01:00:00Z"},
+        {"sessionId": "s1", "messageId": "m2", "userId": "user-1", "role": "assistant",
+         "ragMode": "normal", "content": "回答", "timestamp": "2026-11-25T01:00:01Z",
+         "clientRequestId": "0f8fad5b-d9cb-469f-a165-70867728950e"},
+    ]
+    mod, table = load_app()
+    table.query.side_effect = [{"Items": rows[:1]}, {"Items": list(reversed(rows))}]
+    response = mod.lambda_handler(_event(
+        "GET", "/chat/sessions/s1/messages", qs={"mode": "normal"}, groups="user",
+        path_params={"sessionId": "s1"},
+    ), None)
+    assert response["statusCode"] == 200
+    messages = json.loads(response["body"])["messages"]
+    assert [m.get("clientRequestId") for m in messages] == [None, "0f8fad5b-d9cb-469f-a165-70867728950e"]
+
+    mod, table = load_app()
+    table.query.side_effect = [{"Items": rows[:1]}]
+    response = mod.lambda_handler(_event(
+        "GET", "/chat/sessions/s1/messages", qs={"mode": "normal"}, sub="user-2", groups="user",
+        path_params={"sessionId": "s1"},
+    ), None)
+    assert response["statusCode"] == 404
+    assert "0f8fad5b" not in response["body"]
+
+
 def test_feedback_bad_with_reason(monkeypatch):
     mod, table = load_app()
     table.query.return_value = {"Items": [{"userId": "user-1", "sessionId": "s1"}]}

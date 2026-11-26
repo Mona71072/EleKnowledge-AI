@@ -322,29 +322,9 @@ test('only a missing route allows the sync fallback', () => {
 });
 
 test('a sync answer cut by the 29 second gateway limit is not an error: it is read back, never resent', async () => {
-  const { markTimedOut, isGatewayTimeout, hasSavedAnswerFor, isFinished, initialStreamState, streamNotice, streamMessagePatch, reduceStreamEvent } =
+  const { markTimedOut, isGatewayTimeout, isFinished, initialStreamState, streamNotice, streamMessagePatch, reduceStreamEvent } =
     await import('../src/lib/rag-stream.mjs');
   assert.equal(isGatewayTimeout(504), true);
-  // 読み直しの判定: 待っている質問と、その直後の回答の組が新しく保存された時だけ「届いた」
-  const before = [
-    { messageId: 'u1', role: 'user', content: '前の質問' },
-    { messageId: 'a1', role: 'assistant', content: '前の回答' },
-  ];
-  const knownIds = new Set(['u1', 'a1', 'msg_local']);
-  const answered = [...before, { messageId: 'u2', role: 'user', content: '待っている質問' }, { messageId: 'a2', role: 'assistant', content: '回答' }];
-  assert.equal(hasSavedAnswerFor(answered, ' 待っている質問 ', knownIds), true);
-  assert.equal(hasSavedAnswerFor(before, '待っている質問', knownIds), false);
-  // 別のタブの、別の質問への回答が増えただけでは届いたとみなさない（件数では見ない）
-  const other = [...before, { messageId: 'u9', role: 'user', content: '別の質問' }, { messageId: 'a9', role: 'assistant', content: '別の回答' }];
-  assert.equal(hasSavedAnswerFor(other, '待っている質問', knownIds), false);
-  // 質問の行だけあって回答がまだ無い・直後が別の質問
-  assert.equal(hasSavedAnswerFor([...before, { messageId: 'u2', role: 'user', content: '待っている質問' }], '待っている質問', knownIds), false);
-  assert.equal(hasSavedAnswerFor([...other.slice(0, 3), { messageId: 'u2', role: 'user', content: '待っている質問' }, other[3]].slice(0, 4), '待っている質問', knownIds), false);
-  // 前に同じ文面で聞いて答えが出ている行（画面が知っている行）では届いたとみなさない
-  assert.equal(hasSavedAnswerFor([{ messageId: 'u1', role: 'user', content: '待っている質問' }, before[1]], '待っている質問', knownIds), false);
-  assert.equal(hasSavedAnswerFor(answered.map(({ messageId, ...row }) => ({ id: messageId, ...row })), '待っている質問', knownIds), true);
-  for (const broken of [null, undefined, 'x', [null, {}]]) assert.equal(hasSavedAnswerFor(broken, '待っている質問', knownIds), false);
-  assert.equal(hasSavedAnswerFor(answered, '', knownIds), false);
   for (const status of [200, 400, 401, 403, 404, 429, 500, 502, 503, undefined, null, '504']) {
     assert.equal(isGatewayTimeout(status), false, String(status));
   }
@@ -353,18 +333,15 @@ test('a sync answer cut by the 29 second gateway limit is not an error: it is re
   assert.equal(known.phase, 'timed_out');
   assert.equal(known.sessionId, 'session-1');
   assert.equal(isFinished(known), true);
-  assert.match(streamNotice(known, true), /時間がかかっています。保存された回答を読み込んでいます/u);
-  assert.match(streamNotice(known, false), /この会話を開き直してください/u);
-  // 新しい会話: 画面に会話の ID が無いので、一覧から開き直すよう案内する
+  assert.equal(streamNotice(known, true), '回答の作成に時間がかかっています。保存された回答を確認しています');
+  assert.equal(streamNotice(known, false), '回答が画面に届きませんでした。少し待ってからこの会話を開き直し、回答が保存されているか確認してください');
+  // 新しい会話: 画面に会話の ID が無いので、会話一覧で確かめるよう案内する
   const fresh = markTimedOut(initialStreamState(), null);
   assert.equal(fresh.sessionId, null);
-  assert.match(streamNotice(fresh, false), /左の会話の一覧からこの会話を開き直す/u);
-  // どの案内も、送り直しを勧めない・英語の原文や「エラー」を出さない
+  assert.equal(streamNotice(fresh, false), '回答が画面に届きませんでした。少し待ってから、左の会話一覧に今回の会話があるか確認してください');
+  // どの案内も、送り直しを勧めない・英語の原文や「エラー」を出さない（確認できるまで同じ質問を送り直さない）
   for (const notice of [streamNotice(known, true), streamNotice(known, false), streamNotice(fresh, false)]) {
-    assert.doesNotMatch(notice, /エラー|timed out|もう一度送/u);
-  }
-  for (const notice of [streamNotice(known, false), streamNotice(fresh, false)]) {
-    assert.match(notice, /同じ質問を送り直す必要はありません/u);
+    assert.doesNotMatch(notice, /エラー|timed out|もう一度送|送り直/u);
   }
   // 回答の欄には案内だけが出る（本文は空）。後から届いたイベントで状態は変わらない
   const patch = streamMessagePatch(known, 0, true);
@@ -373,4 +350,65 @@ test('a sync answer cut by the 29 second gateway limit is not an error: it is re
   assert.equal(patch.stream.notice, streamNotice(known, true));
   assert.equal(reduceStreamEvent(known, { event: 'delta', data: { text: 'x' } }).phase, 'timed_out');
   assert.equal(markTimedOut({ ...initialStreamState(), phase: 'done' }, 'session-1').phase, 'done');
+});
+
+// 読み直しの判定（#255。2026-11-25 mona の提案）: 履歴の順序や文面ではなく、送信ごとの clientRequestId で照合する
+test('読み直しは、同じ clientRequestId を持つ回答の行があるときだけ「届いた」とみなす', async () => {
+  const { hasSavedAnswerFor } = await import('../src/lib/rag-stream.mjs');
+  const idA = '11111111-1111-4111-8111-111111111111';
+  const idB = '22222222-2222-4222-8222-222222222222';
+  const answered = [
+    { messageId: 'u1', role: 'user', content: '質問' },
+    { messageId: 'a1', role: 'assistant', content: '回答', clientRequestId: idA },
+  ];
+  assert.equal(hasSavedAnswerFor(answered, idA), true);
+  assert.equal(hasSavedAnswerFor(answered, idB), false);
+  // 質問の行だけあって回答がまだ無い
+  assert.equal(hasSavedAnswerFor(answered.slice(0, 1), idA), false);
+  // 質問の行に同じ ID があっても、回答の行でなければ数えない
+  assert.equal(hasSavedAnswerFor([{ messageId: 'u1', role: 'user', content: '質問', clientRequestId: idA }], idA), false);
+  // 壊れた入力・ID の無い呼び出しは「届いていない」
+  for (const broken of [null, undefined, 'x', [null, {}]]) assert.equal(hasSavedAnswerFor(broken, idA), false);
+  for (const id of [undefined, null, '', 123, 'a b', 'x'.repeat(65)]) assert.equal(hasSavedAnswerFor(answered, id), false);
+});
+
+test('mona の再現: 質問 A → 質問 B → A への回答 の順に保存されても、B は復旧扱いにならず、A は自分の回答で復旧する', async () => {
+  const { hasSavedAnswerFor } = await import('../src/lib/rag-stream.mjs');
+  const idA = '11111111-1111-4111-8111-111111111111';
+  const idB = '22222222-2222-4222-8222-222222222222';
+  // 二つの処理で質問行と回答行の書き込みが交差した履歴
+  const crossed = [
+    { messageId: 'uA', role: 'user', content: '質問 A' },
+    { messageId: 'uB', role: 'user', content: '質問 B' },
+    { messageId: 'aA', role: 'assistant', content: 'A への回答', clientRequestId: idA },
+  ];
+  assert.equal(hasSavedAnswerFor(crossed, idA), true);
+  assert.equal(hasSavedAnswerFor(crossed, idB), false);
+  // その後 B の回答が保存されれば、B も復旧する
+  const later = [...crossed, { messageId: 'aB', role: 'assistant', content: 'B への回答', clientRequestId: idB }];
+  assert.equal(hasSavedAnswerFor(later, idB), true);
+});
+
+test('mona の再現: 別のタブから同じ文面の質問を同じ会話に送っても、ID で区別できる', async () => {
+  const { hasSavedAnswerFor } = await import('../src/lib/rag-stream.mjs');
+  const thisTab = '33333333-3333-4333-8333-333333333333';
+  const otherTab = '44444444-4444-4444-8444-444444444444';
+  const otherTabAnswered = [
+    { messageId: 'u1', role: 'user', content: '同じ文面' },
+    { messageId: 'a1', role: 'assistant', content: '別のタブへの回答', clientRequestId: otherTab },
+    { messageId: 'u2', role: 'user', content: '同じ文面' },
+  ];
+  assert.equal(hasSavedAnswerFor(otherTabAnswered, thisTab), false);
+  assert.equal(hasSavedAnswerFor(otherTabAnswered, otherTab), true);
+});
+
+test('ID の無い古い行だけの履歴（古い Lambda が保存した回答）では、復旧扱いにしない', async () => {
+  const { hasSavedAnswerFor } = await import('../src/lib/rag-stream.mjs');
+  const legacy = [
+    { messageId: 'u1', role: 'user', content: '待っている質問' },
+    { messageId: 'a1', role: 'assistant', content: '回答' },
+    { id: 'u2', role: 'user', content: '待っている質問' },
+    { id: 'a2', role: 'assistant', content: '回答', clientRequestId: null },
+  ];
+  assert.equal(hasSavedAnswerFor(legacy, '55555555-5555-4555-8555-555555555555'), false);
 });

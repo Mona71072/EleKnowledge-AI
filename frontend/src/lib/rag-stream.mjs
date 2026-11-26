@@ -131,29 +131,23 @@ export function markTimedOut(state, sessionId = null) {
   return isFinished(state) ? state : { ...state, phase: 'timed_out', sessionId: sessionId || null };
 }
 
+/** 画面が送信ごとに作る要求の ID（clientRequestId）の形。サーバーの検証（英数字とハイフン、64 文字まで）と合わせる。 */
+const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/u;
+
 /**
- * 読み直した履歴に、この質問への回答が保存されているか。
+ * 読み直した履歴に、この送信（clientRequestId）への回答が保存されているか。
  *
- * WHY: 回答の件数が増えたかどうかでは見ない。別のタブなどで同じ会話に別の質問の回答が保存されると、
- * 待っている質問の回答がまだ無いのに「届いた」と読んでしまう（2026-11-24 mona の指摘、#255）。
- * 通常チャットは質問と回答を続けて保存するので、「画面がまだ知らない、同じ文面の質問の行」と
- * 「その直後の、画面がまだ知らない回答の行」の組があるときだけ、届いたとみなす。
+ * WHY: 履歴の順序や質問の文面では照合しない。二つの処理の書き込みが交差して
+ * 「質問 A → 質問 B → A への回答」の順に保存されることがあり、別のタブから同じ文面を送ることもある
+ * （2026-11-25 mona の指摘、#255）。サーバーは要求の clientRequestId を回答の行に保存するので、
+ * 同じ ID を持つ回答の行があるときだけ、届いたとみなす。ID の無い行（古い Lambda が保存した行）は数えない。
  *
- * savedMessages は履歴 API の messages（時刻の順）。knownIds は、送る前に画面が持っていた行の id。
+ * savedMessages は履歴 API の messages。clientRequestId は、その送信で画面が作った ID。
  */
-export function hasSavedAnswerFor(savedMessages, question, knownIds) {
+export function hasSavedAnswerFor(savedMessages, clientRequestId) {
+  if (typeof clientRequestId !== 'string' || !CLIENT_REQUEST_ID_PATTERN.test(clientRequestId)) return false;
   const rows = Array.isArray(savedMessages) ? savedMessages : [];
-  const known = knownIds instanceof Set ? knownIds : new Set(knownIds || []);
-  const wanted = typeof question === 'string' ? question.trim() : '';
-  if (!wanted) return false;
-  const idOf = (row) => row?.id || row?.messageId;
-  const isNew = (row) => !known.has(idOf(row));
-  return rows.some((row, index) => {
-    if (row?.role !== 'user' || !isNew(row)) return false;
-    if (typeof row.content !== 'string' || row.content.trim() !== wanted) return false;
-    const next = rows[index + 1];
-    return next?.role === 'assistant' && isNew(next);
-  });
+  return rows.some((row) => row?.role === 'assistant' && row.clientRequestId === clientRequestId);
 }
 
 /** API Gateway が統合の制限時間（29 秒）で返す応答か。このとき Lambda は止まらず、回答は保存される。 */
@@ -207,10 +201,11 @@ export function streamNotice(state, recovering = false) {
       : '通信が途切れ、質問が届いたかを確かめられませんでした。会話の一覧に回答が無ければ、もう一度送ってください';
   }
   if (state?.phase === 'timed_out') {
-    if (recovering) return '回答の作成に時間がかかっています。保存された回答を読み込んでいます';
+    // 確認できるまで同じ質問を送り直さないよう、送り直しは勧めない（文言は 2026-11-25 mona の指定、#255）
+    if (recovering) return '回答の作成に時間がかかっています。保存された回答を確認しています';
     return state.sessionId
-      ? '回答を画面で受け取れませんでした。少し待ってから、この会話を開き直してください（同じ質問を送り直す必要はありません）'
-      : '回答の作成に時間がかかり、画面に届きませんでした。左の会話の一覧からこの会話を開き直すと、回答を確認できます（同じ質問を送り直す必要はありません）';
+      ? '回答が画面に届きませんでした。少し待ってからこの会話を開き直し、回答が保存されているか確認してください'
+      : '回答が画面に届きませんでした。少し待ってから、左の会話一覧に今回の会話があるか確認してください';
   }
   return '';
 }

@@ -562,6 +562,7 @@ export default function ChatPage() {
     }
     setLoading(true);
     setError('');
+    const ragClientRequestId = crypto.randomUUID(); // 送信ごとの ID。回答の行に保存され、読み直しは同じ ID の回答だけを探す（#255）
 
     try {
       const token = await getAuthToken();
@@ -634,9 +635,8 @@ export default function ChatPage() {
         userId: userId,
         query: input,
         mode: ragMode,
-        filters: effectiveFilters
+        filters: effectiveFilters, clientRequestId: ragClientRequestId,
       };
-      
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
       if (streamingAllowed && ragMode === 'normal' && await runStream(payload, token, userMessage.id) === 'handled') return;
 
@@ -708,7 +708,7 @@ export default function ChatPage() {
         if (currentSession) void resumeResearchJob(currentSession);
       } else if (answerMode === 'research' && researchError === 'ResearchUnavailable') {
         setError('じっくり調査の受付に失敗しました。少し待ってから同じ質問を再送してください');
-      } else if (answerMode === 'research' || !recoverTimedOut(err.response?.status, input)) { // 29 秒の上限で切れた時は、エラーにせず読み直す
+      } else if (answerMode === 'research' || !recoverTimedOut(err.response?.status, ragClientRequestId)) { // 29 秒の上限で切れた時は、エラーにせず読み直す
         setError(`エラーが発生しました: ${err.response?.data?.message || err.message || 'Unknown error'}`);
       }
       // ユーザーメッセージは残す

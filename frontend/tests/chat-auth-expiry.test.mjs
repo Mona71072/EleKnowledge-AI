@@ -117,20 +117,52 @@ test('29 秒の上限で切れた質問（504）は、エラーにせず読み�
   ]) {
     const { context, events } = setup();
     context.answerMode = answerMode;
+    let ids = 0;
+    context.crypto = { randomUUID: () => `synthetic-request-${(ids += 1)}` };
     const seen = [];
     const asked = [];
-    context.recoverTimedOut = (value, question) => { seen.push(value); asked.push(question); return recovers && value === 504; };
+    const sent = [];
+    context.recoverTimedOut = (value, requestId) => { seen.push(value); asked.push(requestId); return recovers && value === 504; };
     const failure = Object.assign(new axios.AxiosError('failed'), { response: { status, data: { message: 'Endpoint request timed out' } } });
-    context.axios = { isAxiosError: axios.isAxiosError, post: async () => { events.requests += 1; throw failure; }, get: async () => ({ data: {} }) };
+    context.axios = { isAxiosError: axios.isAxiosError, post: async (_url, body) => { events.requests += 1; sent.push(body); throw failure; }, get: async () => ({ data: {} }) };
     await compile(findVariable('handleSendMessage'), context)();
     // 同じ質問を送り直さない
     assert.equal(events.requests, 1);
     assert.equal(events.errors.some((message) => /エラーが発生しました/u.test(message)), expectError, `${answerMode} ${status}`);
     // じっくり調べるの受付は 202 を返す別の API なので、読み直しに回さない
     assert.deepEqual(seen, answerMode === 'research' ? [] : [status]);
-    assert.ok(asked.every((question) => question === 'synthetic question'));
+    // 読み直しは、送った要求の clientRequestId で照合する（質問の文面は渡さない）
+    if (answerMode === 'normal') {
+      assert.match(sent[0].clientRequestId, /^synthetic-request-\d+$/u);
+      assert.deepEqual(asked, [sent[0].clientRequestId]);
+    }
     assert.deepEqual(events.redirects, []);
   }
+});
+
+test('通常の質問は送信ごとに新しい clientRequestId を作り、ストリーミングと同期の要求の両方に入れる', async () => {
+  const { context } = setup();
+  context.answerMode = 'normal';
+  let ids = 0;
+  context.crypto = { randomUUID: () => `synthetic-request-${(ids += 1)}` };
+  const streamed = [];
+  const posted = [];
+  context.streamingAllowed = true;
+  context.runStream = async (payload) => { streamed.push(payload); return 'fallback'; };
+  context.axios = { isAxiosError: axios.isAxiosError, post: async (_url, body) => { posted.push(body); return { data: { content: '回答', aiMessageId: 'a1' } }; }, get: async () => ({ data: {} }) };
+  context.setStreamingMessageId = () => {};
+  context.setStreamingMessages = () => {};
+  context.modelFromQuestionToSelect = () => null;
+  const send = compile(findVariable('handleSendMessage'), context);
+  await send();
+  await send();
+  assert.equal(streamed.length, 2);
+  assert.equal(posted.length, 2);
+  // 経路が無い時の同期でのやり直しは、同じ送信なので同じ ID
+  assert.equal(streamed[0].clientRequestId, posted[0].clientRequestId);
+  assert.equal(streamed[1].clientRequestId, posted[1].clientRequestId);
+  // 送信ごとに別の ID
+  assert.notEqual(posted[0].clientRequestId, posted[1].clientRequestId);
 });
 
 test('progress 401 stops the real poller without rescheduling or reporting give-up', async () => {

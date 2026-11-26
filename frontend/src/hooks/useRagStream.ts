@@ -56,12 +56,13 @@ export function useRagStream(options: RagStreamOptions) {
     abortRef.current?.abort();
   };
 
-  /** 送る前に画面が持っていた行の id（読み直しで「新しく保存された行」を見分ける） */
-  const knownMessageIds = () => new Set(options.messages.map((m) => m.id));
-
-  /** この質問への回答が保存されたら、会話を読み込み直す（別の質問の回答が増えただけでは読み込み直さない） */
+  /**
+   * この送信（clientRequestId）への回答が保存されたら、会話を読み込み直す。
+   * 履歴の順序や質問の文面では照合しない（別の処理・別のタブの回答で「届いた」と読まない）。
+   * ID の付いた回答が見つからないまま回数が尽きたら false（呼び出し側が、開き直す案内を出す）。
+   */
   const recoverAnswer = async (
-    sessionId: string, question: unknown, knownIds: Set<string>, isCurrent: () => boolean, mode: ChatMode = 'normal',
+    sessionId: string, clientRequestId: unknown, isCurrent: () => boolean, mode: ChatMode = 'normal',
   ): Promise<boolean> => {
     for (let attempt = 0; attempt < RECOVERY_ATTEMPTS; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, RECOVERY_INTERVAL_MS));
@@ -72,7 +73,7 @@ export function useRagStream(options: RagStreamOptions) {
           params: { mode },
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         });
-        if (hasSavedAnswerFor(response.data.messages, question, knownIds)) {
+        if (hasSavedAnswerFor(response.data.messages, clientRequestId)) {
           if (!isCurrent()) return true;
           await options.fetchSessionMessages(sessionId, mode);
           void options.fetchSessions(mode);
@@ -98,8 +99,7 @@ export function useRagStream(options: RagStreamOptions) {
     const localId = `stream-${crypto.randomUUID()}`;
     const controller = new AbortController();
     const startedAt = performance.now();
-    const knownIds = knownMessageIds();
-    const question = (payload as { query?: unknown }).query;
+    const clientRequestId = (payload as { clientRequestId?: unknown }).clientRequestId;
     let state = initialStreamState();
     let frame = 0;
     abortRef.current = controller;
@@ -146,7 +146,7 @@ export function useRagStream(options: RagStreamOptions) {
         options.setLoading(false);
         if (currentSession) {
           render(true);
-          const recovered = await recoverAnswer(currentSession, question, knownIds, isCurrent);
+          const recovered = await recoverAnswer(currentSession, clientRequestId, isCurrent);
           if (!recovered) render(false);
         } else {
           // 新しい会話は ID が無いので読み直せない。届いていれば会話の一覧に出る
@@ -206,7 +206,7 @@ export function useRagStream(options: RagStreamOptions) {
       render(true);
       setStreamActive(false);
       options.setLoading(false);
-      const recovered = sessionId ? await recoverAnswer(sessionId, question, knownIds, isCurrent) : false;
+      const recovered = sessionId ? await recoverAnswer(sessionId, clientRequestId, isCurrent) : false;
       if (!recovered) render(false);
       return 'handled';
     } finally {
@@ -221,14 +221,13 @@ export function useRagStream(options: RagStreamOptions) {
    * 同期の API（POST /rag/query）が 29 秒の上限で切れた（504）ときの扱い。504 でなければ何もせず false を返す。
    *
    * サーバーは処理を続けて回答を保存するので、エラーとして見せず、同じ質問も送り直さない。
-   * 続きの会話なら、保存された回答を履歴から読み直して出す。新しい会話は ID が画面に無いので、
-   * 会話の一覧を読み込み直し、開き直すよう案内する。
+   * 続きの会話なら、この送信の clientRequestId を持つ回答を履歴から探して出す。新しい会話は ID が画面に無いので、
+   * 会話の一覧を読み込み直し、一覧で確かめるよう案内する。
    */
-  const recoverTimedOut = (status: unknown, question: string): boolean => {
+  const recoverTimedOut = (status: unknown, clientRequestId: string): boolean => {
     if (!isGatewayTimeout(status)) return false;
     const { setMessages, currentSession, ragMode } = options;
     const localId = `timeout-${crypto.randomUUID()}`;
-    const knownIds = knownMessageIds();
     const state = markTimedOut(initialStreamState(), currentSession);
     runRef.current = localId;
     const isCurrent = () => runRef.current === localId;
@@ -244,7 +243,7 @@ export function useRagStream(options: RagStreamOptions) {
     void (async () => {
       try {
         if (currentSession) {
-          const recovered = await recoverAnswer(currentSession, question, knownIds, isCurrent, ragMode);
+          const recovered = await recoverAnswer(currentSession, clientRequestId, isCurrent, ragMode);
           if (!recovered) render(false);
         } else {
           await options.fetchSessions(ragMode);

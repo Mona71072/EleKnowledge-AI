@@ -487,6 +487,10 @@ def expand_query_abbreviations(text: str) -> str:
 SESSION_TITLE_MAX_LENGTH = 30
 RAG_QUERY_MAX_LENGTH = 2000
 RAG_SESSION_ID_MAX_LENGTH = 128
+# 画面が送信ごとに作る ID（clientRequestId。crypto.randomUUID の 36 文字）。回答の行に保存し、
+# 画面が 29 秒の上限や通信の途切れの後に「この送信の回答」を履歴から見分けるのに使う（#255）。
+# クライアントが決める値なので、認可や行の特定（キー）には使わない。
+RAG_CLIENT_REQUEST_ID_PATTERN = re.compile(r'[A-Za-z0-9-]{1,64}')
 # 見出し生成は Claude（既定はチャットと同じ Haiku 4.5 の推論プロファイル）で行う。
 # 失敗・無効時は質問文の切り詰めにフォールバックするため、可用性は落とさない。
 SESSION_TITLE_MODEL_ID = os.environ.get('SESSION_TITLE_MODEL_ID') or BEDROCK_MODEL_ID
@@ -686,12 +690,13 @@ def save_message_to_dynamodb(session_id: str, user_id: str, role: str, content: 
                              session_title: str = None, rag_mode: str = 'normal',
                              senpai_conversation_id: str = None, senpai_turn_id: str = None,
                              knowhow: dict = None, retrieval_trace: dict = None,
-                             knowhow_card_ids: list = None):
+                             knowhow_card_ids: list = None, client_request_id: str = None):
     """Save message to DynamoDB with TTL.
 
     responseType / pageCandidates / clarifyQuestions / queryFilters も保存し、
     履歴と失敗一覧から意図・条件を遡れるようにする。
     retrievalTrace は assistant 項目にだけ付ける（設計 docs/design-2026-09-10-retrieval-trace.md §3）。
+    clientRequestId（検証済みの、画面の送信ごとの ID）も assistant 項目にだけ付ける。
     """
     message_id = generate_message_id()
     ttl_timestamp = int(time.time()) + (60 * 24 * 60 * 60)  # 60 days (hot window; full history archived to S3 via stream)
@@ -752,6 +757,8 @@ def save_message_to_dynamodb(session_id: str, user_id: str, role: str, content: 
     if knowhow is not None and role == 'assistant' and valid_senpai_tags:
         # Preserve the exact retrieval payload/version used for this saved answer.
         item['knowhow'] = _dynamodb_compatible(knowhow)
+    if role == 'assistant' and client_request_id:
+        item['clientRequestId'] = client_request_id
     if role == 'assistant' and knowhow_card_ids:
         # G10: 回答に使ったカードの ID だけ（通常チャットの行にも残す。本文・引用全文は残さない）
         cleaned_card_ids = _clean_card_ids(knowhow_card_ids)
@@ -3098,6 +3105,7 @@ def handle_rag_request(event, context, started_at, progress=None):
         "userId": "user_xxxxx",
         "query": "User question",
         "mode": "normal" | "spec",
+        "clientRequestId": "画面の送信ごとの ID（省略可。回答の行に保存する）",
         "filters": {
             "category": "spec",        # CATEGORY_MAP の安定キー
             "modelType": "AXIEZ"       # UI項目名。UI_MODEL_FILTERS で機種へ展開し
@@ -3275,6 +3283,14 @@ def handle_rag_request(event, context, started_at, progress=None):
                 f'sessionId must be a non-empty string of at most '
                 f'{RAG_SESSION_ID_MAX_LENGTH} characters'
             )
+        client_request_id = body.get('clientRequestId')
+        if client_request_id is not None and (
+            not isinstance(client_request_id, str)
+            or not RAG_CLIENT_REQUEST_ID_PATTERN.fullmatch(client_request_id)
+        ):
+            return validation_error(
+                'clientRequestId must be 1 to 64 letters, digits or hyphens'
+            )
         if not isinstance(filters, dict):
             return validation_error('filters must be an object')
         category_filter = filters.get('category')
@@ -3433,6 +3449,7 @@ def handle_rag_request(event, context, started_at, progress=None):
                 senpai_turn_id=senpai_turn_id if senpai_tagged else None,
                 knowhow=knowhow_payload,
                 knowhow_card_ids=knowhow_card_ids_of(knowhow_payload),
+                client_request_id=client_request_id,
             )
             return {
                 'statusCode': 200,
@@ -3490,6 +3507,7 @@ def handle_rag_request(event, context, started_at, progress=None):
                 senpai_conversation_id=senpai_conversation_id if senpai_tagged else None,
                 senpai_turn_id=senpai_turn_id if senpai_tagged else None,
                 knowhow=knowhow_payload,
+                client_request_id=client_request_id,
                 retrieval_trace=build_request_trace(
                     event=event, mode=mode, response_type=response_type, query=query,
                     message_id=user_message_id, started_at=started_at,
@@ -3658,6 +3676,7 @@ def handle_rag_request(event, context, started_at, progress=None):
                 senpai_conversation_id=senpai_conversation_id if senpai_tagged else None,
                 senpai_turn_id=senpai_turn_id if senpai_tagged else None,
                 knowhow=knowhow_payload,
+                client_request_id=client_request_id,
                 # not_found は生成モデルに何も渡さないため selected は空にする（設計 §3）
                 retrieval_trace=build_request_trace(
                     event=event, mode=mode, response_type=response_type, query=query,
@@ -3776,6 +3795,7 @@ def handle_rag_request(event, context, started_at, progress=None):
             senpai_turn_id=senpai_turn_id if senpai_tagged else None,
             knowhow=knowhow_payload,
             knowhow_card_ids=knowhow_card_ids_of(knowhow_payload),
+            client_request_id=client_request_id,
             retrieval_trace=build_request_trace(
                 event=event, mode=mode, response_type=response_type, query=query,
                 composed_query=composed_query, message_id=user_message_id,
