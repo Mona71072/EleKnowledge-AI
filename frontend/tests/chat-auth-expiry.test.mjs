@@ -338,8 +338,8 @@ test('続き 4: 読み直しからの読み込み直しでも、認証切れ（4
   assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
 });
 
-test('続き 5: 有効でなくなった読み込み直し（読み直しが終わった後に返った GET）は、setMessages を呼ばずに failed を返す', async () => {
-  for (const status of [200, 500]) {
+test('続き 5: 有効でなくなった読み込み直し（時間切れ・読み直しが終わった後に返った GET）は、setMessages を呼ばずに failed を返す', async () => {
+  for (const status of [200, 500, 401]) {
     const { context, events } = sessionLoadContext();
     let wanted = true;
     let respond;
@@ -359,6 +359,8 @@ test('続き 5: 有効でなくなった読み込み直し（読み直しが終�
     assert.deepEqual(context.shown, [], String(status)); // 画面の B を消さない
     assert.equal(context.current, undefined, String(status));
     assert.deepEqual(events.errors, [], String(status));
+    // 打ち切った回の 401 ではログインへ進めない（認証切れは、次の回の履歴の確認が見つけて進める）
+    assert.deepEqual(events.redirects, [], String(status));
   }
 });
 

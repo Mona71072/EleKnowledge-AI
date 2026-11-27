@@ -123,13 +123,14 @@ export function useRagStream(options: RagStreamOptions) {
           });
           return response.data.messages;
         },
-        reload: async () => {
+        reload: async (isAbandoned) => {
           let pending: Promise<SessionLoadResult>;
           reloadCount += 1;
           const thisReload = reloadCount;
-          // この回の読み込み直しが有効なのは、同じ読み直しが続いていて、かつ、この回が最新の読み込み直しの間だけ。
-          // 時間切れの後に遅れて返った GET が、読み直しの終わった後に送った次の質問を一覧ごと消さないようにする
-          const stillWanted = () => recoveryRef.current === runId && thisReload === reloadCount;
+          // この回の読み込み直しが有効なのは、同じ読み直しが続いていて、この回が最新で、時間切れで打ち切られていない間だけ。
+          // 時間切れの後に遅れて返った GET は、次の回を待っている間でも画面に反映しない（200 でも 401 でも）。
+          // 読み直しの終わった後に送った次の質問を、一覧ごと消さないようにもする
+          const stillWanted = () => recoveryRef.current === runId && thisReload === reloadCount && !isAbandoned();
           ownReloadRef.current = true;
           try {
             // fetchSessionMessages は、最初の await より前に detachStream を呼ぶ。その呼び出しだけを読み直し自身のものとみなす。

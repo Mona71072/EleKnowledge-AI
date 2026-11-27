@@ -494,6 +494,24 @@ test('続き 5: 読み込み直しの GET を保留したまま読み直しが�
   assert.ok(calls.reloadArgs.every((stillWanted) => stillWanted() === false));
 });
 
+test('続き 6: 読み込み直しが時間切れになったら、次の回が始まる前でも、その回の GET は有効でない', async () => {
+  let id;
+  const { hook, calls, recovering, fireSlowTimers } = loadHook({
+    get: async () => answerFor(id),
+    reloadResults: [() => new Promise(() => {})], // 画面に出すための GET が返らない
+  });
+  id = hook.issueRequestId();
+  hook.recoverTimedOut(504, id);
+  await settle(20);
+  const [first] = calls.reloadArgs;
+  assert.equal(first(), true);
+  fireSlowTimers(); // 1 回目が時間切れ
+  for (let i = 0; i < 20; i += 1) await null; // マイクロタスクだけ進める（次の回までの待ち時間は終わっていない）
+  assert.equal(calls.reloads.length, 1); // 次の回の読み込み直しは始まっていない
+  assert.equal(recovering.value, true); // 読み直しは続いている
+  assert.equal(first(), false); // この間に 1 回目の GET が返っても、画面には反映しない
+});
+
 test('続き 5: 読み直しを手放したら（別の会話へ移った）、保留中の読み込み直しは有効でない', async () => {
   let id;
   const { hook, calls } = loadHook({ get: async () => answerFor(id), reloadResults: [() => new Promise(() => {})] });

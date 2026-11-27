@@ -559,6 +559,28 @@ test('続き 2: 画面に出すための読み込み直しが返らなくても�
   await new Promise((resolve) => setImmediate(resolve));
 });
 
+test('続き 6: 時間切れになった読み込み直しには、次の回を待たずに「打ち切られた」と伝える', async () => {
+  const flags = [];
+  const seenAtWait = [];
+  const outcome = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 3,
+    // 待ち時間に入るたびに、それまでの読み込み直しが打ち切られているかを見る
+    wait: async () => { seenAtWait.push(flags.map((isAbandoned) => isAbandoned())); },
+    isCurrent: () => true,
+    fetchHistory: async () => savedAnswer,
+    reload: (isAbandoned) => {
+      assert.equal(isAbandoned(), false); // 始めた時点では有効
+      flags.push(isAbandoned);
+      return flags.length === 1 ? never() : Promise.resolve('ok'); // 1 回目の GET は返らない
+    },
+    isAuthError: () => false,
+    stepDeadline: noWait,
+  });
+  assert.equal(outcome, 'recovered');
+  // 2 回目の待ち時間（1 回目が時間切れになった直後。次の読み込み直しはまだ始まっていない）で、1 回目はもう打ち切られている
+  assert.deepEqual(seenAtWait, [[], [true]]);
+});
+
 test('続き 4: 画面に出すための読み込み直しが認証切れ（auth）なら、もう取りに行かずにその場で終わる', async () => {
   let fetches = 0;
   let reloads = 0;

@@ -59,7 +59,7 @@ export declare function recoverSavedAnswer(options: {
   wait: () => Promise<unknown>;
   isCurrent: () => boolean;
   fetchHistory: () => Promise<unknown>;
-  reload: () => Promise<SessionLoadResult>;
+  reload: (isAbandoned: () => boolean) => Promise<SessionLoadResult>;
   isAuthError: (err: unknown) => boolean;
   stepDeadline?: () => Promise<unknown>;
   isExpired?: () => boolean;

@@ -208,10 +208,14 @@ const STEP_TIMED_OUT = Symbol('step-timed-out');
 /**
  * step と、時間切れの合図（stepDeadline が返す Promise）を競わせる。stepDeadline が無ければ step をそのまま待つ。
  * 時間切れなら STEP_TIMED_OUT を返す。後から届いた step の結果・失敗は捨てる。
+ * onTimeout は時間切れの合図が来た時に呼ぶ（step が先に終わっていても呼ばれる。終わった step には影響しない使い方をすること）。
  */
-function raceStep(step, stepDeadline) {
+function raceStep(step, stepDeadline, onTimeout) {
   if (!stepDeadline) return step;
-  return Promise.race([step, Promise.resolve(stepDeadline()).then(() => STEP_TIMED_OUT)]);
+  return Promise.race([step, Promise.resolve(stepDeadline()).then(() => {
+    onTimeout?.();
+    return STEP_TIMED_OUT;
+  })]);
 }
 
 /**
@@ -221,13 +225,16 @@ function raceStep(step, stepDeadline) {
  *   （#255 レビュー ③）。'auth'（認証切れ。画面はログインへ進めている）ならその場で終わる
  * - 履歴の取得・読み込み直しが応答もエラーも返さないときは、stepDeadline で失敗とみなし次の回へ進む
  *   （回数の上限が進まず、読み直しが終わらないのを防ぐ）
+ * - reload には「この回は時間切れで打ち切られたか」を返す関数を渡す。時間切れになった時点で true に変わる
+ *   （次の回の読み込み直しが始まるまでの間に遅れて返った GET を、画面に反映させないため）
  * - 待っている間に画面が手放したら（isCurrent が false）、何もせずに終わる
  * - 回数が尽きたら 'gave_up'（呼び出し側が「読み直せなかった」の案内を出す）
  * - isExpired が true を返したら、回数が残っていても 'gave_up' で終わる（1 回ごとの時間切れが続くと、
  *   回数 × 時間切れの分だけ長引き、その間ずっと送信欄が止まるのを防ぐ全体の期限）
  *
  * @param {{ clientRequestId: unknown, attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
- *           fetchHistory: () => Promise<unknown>, reload: () => Promise<'ok' | 'failed' | 'auth'>,
+ *           fetchHistory: () => Promise<unknown>,
+ *           reload: (isAbandoned: () => boolean) => Promise<'ok' | 'failed' | 'auth'>,
  *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown>,
  *           isExpired?: () => boolean }} options
  * @returns {Promise<'recovered' | 'gave_up' | 'left' | 'auth'>}
@@ -243,7 +250,8 @@ export async function recoverSavedAnswer({
       const savedMessages = await raceStep(fetchHistory(), stepDeadline);
       if (!isCurrent()) return 'left';
       if (savedMessages !== STEP_TIMED_OUT && hasSavedAnswerFor(savedMessages, clientRequestId)) {
-        const reloaded = await raceStep(reload(), stepDeadline);
+        let abandoned = false;
+        const reloaded = await raceStep(reload(() => abandoned), stepDeadline, () => { abandoned = true; });
         if (reloaded === 'ok') return 'recovered';
         if (reloaded === 'auth') return 'auth';
       }
