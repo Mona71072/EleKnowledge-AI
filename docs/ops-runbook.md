@@ -267,9 +267,11 @@ if [ "$ok" = 1 ] && [ -n "$ids" ]; then echo "取得は全部成功。上に何�
 
 - 最後の行が「取得は全部成功」で、その上に何も出ていなければよい。「取得に失敗」と出たら、認証（SSO の期限切れなど）を直してやり直す。何も出ないことだけでは判定しない
 - このコマンドは、そのリージョンの全 REST API を見る。このプロジェクト以外の API も出る。**出た行のうち、削除してよいのは次の 3 つを全部満たすものだけ**:
-  1. API が、いま配備したスタックのものである（`aws apigateway get-rest-api --rest-api-id <id> --query 'tags."aws:cloudformation:stack-name"'`）
-  2. ステージの名前が `Stage` で、スタックのリソースに無い（`aws cloudformation list-stack-resources --stack-name <スタック名>` の `AWS::ApiGateway::Stage` は環境名のステージだけ）
-  3. `AWS/ApiGateway` の `Count`（`ApiName`・`Stage=Stage`）で、呼び出しが無い
+  1. API が、いま配備したスタックのものである（`aws apigateway get-rest-api --rest-api-id <id> $P --query 'tags."aws:cloudformation:stack-name"'`）
+  2. ステージの名前が `Stage` で、スタックのリソースに無い（`aws cloudformation list-stack-resources --stack-name <スタック名> $P` の `AWS::ApiGateway::Stage` は環境名のステージだけ）
+  3. `AWS/ApiGateway` の `Count`（`ApiName`・`Stage=Stage`）で、呼び出しが無い（`aws cloudwatch get-metric-statistics ... $P`）
+
+  3 つの確認と削除には、点検と同じ `$P`（プロファイルとリージョン）を必ず渡す。渡さないと、シェルの既定のアカウントを見てしまう
 - 上に当てはまらない行（ほかのスタックの API、`Stage` 以外の名前）は消さない。持ち主に知らせる。環境名（`dev` など）のステージが出た時は、WAF の関連付け（`security-waf-template.yaml`）が外れているので、関連付けを確かめる
 - 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かない。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
   - WAF 以外の守り（Cognito のオーソライザー、API のリソースポリシーによる送信元 IP の制限）が、このステージにどう効くかは API ごとに違う（例: phase1 の `/auth/login` にはオーソライザーが無い）。このステージで個別には確かめていないので、「認証があるから安全」とは扱わず、WAF が無いことだけで削除の対象にする

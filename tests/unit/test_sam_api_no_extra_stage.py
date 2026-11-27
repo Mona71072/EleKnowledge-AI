@@ -22,7 +22,11 @@ INFRA_DIR = ROOT / "infrastructure"
 
 # 余分なステージを作らない指定として認める値。'2.0' は定義の形式（Swagger 2.0）を変えない。
 # 3.0.x は SAM が受け付ける OpenAPI 3 の書き方（定義の形式が変わるので、選ぶ時は変換結果を確かめること）。
-OPEN_API_3 = re.compile(r"3\.0\.\d+")
+# SAM は各桁を 1 文字の数字として検証するので、'3.0.10' は変換に失敗する。
+OPEN_API_3 = re.compile(r"3\.0\.\d")
+
+# Api イベントを持てるリソース。どちらも RestApiId が無いと、SAM が暗黙の API を作る。
+API_EVENT_HOLDERS = ("AWS::Serverless::Function", "AWS::Serverless::StateMachine")
 
 
 class _CfnLoader(yaml.SafeLoader):
@@ -75,7 +79,7 @@ def _is_allowed(version):
 def test_is_allowed_accepts_only_exact_versions():
     assert _is_allowed("2.0")
     assert _is_allowed("3.0.1")
-    for bad in (None, 2.0, "", "2.0oops", "2", "3.0", "3.0.1x", "Stage"):
+    for bad in (None, 2.0, "", "2.0oops", "2", "3.0", "3.0.1x", "3.0.10", "Stage"):
         assert not _is_allowed(bad), bad
 
 
@@ -110,26 +114,74 @@ def test_serverless_api_sets_open_api_version(rel, name):
     )
 
 
+def _ref_target(value):
+    """`!Ref X`（読み込み後は文字列）と `{Ref: X}` のどちらからも、参照先の論理 ID を取り出す。"""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict) and set(value) == {"Ref"} and isinstance(value["Ref"], str):
+        return value["Ref"]
+    return None
+
+
+def _api_events_outside_explicit_api(doc):
+    """明示した AWS::Serverless::Api を指していない Api イベントの一覧。"""
+    explicit = set(_resources(doc, "AWS::Serverless::Api"))
+    found = []
+    for resource_type in API_EVENT_HOLDERS:
+        for name, res in _resources(doc, resource_type).items():
+            events = ((res.get("Properties") or {}).get("Events")) or {}
+            for event_name, event in events.items():
+                if not isinstance(event, dict) or event.get("Type") != "Api":
+                    continue
+                target = _ref_target((event.get("Properties") or {}).get("RestApiId"))
+                if target not in explicit:
+                    found.append(f"{name}.{event_name}")
+    return found
+
+
 @pytest.mark.parametrize("rel", sorted(TEMPLATES))
 def test_api_events_point_to_explicit_api(rel):
-    """RestApiId の無い Api イベントは、SAM が暗黙の API（ステージ Prod）を別に作る。
+    """Api イベントは、同じテンプレートに明示した AWS::Serverless::Api を RestApiId で指すこと。
 
+    RestApiId が無い、または暗黙の API（ServerlessRestApi）を指すと、SAM が別の API（ステージ Prod）を作る。
     その API には、明示した API のオーソライザーも WAF の関連付けも付かない。
-    Globals.Api に OpenApiVersion があっても同じなので、例外なく RestApiId を求める。
+    Globals.Api に OpenApiVersion があっても同じなので、例外は認めない。
     """
-    doc = TEMPLATES[rel]
-    implicit = []
-    for name, res in _resources(doc, "AWS::Serverless::Function").items():
-        events = ((res.get("Properties") or {}).get("Events")) or {}
-        for event_name, event in events.items():
-            if not isinstance(event, dict) or event.get("Type") != "Api":
-                continue
-            if not (event.get("Properties") or {}).get("RestApiId"):
-                implicit.append(f"{name}.{event_name}")
-    assert not implicit, (
-        f"{rel}: RestApiId の無い Api イベントがあります（{', '.join(implicit)}）。"
-        "RestApiId で、テンプレートに明示した AWS::Serverless::Api を指してください。"
+    outside = _api_events_outside_explicit_api(TEMPLATES[rel])
+    assert not outside, (
+        f"{rel}: 明示した API を指していない Api イベントがあります（{', '.join(outside)}）。"
+        "RestApiId: !Ref <テンプレートに書いた AWS::Serverless::Api の名前> としてください。"
     )
+
+
+def _doc_with_event(resource_type, rest_api_id, globals_api=None):
+    event_props = {"Path": "/x", "Method": "get"}
+    if rest_api_id is not None:
+        event_props["RestApiId"] = rest_api_id
+    doc = {
+        "Resources": {
+            "AppApi": {"Type": "AWS::Serverless::Api", "Properties": {"StageName": "dev", "OpenApiVersion": "2.0"}},
+            "Worker": {"Type": resource_type, "Properties": {"Events": {"Get": {"Type": "Api", "Properties": event_props}}}},
+        }
+    }
+    if globals_api is not None:
+        doc["Globals"] = {"Api": globals_api}
+    return doc
+
+
+@pytest.mark.parametrize("resource_type", API_EVENT_HOLDERS)
+def test_api_event_check_accepts_only_explicit_api(resource_type):
+    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, "AppApi")) == []
+    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, {"Ref": "AppApi"})) == []
+    # RestApiId が無い。Globals.Api に OpenApiVersion があっても、暗黙の API ができる
+    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, None)) == ["Worker.Get"]
+    assert _api_events_outside_explicit_api(
+        _doc_with_event(resource_type, None, globals_api={"OpenApiVersion": "2.0"})
+    ) == ["Worker.Get"]
+    # 暗黙の API や、テンプレートに無い名前を指している
+    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, "ServerlessRestApi")) == ["Worker.Get"]
+    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, {"Ref": "ServerlessRestApi"})) == ["Worker.Get"]
+    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, {"Fn::ImportValue": "x"})) == ["Worker.Get"]
 
 
 @pytest.mark.parametrize("rel", sorted(TEMPLATES))
