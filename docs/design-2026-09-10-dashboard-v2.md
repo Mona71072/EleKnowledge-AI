@@ -262,7 +262,7 @@ SLO は **p90 20 s** と決めた（Q1、itai 2026-09-10）。`AGENTS.md` の「
 
 ### 4.4 ダッシュボードからの導線
 
-> 最終検証: 2026-11-27 — 手順 3 の案内先だけ。`lambda/metrics/read/app.py` の `log_hint` と、監視テンプレートの保存クエリ名（`rag-request-latency`・`rag-slow-requests`・`slow-requests`）を単体テストで照合。配備後の画面では未確認
+> 最終検証: 2026-11-27 — 手順 3 の案内先だけ。`lambda/metrics/read/app.py` の `log_hint` が返す案内先（`rag-request-latency`・`rag-slow-requests`）は単体テストで確認。保存クエリの名前（この 2 つと `slow-requests`）は、監視テンプレートの定義を読んで照合。配備後の画面では未確認
 
 1. アラームのメールが来る → 件名でアラーム名と P1/P2 が分かる（現状どおり）
 2. `/admin/dashboard` を開く → 「いま」に現在の ALARM、「出来事」に遷移時刻が並ぶ
