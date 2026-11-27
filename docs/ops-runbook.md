@@ -304,7 +304,9 @@ aws apigateway delete-stage --rest-api-id "${target:?}" --stage-name Stage --pro
 ```
 
 - 確認から削除までは、同じシェルで、`PROFILE`・`REGION`・`target` を変えずに続ける。途中でどれかを変えたら、確認からやり直す（確認した相手と、削除する相手がずれるため）
-- 値が空のまま（別のシェルで流した時など）だと、AWS を呼ぶ前に止まる。確認は、`PROFILE`・`REGION` が空なら `P=` の行で、`target` が空なら 1 の行で止まる。削除は、3 つのどれかが空ならその 1 行で止まる。シェルの既定のアカウントを見て判断・削除しないためである
+- 値が空のまま（別のシェルで流した時など）だと、その行は AWS を呼ばずにエラーになる（`PROFILE`・`REGION` が空なら `P=` の行、`target` が空なら 1 の行と削除の行）。シェルの既定のアカウントを見て判断・削除しないためである
+  - 削除は 1 行なので、3 つのどれかが空なら何も起きない
+  - 確認のブロックを対話シェルに貼った時は、エラーになった行の後ろの行は続けて流れる（読み取りだけ）。`parameter null or not set` が 1 つでも出たら、その回の結果は使わず、値を入れてやり直す
 - 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かない。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
   - WAF 以外の守り（Cognito のオーソライザー、API のリソースポリシーによる送信元 IP の制限）が、このステージにどう効くかは API ごとに違う（例: phase1 の `/auth/login` にはオーソライザーが無い）。このステージで個別には確かめていないので、「認証があるから安全」とは扱わず、WAF が無いことだけで削除の対象にする
 - 新しい API を足す時: `AWS::Serverless::Api` を明示して `OpenApiVersion: '2.0'` を書き、Api イベントは必ず `RestApiId: !Ref <その API>` で指す（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・明示した API を指していない Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
