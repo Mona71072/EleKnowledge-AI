@@ -248,6 +248,25 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 統合検証は`python -m pytest tests/integration/test_chatlogs_metric_day.py -q`で合成データとDynamoDB互換エミュレーターを使う。実DynamoDBでの検証は運用者の`AWS_PROFILE`・`AWS_DEFAULT_REGION`を設定し、`RUN_AWS_DYNAMODB_INTEGRATION=1`を指定して同じテストを実行する。実行ごとの専用テーブルだけを作成・削除し、既存chatlogs・metricsには書き込まない。JST境界、既存行の移行、2つの書込み側、ページング、論理削除、集計値一致、再実行の冪等性を確認する。これは移行後の実データ照合の代わりではない。直近3日が空または少数の場合は、データのある日も照合対象に含める。
 
+### 8.2 デプロイ後: WAF の無いステージが無いことを確かめる
+
+> 最終検証: 2026-11-27 — この AWS アカウントの全 REST API のステージを実査（WAF の無い `Stage` ステージ 5 つを削除し、残り 0）。`OpenApiVersion` の効果は、SAM の変換結果（samtranslator 1.111.0）と AWS の SAM 文書で照合。直したテンプレートの AWS への配備は未実施
+
+API を含むスタック（phase1・phase2・phase3・announcements-monitoring）を配備した後に、次を流す。何も出なければよい。
+
+```bash
+for id in $(aws apigateway get-rest-apis --query 'items[].id' --output text); do
+  aws apigateway get-stages --rest-api-id "$id" \
+    --query "item[?webAclArn==null].[\`$id\`,stageName]" --output text
+done
+```
+
+- 出たステージが環境名（`dev` など）でない時: テンプレートに無いステージである。`AWS/ApiGateway` の `Count`（`ApiName`・`Stage`）で呼び出しが無いことを確かめてから削除する
+- 出たステージが環境名の時: WAF の関連付け（`security-waf-template.yaml`）が外れている。関連付けを確かめる
+- 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かないので、IP 制限を通らない入口になる（Cognito の認証は掛かる）。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
+- 新しい API を足す時: `AWS::Serverless::Api` に `OpenApiVersion: '2.0'` を書く（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・`RestApiId` の無い Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
+- 根拠: [AWS::Serverless::Api の OpenApiVersion](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-api.html)（「AWS SAM は既定で `Stage` というステージを作る。この値を設定すると作られない」）
+
 ### SAMのデプロイ用ローカル設定
 
 > 最終検証: 2026-10-14 — SAM設定ファイルとAWS公式CLIの`--config-file`・`--resolve-s3`・`--kms-key-id`を照合。AWSバケット設定・組織SCPの再検証は含まない。
