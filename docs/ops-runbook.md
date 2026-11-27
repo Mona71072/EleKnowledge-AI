@@ -250,22 +250,31 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 ### 8.2 デプロイ後: WAF の無いステージが無いことを確かめる
 
-> 最終検証: 2026-11-27 — この AWS アカウントの全 REST API のステージを実査（WAF の無い `Stage` ステージ 5 つを削除し、残り 0）。`OpenApiVersion` の効果は、SAM の変換結果（samtranslator 1.111.0）と AWS の SAM 文書で照合。直したテンプレートの AWS への配備は未実施
+> 最終検証: 2026-11-27 — この AWS アカウント（東京リージョン）の全 REST API のステージを実査（WAF の無い `Stage` ステージ 5 つを削除し、残り 0）。`OpenApiVersion` の効果は、SAM の変換結果（samtranslator 1.111.0）と AWS の SAM 文書で照合。下の点検コマンドは、成功する場合を実環境で、取得に失敗する場合を存在しないプロファイルで実行して、最後の行の表示を確認。直したテンプレートの AWS への配備は未実施
 
-API を含むスタック（phase1・phase2・phase3・announcements-monitoring）を配備した後に、次を流す。何も出なければよい。
+API を含むスタック（phase1・phase2・phase3・announcements-monitoring）を配備した後に、配備と同じプロファイル・リージョンで次を流す。
 
 ```bash
-for id in $(aws apigateway get-rest-apis --query 'items[].id' --output text); do
-  aws apigateway get-stages --rest-api-id "$id" \
-    --query "item[?webAclArn==null].[\`$id\`,stageName]" --output text
+P="--profile <profile> --region ap-northeast-1"
+ok=1
+ids=$(aws apigateway get-rest-apis $P --query 'items[].id' --output text) || ok=0
+for id in $ids; do
+  aws apigateway get-stages --rest-api-id "$id" $P \
+    --query "item[?webAclArn==null].[\`$id\`,stageName]" --output text || ok=0
 done
+if [ "$ok" = 1 ] && [ -n "$ids" ]; then echo "取得は全部成功。上に何も出ていなければ、WAF の無いステージは 0"; else echo "取得に失敗した API がある。この結果では判定しない"; fi
 ```
 
-- 出たステージが環境名（`dev` など）でない時: テンプレートに無いステージである。`AWS/ApiGateway` の `Count`（`ApiName`・`Stage`）で呼び出しが無いことを確かめてから削除する
-- 出たステージが環境名の時: WAF の関連付け（`security-waf-template.yaml`）が外れている。関連付けを確かめる
-- 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かないので、IP 制限を通らない入口になる（Cognito の認証は掛かる）。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
-- 新しい API を足す時: `AWS::Serverless::Api` に `OpenApiVersion: '2.0'` を書く（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・`RestApiId` の無い Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
-- 根拠: [AWS::Serverless::Api の OpenApiVersion](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-api.html)（「AWS SAM は既定で `Stage` というステージを作る。この値を設定すると作られない」）
+- 最後の行が「取得は全部成功」で、その上に何も出ていなければよい。「取得に失敗」と出たら、認証（SSO の期限切れなど）を直してやり直す。何も出ないことだけでは判定しない
+- このコマンドは、そのリージョンの全 REST API を見る。このプロジェクト以外の API も出る。**出た行のうち、削除してよいのは次の 3 つを全部満たすものだけ**:
+  1. API が、いま配備したスタックのものである（`aws apigateway get-rest-api --rest-api-id <id> --query 'tags."aws:cloudformation:stack-name"'`）
+  2. ステージの名前が `Stage` で、スタックのリソースに無い（`aws cloudformation list-stack-resources --stack-name <スタック名>` の `AWS::ApiGateway::Stage` は環境名のステージだけ）
+  3. `AWS/ApiGateway` の `Count`（`ApiName`・`Stage=Stage`）で、呼び出しが無い
+- 上に当てはまらない行（ほかのスタックの API、`Stage` 以外の名前）は消さない。持ち主に知らせる。環境名（`dev` など）のステージが出た時は、WAF の関連付け（`security-waf-template.yaml`）が外れているので、関連付けを確かめる
+- 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かない。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
+  - WAF 以外の守り（Cognito のオーソライザー、API のリソースポリシーによる送信元 IP の制限）が、このステージにどう効くかは API ごとに違う（例: phase1 の `/auth/login` にはオーソライザーが無い）。このステージで個別には確かめていないので、「認証があるから安全」とは扱わず、WAF が無いことだけで削除の対象にする
+- 新しい API を足す時: `AWS::Serverless::Api` を明示して `OpenApiVersion: '2.0'` を書き、Api イベントは必ず `RestApiId` でその API を指す（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・`RestApiId` の無い Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
+- 根拠: [AWS::Serverless::Api の OpenApiVersion](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-api.html)（「AWS SAM は既定で `Stage` というステージを作る。この値を設定すると作られない」）、[Api イベントの RestApiId](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-api.html)
 
 ### SAMのデプロイ用ローカル設定
 

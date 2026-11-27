@@ -11,6 +11,7 @@
 
 新しい API を足した時も、このテストが同じ指定を求める。
 """
+import re
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 INFRA_DIR = ROOT / "infrastructure"
 
 # 余分なステージを作らない指定として認める値。'2.0' は定義の形式（Swagger 2.0）を変えない。
-ALLOWED_PREFIXES = ("2.0", "3.0", "3.1")
+# 3.0.x は SAM が受け付ける OpenAPI 3 の書き方（定義の形式が変わるので、選ぶ時は変換結果を確かめること）。
+OPEN_API_3 = re.compile(r"3\.0\.\d+")
 
 
 class _CfnLoader(yaml.SafeLoader):
@@ -66,8 +68,15 @@ def _globals_api(doc):
 
 
 def _is_allowed(version):
-    # 数値の 2.0 は SAM が受け付けないので、文字列だけを認める
-    return isinstance(version, str) and version.startswith(ALLOWED_PREFIXES)
+    # 数値の 2.0 や '2.0x' のような値は SAM の変換が失敗するので、文字列の完全一致だけを認める
+    return isinstance(version, str) and (version == "2.0" or OPEN_API_3.fullmatch(version) is not None)
+
+
+def test_is_allowed_accepts_only_exact_versions():
+    assert _is_allowed("2.0")
+    assert _is_allowed("3.0.1")
+    for bad in (None, 2.0, "", "2.0oops", "2", "3.0", "3.0.1x", "Stage"):
+        assert not _is_allowed(bad), bad
 
 
 SERVERLESS_APIS = [
@@ -102,11 +111,13 @@ def test_serverless_api_sets_open_api_version(rel, name):
 
 
 @pytest.mark.parametrize("rel", sorted(TEMPLATES))
-def test_api_events_do_not_create_implicit_api_without_open_api_version(rel):
-    """RestApiId の無い Api イベントは、SAM が暗黙の API を作る。その時も同じ指定が要る。"""
+def test_api_events_point_to_explicit_api(rel):
+    """RestApiId の無い Api イベントは、SAM が暗黙の API（ステージ Prod）を別に作る。
+
+    その API には、明示した API のオーソライザーも WAF の関連付けも付かない。
+    Globals.Api に OpenApiVersion があっても同じなので、例外なく RestApiId を求める。
+    """
     doc = TEMPLATES[rel]
-    if _is_allowed(_globals_api(doc).get("OpenApiVersion")):
-        return
     implicit = []
     for name, res in _resources(doc, "AWS::Serverless::Function").items():
         events = ((res.get("Properties") or {}).get("Events")) or {}
@@ -117,7 +128,7 @@ def test_api_events_do_not_create_implicit_api_without_open_api_version(rel):
                 implicit.append(f"{name}.{event_name}")
     assert not implicit, (
         f"{rel}: RestApiId の無い Api イベントがあります（{', '.join(implicit)}）。"
-        "RestApiId で既存の API を指すか、Globals.Api に OpenApiVersion: '2.0' を書いてください。"
+        "RestApiId で、テンプレートに明示した AWS::Serverless::Api を指してください。"
     )
 
 
