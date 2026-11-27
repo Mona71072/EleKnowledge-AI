@@ -276,7 +276,7 @@ P="--profile ${PROFILE:?先に PROFILE を設定する} --region ${REGION:?先�
 target="<出た行の API の ID>"; stack="<いま配備したスタック名>"; env="<環境名。dev など>"
 
 # 1. API が、いま配備したスタックのものか（2 列目に、そのスタック名が出ること）
-aws apigateway get-rest-api --rest-api-id "$target" $P \
+aws apigateway get-rest-api --rest-api-id "${target:?}" $P \
   --query '[name, tags."aws:cloudformation:stack-name"]' --output text
 
 # 2. スタックが持つステージ（環境名だけが出て、Stage が無いこと）
@@ -303,7 +303,8 @@ done
 aws apigateway delete-stage --rest-api-id "${target:?}" --stage-name Stage --profile "${PROFILE:?}" --region "${REGION:?}"
 ```
 
-- `PROFILE`・`REGION`・`target` が空のまま（別のシェルで流した時など）だと、確認は `P=` の行で、削除はその 1 行で止まる。シェルの既定のアカウントを見て判断・削除しないためである
+- 確認から削除までは、同じシェルで、`PROFILE`・`REGION`・`target` を変えずに続ける。途中でどれかを変えたら、確認からやり直す（確認した相手と、削除する相手がずれるため）
+- 値が空のまま（別のシェルで流した時など）だと、AWS を呼ぶ前に止まる。確認は、`PROFILE`・`REGION` が空なら `P=` の行で、`target` が空なら 1 の行で止まる。削除は、3 つのどれかが空ならその 1 行で止まる。シェルの既定のアカウントを見て判断・削除しないためである
 - 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かない。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
   - WAF 以外の守り（Cognito のオーソライザー、API のリソースポリシーによる送信元 IP の制限）が、このステージにどう効くかは API ごとに違う（例: phase1 の `/auth/login` にはオーソライザーが無い）。このステージで個別には確かめていないので、「認証があるから安全」とは扱わず、WAF が無いことだけで削除の対象にする
 - 新しい API を足す時: `AWS::Serverless::Api` を明示して `OpenApiVersion: '2.0'` を書き、Api イベントは必ず `RestApiId: !Ref <その API>` で指す（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・明示した API を指していない Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
