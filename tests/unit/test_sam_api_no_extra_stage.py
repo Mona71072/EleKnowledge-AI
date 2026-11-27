@@ -33,9 +33,11 @@ class _CfnLoader(yaml.SafeLoader):
     """!Ref・!Sub などの CloudFormation のタグを、中身のまま読む。"""
 
 
-def _construct_cfn_tag(loader, _suffix, node):
+def _construct_cfn_tag(loader, suffix, node):
     if isinstance(node, yaml.ScalarNode):
-        return loader.construct_scalar(node)
+        value = loader.construct_scalar(node)
+        # `!Ref X` は `{Ref: X}` として読む。ただの文字列 `X` と見分けるため
+        return {"Ref": value} if suffix == "Ref" else value
     if isinstance(node, yaml.SequenceNode):
         return loader.construct_sequence(node, deep=True)
     return loader.construct_mapping(node, deep=True)
@@ -114,10 +116,12 @@ def test_serverless_api_sets_open_api_version(rel, name):
     )
 
 
+# SAM が暗黙の API に使う論理 ID。同じ名前で API を書いても、暗黙の API として扱われる。
+IMPLICIT_API_ID = "ServerlessRestApi"
+
+
 def _ref_target(value):
-    """`!Ref X`（読み込み後は文字列）と `{Ref: X}` のどちらからも、参照先の論理 ID を取り出す。"""
-    if isinstance(value, str):
-        return value
+    """`!Ref X`・`{Ref: X}` から、参照先の論理 ID を取り出す。ただの文字列は参照ではないので認めない。"""
     if isinstance(value, dict) and set(value) == {"Ref"} and isinstance(value["Ref"], str):
         return value["Ref"]
     return None
@@ -134,7 +138,7 @@ def _api_events_outside_explicit_api(doc):
                 if not isinstance(event, dict) or event.get("Type") != "Api":
                     continue
                 target = _ref_target((event.get("Properties") or {}).get("RestApiId"))
-                if target not in explicit:
+                if target not in explicit or target == IMPLICIT_API_ID:
                     found.append(f"{name}.{event_name}")
     return found
 
@@ -171,17 +175,47 @@ def _doc_with_event(resource_type, rest_api_id, globals_api=None):
 
 @pytest.mark.parametrize("resource_type", API_EVENT_HOLDERS)
 def test_api_event_check_accepts_only_explicit_api(resource_type):
-    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, "AppApi")) == []
     assert _api_events_outside_explicit_api(_doc_with_event(resource_type, {"Ref": "AppApi"})) == []
+    # !Ref を付け忘れた、ただの文字列（参照にならず、実際の API とつながらない）
+    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, "AppApi")) == ["Worker.Get"]
     # RestApiId が無い。Globals.Api に OpenApiVersion があっても、暗黙の API ができる
     assert _api_events_outside_explicit_api(_doc_with_event(resource_type, None)) == ["Worker.Get"]
     assert _api_events_outside_explicit_api(
         _doc_with_event(resource_type, None, globals_api={"OpenApiVersion": "2.0"})
     ) == ["Worker.Get"]
     # 暗黙の API や、テンプレートに無い名前を指している
-    assert _api_events_outside_explicit_api(_doc_with_event(resource_type, "ServerlessRestApi")) == ["Worker.Get"]
     assert _api_events_outside_explicit_api(_doc_with_event(resource_type, {"Ref": "ServerlessRestApi"})) == ["Worker.Get"]
+    # 暗黙の API と同じ名前で API を書いても、SAM は暗黙の API として扱う
+    same_name = _doc_with_event(resource_type, {"Ref": IMPLICIT_API_ID})
+    same_name["Resources"][IMPLICIT_API_ID] = same_name["Resources"].pop("AppApi")
+    assert _api_events_outside_explicit_api(same_name) == ["Worker.Get"]
     assert _api_events_outside_explicit_api(_doc_with_event(resource_type, {"Fn::ImportValue": "x"})) == ["Worker.Get"]
+
+
+def test_yaml_ref_and_plain_string_are_told_apart():
+    """実際の YAML で、`!Ref AppApi` は通り、`AppApi`（ただの文字列）は通らないこと。"""
+    template = """
+Resources:
+  AppApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      StageName: !Ref Environment
+      OpenApiVersion: '2.0'
+  Worker:
+    Type: AWS::Serverless::Function
+    Properties:
+      Events:
+        Get:
+          Type: Api
+          Properties:
+            RestApiId: {rest_api_id}
+            Path: /x
+            Method: get
+"""
+    with_ref = yaml.load(template.replace("{rest_api_id}", "!Ref AppApi"), Loader=_CfnLoader)
+    plain = yaml.load(template.replace("{rest_api_id}", "AppApi"), Loader=_CfnLoader)
+    assert _api_events_outside_explicit_api(with_ref) == []
+    assert _api_events_outside_explicit_api(plain) == ["Worker.Get"]
 
 
 @pytest.mark.parametrize("rel", sorted(TEMPLATES))
