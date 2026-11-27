@@ -250,7 +250,7 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 ### 8.2 デプロイ後: WAF の無いステージが無いことを確かめる
 
-> 最終検証: 2026-11-27 — この AWS アカウント（東京リージョン）の全 REST API のステージを実査（WAF の無い `Stage` ステージ 5 つを削除し、残り 0）。`OpenApiVersion` の効果は、SAM の変換結果（samtranslator 1.111.0）と AWS の SAM 文書で照合。点検のコマンドは、成功する場合を実環境で、取得に失敗する場合を存在しないプロファイルで実行して、最後の行の表示を確認。削除前の確認のコマンド（1〜3）は、実環境で実行して値が返ることと、`PROFILE` が未設定の時に `P=` の行で止まることを確認（削除の 1 行は、この節の形では未実行）。直したテンプレートの AWS への配備は未実施
+> 最終検証: 2026-11-27 — この AWS アカウント（東京リージョン）の全 REST API のステージを実査（WAF の無い `Stage` ステージ 5 つを削除し、残り 0）。`OpenApiVersion` の効果は、SAM の変換結果（samtranslator 1.111.0）と AWS の SAM 文書で照合。点検のコマンドは、成功する場合を実環境で、取得に失敗する場合を存在しないプロファイルで実行して、最後の行の表示を確認。削除前の確認のコマンド（1〜3）は、実環境で実行して値が返ることと、`PROFILE` が未設定の時に `P=` の行で止まることを確認（削除の 1 行は、この節の形では未実行。値が空の時に AWS を呼ばずに止まることだけ確認）。直したテンプレートの AWS への配備は未実施
 
 API を含むスタック（phase1・phase2・phase3・announcements-monitoring）を配備した後に、配備と同じプロファイル・リージョンで次を流す（Git Bash か Linux のシェル）。
 
@@ -259,9 +259,9 @@ PROFILE="<配備に使ったプロファイル>"; REGION="ap-northeast-1"
 P="--profile ${PROFILE:?} --region ${REGION:?}"
 ok=1
 ids=$(aws apigateway get-rest-apis $P --query 'items[].id' --output text) || ok=0
-for id in $ids; do
-  aws apigateway get-stages --rest-api-id "$id" $P \
-    --query "item[?webAclArn==null].[\`$id\`,stageName]" --output text || ok=0
+for api in $ids; do
+  aws apigateway get-stages --rest-api-id "$api" $P \
+    --query "item[?webAclArn==null].[\`$api\`,stageName]" --output text || ok=0
 done
 if [ "$ok" = 1 ] && [ -n "$ids" ]; then echo "取得は全部成功。上に何も出ていなければ、WAF の無いステージは 0"; else echo "取得に失敗した API がある。この結果では判定しない"; fi
 ```
@@ -273,10 +273,10 @@ if [ "$ok" = 1 ] && [ -n "$ids" ]; then echo "取得は全部成功。上に何�
 ```bash
 # 読み取りだけ。ここでは何も消さない
 P="--profile ${PROFILE:?先に PROFILE を設定する} --region ${REGION:?先に REGION を設定する}"
-id="<出た行の API の ID>"; stack="<いま配備したスタック名>"; env="<環境名。dev など>"
+target="<出た行の API の ID>"; stack="<いま配備したスタック名>"; env="<環境名。dev など>"
 
 # 1. API が、いま配備したスタックのものか（2 列目に、そのスタック名が出ること）
-aws apigateway get-rest-api --rest-api-id "$id" $P \
+aws apigateway get-rest-api --rest-api-id "$target" $P \
   --query '[name, tags."aws:cloudformation:stack-name"]' --output text
 
 # 2. スタックが持つステージ（環境名だけが出て、Stage が無いこと）
@@ -284,7 +284,7 @@ aws cloudformation list-stack-resources --stack-name "$stack" $P \
   --query "StackResourceSummaries[?ResourceType=='AWS::ApiGateway::Stage'].PhysicalResourceId" --output text
 
 # 3. 直近 60 日の呼び出し数を、Stage と環境名のステージで並べて出す
-name=$(aws apigateway get-rest-api --rest-api-id "$id" $P --query name --output text)
+name=$(aws apigateway get-rest-api --rest-api-id "$target" $P --query name --output text)
 for st in Stage "$env"; do
   n=$(aws cloudwatch get-metric-statistics --namespace AWS/ApiGateway --metric-name Count \
     --dimensions Name=ApiName,Value="$name" Name=Stage,Value="$st" \
@@ -297,13 +297,13 @@ done
 - 削除してよいのは、**3 つとも満たした時だけ**: ①2 列目がいま配備したスタック名 ②スタックのステージに `Stage` が無い ③`Stage` の呼び出し数が 0
   - 呼び出しが 1 件も無いステージは、データ点が無いので 0 と出る。名前の指定が違っていても 0 と出るので、**環境名のステージの行に 0 より大きい数が出ていること**を、照会が正しく当たっている目印にする。環境名のステージも 0 の時や「取得に失敗」の時は、判定しない
   - コマンドがエラーになった時も、判定しない
-- 3 つとも満たした時だけ、次を 1 行だけ流す
+- 3 つとも満たした時だけ、次を 1 行だけ流す。`target` が、上で確かめた API の ID のままであることを先に見る（`echo "$target"`）
 
 ```bash
-aws apigateway delete-stage --rest-api-id "$id" --stage-name Stage $P
+aws apigateway delete-stage --rest-api-id "${target:?}" --stage-name Stage --profile "${PROFILE:?}" --region "${REGION:?}"
 ```
 
-- `PROFILE`・`REGION` が空のまま（別のシェルで流した時など）だと、`P=` の行で止まる。シェルの既定のアカウントを見て判断しないためである
+- `PROFILE`・`REGION`・`target` が空のまま（別のシェルで流した時など）だと、確認は `P=` の行で、削除はその 1 行で止まる。シェルの既定のアカウントを見て判断・削除しないためである
 - 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かない。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
   - WAF 以外の守り（Cognito のオーソライザー、API のリソースポリシーによる送信元 IP の制限）が、このステージにどう効くかは API ごとに違う（例: phase1 の `/auth/login` にはオーソライザーが無い）。このステージで個別には確かめていないので、「認証があるから安全」とは扱わず、WAF が無いことだけで削除の対象にする
 - 新しい API を足す時: `AWS::Serverless::Api` を明示して `OpenApiVersion: '2.0'` を書き、Api イベントは必ず `RestApiId: !Ref <その API>` で指す（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・明示した API を指していない Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
