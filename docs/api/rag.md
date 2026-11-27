@@ -21,7 +21,7 @@ related-code: lambda/rag/, frontend/src/app/chat/
 
 ## POST /rag/query
 
-> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`clientRequestId` は 2026-11-26 に app.py と単体テスト（`tests/unit/test_rag_client_request_id.py`）で照合（develop マージ・SAM デプロイ前）。画面が読み直す間隔・回数・期限（2 秒・30 回・90 秒、1 回の確認は 12 秒まで）は 2026-11-27 に `frontend/src/hooks/useRagStream.ts`・`frontend/src/lib/rag-stream.mjs` と画面のテスト（`frontend/tests/use-rag-stream.test.mjs`・`rag-stream.test.mjs`）で照合。実環境の画面では未確認
+> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`clientRequestId` は 2026-11-26 に app.py と単体テスト（`tests/unit/test_rag_client_request_id.py`）で照合（develop マージ・SAM デプロイ前）。画面が読み直す間隔・回数・期限（2 秒・30 回・90 秒。履歴の取得と、回答が見つかった後に画面へ出すための読み込み直しは、それぞれ 12 秒まで）は 2026-11-27 に `frontend/src/hooks/useRagStream.ts`・`frontend/src/lib/rag-stream.mjs` と画面のテスト（`frontend/tests/use-rag-stream.test.mjs`・`rag-stream.test.mjs`）で照合。実環境の画面では未確認
 
 RAGクエリ実行
 
