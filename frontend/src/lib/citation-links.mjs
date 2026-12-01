@@ -54,12 +54,15 @@ const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
 // 条文の番号がまだ続く形（「第129条の4」の後ろの「0」、「第129条」の後ろの「の4」「 の4」）。「の一部」は番号の続きではない
 const ARTICLE_CONTINUES = /^(?:\d|[ 　]*の\d+(?!部))/u;
 // 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる）
-const LAW_NAME_CONTINUES = /^(?:\*\*)?施行(?:令|規則|細則)/u;
-// 資料名と条文の間に入る文字（太字の印・空白・区切り・「の」）と、法令番号などの括弧書き
-const BEFORE_ARTICLE = /^(?:\*\*)?[ 　:：・]*の?[ 　]*(?:\*\*)?/u;
+const LAW_NAME_CONTINUES = /^施行(?:令|規則|細則)/u;
+// 資料名と条文の間に入る文字（空白・区切り・「の」）と、法令番号などの括弧書き
+const BEFORE_ARTICLE = /^[ 　:：・]*の?[ 　]*/u;
 const PAREN_NOTE = /^[（(]([^（()）\n]{1,40})[）)][ 　]*/u;
 // 取り込みの処理が作る附則の枝番の形（「附則第2の3条」）。本文の書き方（「附則第2条の3」）にそろえる
 const BRANCH_BEFORE_ARTICLE = /第(\d+)((?:の\d+)+)条/gu;
+// 太字の印は、比べる前にすべて取る。条文の途中や括弧の中に印があっても（「**第129条**の4」）、別の条文に当てないため。
+// 条文のすぐ後ろに太字の数字が続くと番号の続きに見えるが、そのときはリンクにしない側に倒れる
+const BOLD_MARK = /\*\*/gu;
 const LOOKAHEAD_LENGTH = 120;
 
 function kanjiToNumber(run) {
@@ -92,9 +95,9 @@ function normalizeProvision(text) {
   return normalizeNumbers(text).replace(/[ 　]/gu, '');
 }
 
-/** 資料名のすぐ後ろの文字を、条文の表記と比べられる形で返す（「（昭和…号）第百二十九条の四 では」→「第129条の4 では」）。 */
-function textAfterName(whole, index) {
-  let rest = whole.slice(index, index + LOOKAHEAD_LENGTH).replace(BEFORE_ARTICLE, '');
+/** 資料名の後ろの文字（太字の印を取ったもの）を、条文の表記と比べられる形で返す（「（昭和…号）第百二十九条の四 では」→「第129条の4 では」）。 */
+function textAfterName(next) {
+  let rest = next.replace(BEFORE_ARTICLE, '');
   const note = PAREN_NOTE.exec(rest);
   // 括弧の中身が条文そのもの（「（第129条の4）」）なら、開き括弧だけを飛ばす
   rest = note && !PROVISION_HEAD.test(normalizeNumbers(note[1])) ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');
@@ -110,14 +113,14 @@ function textAfterName(whole, index) {
  * - 条文が書かれていなければ、リンク先が 1 つに決まるときだけリンクにする。
  */
 function pickTarget(candidates, name, whole, afterName) {
-  const next = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH);
+  const next = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH).replace(BOLD_MARK, '');
   if (LAW_NAME_CONTINUES.test(next)) return undefined;
   if (!candidates.some((candidate) => candidate.provision)) return candidates[0];
   const onlyOneDestination = () => (new Set(candidates.map((candidate) => candidate.href)).size === 1 ? candidates[0] : undefined);
   if (ARTICLE_TAIL.test(normalizeProvision(name))) {
     return ARTICLE_CONTINUES.test(normalizeNumbers(next)) ? undefined : onlyOneDestination();
   }
-  const following = textAfterName(whole, afterName);
+  const following = textAfterName(next);
   if (!PROVISION_HEAD.test(following)) return onlyOneDestination();
   let best;
   for (const candidate of candidates) {

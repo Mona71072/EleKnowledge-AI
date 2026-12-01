@@ -272,9 +272,9 @@ test('枝番が続く別の条文（第百二十九条の四十）を、第百�
   }
   // 条文の後ろに空白をはさんだ数字は、番号の続きではない
   assert.equal(linkCitedNames('建築基準法施行令 第129条の4 3階以上', [ART_129_4]), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条の4 3階以上`);
-  // 条文のすぐ後ろの太字の数字も、番号の続きではない
-  assert.equal(linkCitedNames('建築基準法施行令 第129条の4**3階以上が対象**', [ART_129_4]),
-    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条の4**3階以上が対象**`);
+  // 条文のすぐ後ろに空白なしで太字の数字が続く書き方は、番号の続きと見分けられないので、リンクにしない側に倒す
+  const boldDigits = '建築基準法施行令 第129条の4**3階以上が対象**';
+  assert.equal(linkCitedNames(boldDigits, [ART_129_4]), boldDigits);
   // 枝番の前に空白が入った書き方（「第129条 の4」）を、第129条の資料に当てない
   const ART_129 = lawArticle('第百二十九条', 'Mp-At_129');
   for (const text of ['建築基準法施行令 第129条 の4', '昭和二十五年政令第三百三十八号 第百二十九条 の四']) {
@@ -286,6 +286,18 @@ test('条文だけが太字のときも、条文で相手を決める', () => {
   const text = '建築基準法施行令 **第百二十九条の四**';
   assert.equal(linkCitedNames(text, TWO_ARTICLES), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) **第百二十九条の四**`);
   assert.equal(linkCitedNames(text, [ART_129_3]), text);
+});
+
+test('太字の印が条文の途中や括弧の中にあっても、別の条文に当てない', () => {
+  const ART_129 = lawArticle('第百二十九条', 'Mp-At_129');
+  const linked = `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>)`;
+  for (const rest of [' **第129条**の4', '（**第129条の4**）']) {
+    assert.equal(linkCitedNames(`建築基準法施行令${rest}`, [ART_129, ART_129_4]), `${linked}${rest}`);
+    assert.equal(linkCitedNames(`建築基準法施行令${rest}`, [ART_129]), `建築基準法施行令${rest}`);
+  }
+  // 資料名（法令番号＋条文）の後ろの枝番だけが太字
+  const numbered = '昭和二十五年政令第三百三十八号 第百二十九条**の四**';
+  assert.equal(linkCitedNames(numbered, [ART_129]), numbered);
 });
 
 test('資料名（法令番号＋条文）の後ろに別の条文が書かれていても、資料名の条文のリンクのまま', () => {
