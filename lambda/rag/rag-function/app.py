@@ -1863,8 +1863,10 @@ CITATION_FALLBACK_MAX_ELAPSED_SECONDS = 8
 # 新しい経路が失敗した時点で、要求全体の期限（handler の request_deadline。API Gateway の 29 秒より
 # 手前の RESPONSE_TIME_BUDGET_SECONDS）までの残りがこの秒数より少なければ、やり直さない。
 # 通常の生成は 10〜20 秒かかる。検索・リランク・法令の全文補完で時間を使った後に従来の生成を
-# やり直すと 29 秒を超えるため、その中ほどの 15 秒を、やり直しに必要な見込みとする。
-CITATION_FALLBACK_MIN_REMAINING_SECONDS = 15
+# やり直すと 29 秒を超えるため、その短い側の 10 秒を、やり直しに最低限必要な見込みとする
+# （これより残りが少ないと、やり直してもまず間に合わない。長い側に合わせると、検索に時間を使った後の
+# すぐの失敗でもやり直さずエラーになり、厳しすぎる）。
+CITATION_FALLBACK_MIN_REMAINING_SECONDS = 10
 # 1 つのテキストブロックの目安の字数。本文を段落・文で分けると、引用の区間が細かくなる。
 CITATION_TEXT_BLOCK_TARGET_CHARS = 300
 _CITATION_PARAGRAPH_BREAK = re.compile(r'\n[ \t　]*\n\s*')

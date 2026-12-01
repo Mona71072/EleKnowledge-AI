@@ -456,7 +456,7 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 **応答・保存・トレース:** オンで新しい経路を通ったときだけ、応答と chatlogs に `references`（`documentName`・`sourceUri`・`citedCount`。法令は `pageNumber` を持たない）を足し、検索トレースの `generation.citations` に件数（引用の区間数・捨てた引用の数など）を残す。`sourceDocuments`・`citations` は従来のまま。引用された原文（cited_text）は、応答・保存・ログのどれにも入れない。`references` と `generation.citations` にも条文の本文は入れない。なお検索トレース（chatlogs の `retrievalTrace.candidates[].text`）は、この変更の前から、モデルに渡した参照本文の先頭 1,200 字（超えるときは末尾に「…」。項目が DynamoDB の上限を超えそうなときは null）を、採用した候補ごとに保存している。この変更では変えていない。
 
-**失敗時:** 新しい経路が例外を出し、経過が 8 秒（`CITATION_FALLBACK_MAX_ELAPSED_SECONDS`）以下なら、従来の経路でやり直す。遅い失敗はやり直さない（API Gateway の 29 秒を超えるため）。ログは例外の種類だけ。
+**失敗時:** 新しい経路が例外を出したとき、次の 2 つをどちらも満たせば、従来の経路でやり直す。(1) 新しい経路の経過が 8 秒（`CITATION_FALLBACK_MAX_ELAPSED_SECONDS`）以下。(2) 要求全体の期限（`RESPONSE_TIME_BUDGET_SECONDS`、既定 26 秒）までの残りが 10 秒（`CITATION_FALLBACK_MIN_REMAINING_SECONDS`）以上。どちらかを満たさないときはやり直さず、従来の生成の失敗と同じエラー応答になる（やり直すと API Gateway の 29 秒を超えるため）。ログは例外の種類だけ。
 
 **対象外（従来の経路）:** 先輩チャット（ノウハウ候補あり）、出典になる法令の参照が無い回答、通常モード（`GENERATION_CITATIONS` で別に切り替える）、じっくり調査・見出し生成・言い換え。
 
