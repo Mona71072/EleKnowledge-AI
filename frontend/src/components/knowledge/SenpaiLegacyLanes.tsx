@@ -32,7 +32,7 @@ function cardPrefix(answer: import('@/lib/knowledge-research.mjs').ResearchAnswe
 /** 本文の資料名（返した資料）とカード名（参照したノウハウ）を、出典・カードへのリンクにする一覧。 */
 function laneLinkTargets(answer: import('@/lib/knowledge-research.mjs').ResearchAnswer, mode: KnowledgeResearchMode): SenpaiLinkTarget[] {
   const documents = (answer.sourceDocuments || []).map((source) => ({
-    names: [source.documentName, source.title], href: researchSourceHref(source, mode),
+    names: [source.documentName, source.title], href: researchSourceHref(source, mode), provision: source.lawCitation?.provisionReference,
   }));
   const cards = mode === 'normal' ? (answer.knowhow?.matches || []).map((match) => ({
     names: [match.title], href: `#${knowhowCardAnchor(cardPrefix(answer, mode), match.knowledgeId)}`,

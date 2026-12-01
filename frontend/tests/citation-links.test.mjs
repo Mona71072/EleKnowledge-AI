@@ -191,3 +191,97 @@ test('does not link a page href that uses a script scheme', () => {
   const out = linkCitedNames('TI-1158.pdf p.3', [{ names: ['TI-1158.pdf'], href: '/doc?a', pageHref: () => 'javascript:alert(1)' }]);
   assert.equal(out, '[TI-1158.pdf](</doc?a>) p.3');
 });
+
+// 同じ法令の別の条文（法令は条文ごとに 1 件の資料。法令名は同じで、リンクは条文の位置まで付く）
+const LAW_URL = 'https://laws.e-gov.go.jp/law/325CO0000000338';
+const lawArticle = (provision, anchor) => ({
+  names: [`昭和二十五年政令第三百三十八号 ${provision}`, '建築基準法施行令'],
+  href: `${LAW_URL}#${anchor}`,
+  provision,
+});
+const ART_129_3 = lawArticle('第百二十九条の三', 'Mp-At_129_3');
+const ART_129_4 = lawArticle('第百二十九条の四', 'Mp-At_129_4');
+const TWO_ARTICLES = [ART_129_3, ART_129_4];
+
+test('同じ法令名の資料が複数あるとき、本文に書かれた条文の資料をリンクにする', () => {
+  const linked = (anchor) => `[建築基準法施行令](<${LAW_URL}#${anchor}>)`;
+  assert.equal(linkCitedNames('建築基準法施行令 第百二十九条の四 では、かごの構造を定めています。', TWO_ARTICLES),
+    `${linked('Mp-At_129_4')} 第百二十九条の四 では、かごの構造を定めています。`);
+  // 並びが逆でも、先に渡した資料ではなく条文で決まる
+  assert.equal(linkCitedNames('建築基準法施行令第百二十九条の三第一項', [ART_129_4, ART_129_3]),
+    `${linked('Mp-At_129_3')}第百二十九条の三第一項`);
+  // 数字の書き方（半角・全角）、法令番号の括弧書き、太字、「の」、括弧に入った条文
+  assert.equal(linkCitedNames('建築基準法施行令第129条の4', TWO_ARTICLES), `${linked('Mp-At_129_4')}第129条の4`);
+  assert.equal(linkCitedNames('建築基準法施行令 第１２９条の４', TWO_ARTICLES), `${linked('Mp-At_129_4')} 第１２９条の４`);
+  assert.equal(linkCitedNames('建築基準法施行令（昭和二十五年政令第三百三十八号）第百二十九条の四', TWO_ARTICLES),
+    `${linked('Mp-At_129_4')}（昭和二十五年政令第三百三十八号）第百二十九条の四`);
+  assert.equal(linkCitedNames('**建築基準法施行令** 第百二十九条の四', TWO_ARTICLES), `**${linked('Mp-At_129_4')}** 第百二十九条の四`);
+  assert.equal(linkCitedNames('建築基準法施行令の第百二十九条の四', TWO_ARTICLES), `${linked('Mp-At_129_4')}の第百二十九条の四`);
+  assert.equal(linkCitedNames('建築基準法施行令（第百二十九条の四）', TWO_ARTICLES), `${linked('Mp-At_129_4')}（第百二十九条の四）`);
+});
+
+test('同じ法令名の資料が複数あり、条文を決められないときは、リンクにしない', () => {
+  // 条文が書かれていない
+  const nameOnly = '建築基準法施行令では、かごの構造を定めています。';
+  assert.equal(linkCitedNames(nameOnly, TWO_ARTICLES), nameOnly);
+  // 返した資料に無い条文
+  const otherArticle = '建築基準法施行令 第百二十九条の五';
+  assert.equal(linkCitedNames(otherArticle, TWO_ARTICLES), otherArticle);
+  // 「第百二十九条」の資料を、本文の「第百二十九条の四」に当てない
+  const ART_129 = lawArticle('第百二十九条', 'Mp-At_129');
+  const branch = '建築基準法施行令 第百二十九条の四';
+  assert.equal(linkCitedNames(branch, [ART_129, ART_129_3]), branch);
+  // 資料名（法令番号＋条文）が、枝番の付いた別の条文の頭に当たっても、リンクにしない
+  const numbered = '昭和二十五年政令第三百三十八号 第百二十九条の四';
+  assert.equal(linkCitedNames(numbered, [ART_129]), numbered);
+  // 「の一部」は条文の番号の続きではない
+  assert.equal(linkCitedNames('建築基準法施行令 第百二十九条の一部', [ART_129, ART_129_3]),
+    `[建築基準法施行令](<${LAW_URL}#Mp-At_129>) 第百二十九条の一部`);
+});
+
+test('法令名に当たる資料が 1 件のとき: 条文が無ければリンク、違う条文が書かれていればリンクにしない', () => {
+  assert.equal(linkCitedNames('建築基準法施行令では、かごの構造を定めています。', [ART_129_4]),
+    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>)では、かごの構造を定めています。`);
+  assert.equal(linkCitedNames('建築基準法施行令 第129条の4', [ART_129_4]), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条の4`);
+  const otherArticle = '建築基準法施行令 第百三十条';
+  assert.equal(linkCitedNames(otherArticle, [ART_129_4]), otherArticle);
+  // 資料名（法令番号＋条文）は、今までどおりその条文のリンク
+  assert.equal(linkCitedNames('昭和二十五年政令第三百三十八号 第百二十九条の四 による', TWO_ARTICLES),
+    `[昭和二十五年政令第三百三十八号 第百二十九条の四](<${LAW_URL}#Mp-At_129_4>) による`);
+});
+
+test('範囲指定の条文と、条文を持たない資料（附則など。法令全体の URL）', () => {
+  const range = { ...lawArticle('第二十九条から第三十一条まで', ''), href: LAW_URL };
+  assert.equal(linkCitedNames('建築基準法施行令 第29条から第31条まで', [range, ART_129_4]),
+    `[建築基準法施行令](<${LAW_URL}>) 第29条から第31条まで`);
+  // 条文を持たない資料だけなら、今までどおり先に渡した資料（リンク先は同じ法令全体の URL）
+  const supplementary = [
+    { names: ['昭和二十五年政令第三百三十八号 SupplProvision', '建築基準法施行令'], href: LAW_URL },
+    { names: ['昭和二十五年政令第三百三十八号 AppdxTable', '建築基準法施行令'], href: LAW_URL },
+  ];
+  assert.equal(linkCitedNames('建築基準法施行令の附則', supplementary), `[建築基準法施行令](<${LAW_URL}>)の附則`);
+  // 条文を持つ資料と混ざり、リンク先が 1 つに決まらないときは、リンクにしない
+  const mixed = '建築基準法施行令では';
+  assert.equal(linkCitedNames(mixed, [supplementary[0], ART_129_4]), mixed);
+});
+
+test('条文を持たない資料（法令以外）は、同じ名前が複数あっても今までどおり先に渡した資料', () => {
+  const targets = [
+    { names: ['GM-01-05-D.pdf'], href: '/doc?first' },
+    { names: ['GM-01-05-D.pdf'], href: '/doc?second' },
+  ];
+  assert.equal(linkCitedNames('GM-01-05-D.pdf を参照', targets), '[GM-01-05-D.pdf](</doc?first>) を参照');
+});
+
+test('番号の印: 同じ法令名の資料が複数あるとき、本文に書かれた条文の資料の番号にする', () => {
+  const { markdown, cited } = numberCitedNames('建築基準法施行令 第129条の4 が根拠。建築基準法施行令 第百二十九条の三 も確認。建築基準法施行令は政令です。', TWO_ARTICLES);
+  assert.equal(markdown, `建築基準法施行令[1](<${LAW_URL}#Mp-At_129_4> "建築基準法施行令") 第129条の4 が根拠。`
+    + `建築基準法施行令[2](<${LAW_URL}#Mp-At_129_3> "建築基準法施行令") 第百二十九条の三 も確認。建築基準法施行令は政令です。`);
+  assert.deepEqual(cited, [
+    { targetIndex: 1, number: 1, pages: [] },
+    { targetIndex: 0, number: 2, pages: [] },
+  ]);
+  // 条文を決められない名前だけなら、何も変えない
+  const nameOnly = '建築基準法施行令では、かごの構造を定めています。';
+  assert.deepEqual(numberCitedNames(nameOnly, TWO_ARTICLES), { markdown: nameOnly, cited: [], namesKept: 0 });
+});

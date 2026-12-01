@@ -67,7 +67,7 @@ function mutePhrases(nodes: ReactNode[]): ReactNode[] {
 export type SenpaiMarkdownVariant = 'default' | 'plain' | 'lead' | 'card';
 
 /** 本文の資料名・カード名を、この回答で返した資料・カードへのリンクにする一覧（呼び出し側が作る）。 */
-export type SenpaiLinkTarget = { names: ReadonlyArray<string | undefined | null>; href: string | undefined | null };
+export type SenpaiLinkTarget = { names: ReadonlyArray<string | undefined | null>; href: string | undefined | null; provision?: string | null };
 
 // ノウハウカード本文用の見出し。`##` を節の見出しとしてはっきり、`###` を小見出しにする（他の variant は変えない）。
 const CARD_HEADINGS: Partial<Components> = {

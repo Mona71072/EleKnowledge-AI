@@ -131,7 +131,7 @@ export function ChatMessageBubble({
   const targetDocs = message.role === 'assistant' ? getUniqueDocs(message.sourceDocuments) : [];
   const citationTargets = targetDocs.map((doc) => {
     const ctx = { sessionId: currentSession, messageId: message.id };
-    if (doc.lawCitation) return { names: [doc.documentName, doc.title], href: safeExternalHref(doc.lawCitation.sourceUrl) };
+    if (doc.lawCitation) return { names: [doc.documentName, doc.title], href: safeExternalHref(doc.lawCitation.sourceUrl), provision: doc.lawCitation.provisionReference };
     // 本文にページが書かれていなくても、分かるときは該当ページを開く（回答を先に出す表示のとき）
     const page = answerFirst ? pageForDocument(doc, message.pageCandidates) : undefined;
     return {

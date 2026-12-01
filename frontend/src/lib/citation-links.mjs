@@ -40,29 +40,115 @@ function safeHref(href) {
   return scheme && scheme !== 'http' && scheme !== 'https' ? undefined : href;
 }
 
+// 同じ名前の資料が複数あるとき（同じ法令の別の条文。法令名が同じになる）に、本文の条文の表記で当てる相手を決める。
+// 法令は条文ごとに 1 件の資料で、リンクも条文の位置まで付く。法令名だけで当てると、本文と違う条文を開いてしまう。
+const KANJI_DIGITS = '〇一二三四五六七八九';
+const KANJI_UNITS = { 十: 10, 百: 100, 千: 1000 };
+const KANJI_NUMBER = /[〇一二三四五六七八九十百千]+/gu;
+const FULL_WIDTH_DIGIT = /[０-９]/gu;
+// 以下の 3 つは、そろえた後の表記（「第129条の4」）に当てる
+const ARTICLE_HEAD = /^第\d+条/u;
+const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
+// 条文の番号がまだ続く形（「第129条」の後ろの「の4」）。「の一部」は番号の続きではない
+const ARTICLE_CONTINUES = /^の\d+(?!部)/u;
+// 資料名と条文の間に入る文字（太字の印・空白・区切り・「の」）と、法令番号などの括弧書き
+const BEFORE_ARTICLE = /^(?:\*\*)?[ 　:：・]*の?/u;
+const PAREN_NOTE = /^[（(]([^（()）\n]{1,40})[）)][ 　]*/u;
+const LOOKAHEAD_LENGTH = 120;
+
+function kanjiToNumber(run) {
+  // 「一二九」のように位取りの字が無い書き方は、そのまま数字を並べる
+  if (!/[十百千]/u.test(run)) return [...run].map((ch) => KANJI_DIGITS.indexOf(ch)).join('');
+  let total = 0;
+  let current = 0;
+  for (const ch of run) {
+    const unit = KANJI_UNITS[ch];
+    if (unit) {
+      total += (current || 1) * unit;
+      current = 0;
+    } else {
+      current = KANJI_DIGITS.indexOf(ch);
+    }
+  }
+  return String(total + current);
+}
+
+/** 条文の表記を比べられる形にそろえる（漢数字・全角数字を半角数字にし、空白を取る）。「第百二十九条の四」→「第129条の4」 */
+function normalizeProvision(text) {
+  return text
+    .replace(FULL_WIDTH_DIGIT, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
+    .replace(KANJI_NUMBER, kanjiToNumber)
+    .replace(/[ 　]/gu, '');
+}
+
+/** 資料名のすぐ後ろの文字を、条文の表記と比べられる形で返す（「（昭和…号）第百二十九条の四 では」→「第129条の4では」）。 */
+function textAfterName(whole, index) {
+  let rest = whole.slice(index, index + LOOKAHEAD_LENGTH).replace(BEFORE_ARTICLE, '');
+  const note = PAREN_NOTE.exec(rest);
+  // 括弧の中身が条文そのもの（「（第129条の4）」）なら、開き括弧だけを飛ばす
+  rest = note && !ARTICLE_HEAD.test(normalizeProvision(note[1])) ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');
+  return normalizeProvision(rest);
+}
+
+/**
+ * 同じ名前に当たる資料の中から、リンクにする相手を選ぶ。選べないときは undefined（リンクにしない。誤ったリンクを作らない）。
+ * - 条文（`provision`）を持つ資料が無い名前は、今までどおり先に渡された資料。
+ * - 名前の後ろに条文が書かれていれば、その条文の資料。返した資料に無い条文ならリンクにしない。
+ * - 条文が書かれていなければ、リンク先が 1 つに決まるときだけリンクにする。
+ */
+function pickTarget(candidates, name, whole, afterName) {
+  if (!candidates.some((candidate) => candidate.provision)) return candidates[0];
+  // 条文の途中で切れた当たり（「…第百二十九条」が、本文の「…第百二十九条の四」の頭に当たった）
+  if (ARTICLE_TAIL.test(normalizeProvision(name))
+    && ARTICLE_CONTINUES.test(normalizeProvision(whole.slice(afterName, afterName + LOOKAHEAD_LENGTH)))) return undefined;
+  const following = textAfterName(whole, afterName);
+  if (ARTICLE_HEAD.test(following)) {
+    let best;
+    for (const candidate of candidates) {
+      const { provision } = candidate;
+      if (!provision || !following.startsWith(provision) || ARTICLE_CONTINUES.test(following.slice(provision.length))) continue;
+      if (!best || provision.length > best.provision.length) best = candidate;
+    }
+    return best;
+  }
+  return new Set(candidates.map((candidate) => candidate.href)).size === 1 ? candidates[0] : undefined;
+}
+
+/** 名前 → その名前で当たる資料の一覧（渡された順）。`extra` は資料ごとに足す値。 */
+function collectTargets(targets, extra = () => ({})) {
+  const targetsByName = new Map();
+  targets.slice(0, MAX_TARGETS).forEach((target, targetIndex) => {
+    const href = safeHref(target?.href);
+    if (!href) return;
+    const pageHref = typeof target.pageHref === 'function' ? target.pageHref : undefined;
+    const provision = typeof target.provision === 'string' ? normalizeProvision(target.provision) : '';
+    for (const name of target.names || []) {
+      if (!usableName(name)) continue;
+      for (const variant of nameVariants(name)) {
+        const list = targetsByName.get(variant) ?? [];
+        if (list.some((entry) => entry.targetIndex === targetIndex)) continue;
+        list.push({ href, pageHref, provision, targetIndex, ...extra(name) });
+        targetsByName.set(variant, list);
+      }
+    }
+  });
+  return targetsByName;
+}
+
 /**
  * 回答本文の資料名を、返した資料へのリンクにする。
  * 資料名の直後に「p.N」があり、対象が `pageHref` を持つときは、そのページを開くリンクにする（「p.N」もリンクに含める）。
  * `pageHref` を持たない対象（法令の e-Gov URL など）は、ページ表記があっても `href` のまま。
+ * 同じ名前の資料が複数あり、`provision`（条文。例「第百二十九条の四」）を持つときは、本文の条文の表記で相手を決める
+ * （`pickTarget`。数字は漢数字・全角・半角のどれでも当たる）。
  *
  * @param {string} markdown
- * @param {ReadonlyArray<{names: ReadonlyArray<string|undefined|null>, href: string|undefined|null, pageHref?: (page: number) => string|undefined|null}>} targets
+ * @param {ReadonlyArray<{names: ReadonlyArray<string|undefined|null>, href: string|undefined|null, pageHref?: (page: number) => string|undefined|null, provision?: string|null}>} targets
  * @returns {string}
  */
 export function linkCitedNames(markdown, targets) {
   if (typeof markdown !== 'string' || !markdown || !Array.isArray(targets) || targets.length === 0) return markdown;
-  const targetByName = new Map();
-  for (const target of targets.slice(0, MAX_TARGETS)) {
-    const href = safeHref(target?.href);
-    if (!href) continue;
-    const pageHref = typeof target.pageHref === 'function' ? target.pageHref : undefined;
-    for (const name of target.names || []) {
-      if (!usableName(name)) continue;
-      for (const variant of nameVariants(name)) {
-        if (!targetByName.has(variant)) targetByName.set(variant, { href, pageHref });
-      }
-    }
-  }
+  const targetByName = collectTargets(targets);
   if (targetByName.size === 0) return markdown;
   const names = [...targetByName.keys()].sort((left, right) => right.length - left.length);
   const pattern = new RegExp(`(${names.map(escapeRegExp).join('|')})${PAGE_SUFFIX}${FOLLOWING_PAGES}`, 'gu');
@@ -75,7 +161,8 @@ export function linkCitedNames(markdown, targets) {
     const after = whole[offset + match.length] ?? '';
     if (WORD_CHAR.test(name[0]) && WORD_CHAR.test(before)) return whole_match;
     if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return whole_match;
-    const target = targetByName.get(name);
+    const target = pickTarget(targetByName.get(name), name, whole, offset + name.length);
+    if (!target) return whole_match;
     const pageNumber = page ? Number(page) : undefined;
     const pageLink = pageNumber && pageNumber <= MAX_PAGE && !WORD_CHAR.test(after) && target.pageHref
       ? safeHref(target.pageHref(pageNumber))
@@ -118,10 +205,10 @@ const MARKER_SEPARATOR = new RegExp(String.raw`(${MARKER})[ \u3000]*[、,・/／
  *   （「A[1]：…」）。行の頭（箇条書きの先頭を含む）に来た資料名も残す（「- A p.81」→「- A[1]」）。
  *   同じ資料を別ページで並べて挙げたとき（「A p.110、A p.111」）は、印を 1 つにまとめる。番号だけだと、どの資料の話かが一覧を見ないと分からないため（itai 決定 2026-11-19）。ページの表記は印に任せて消す。
  * - リンクの title に「資料名 p.N」を入れる（番号だけでは分からないので、ポインターを乗せると読める）。
- * - 呼び出し側が渡した一覧にある名前だけを置き換える（`linkCitedNames` と同じ当て方）。
+ * - 呼び出し側が渡した一覧にある名前だけを置き換える（`linkCitedNames` と同じ当て方。同じ名前の資料が複数あるときの決め方も同じ）。
  *
  * @param {string} markdown
- * @param {ReadonlyArray<{names: ReadonlyArray<string|undefined|null>, href: string|undefined|null, pageHref?: (page: number) => string|undefined|null}>} targets
+ * @param {ReadonlyArray<{names: ReadonlyArray<string|undefined|null>, href: string|undefined|null, pageHref?: (page: number) => string|undefined|null, provision?: string|null}>} targets
  * @returns {{markdown: string, cited: Array<{targetIndex: number, number: number, pages: number[]}>, namesKept: number}}
  *   `namesKept` は、資料名を残して印を添えた回数（検査用）。
  *   `cited` は番号の順。`targetIndex` は `targets` の中の位置。`pages` は本文に書かれたページ（出てきた順・重複なし）。
@@ -129,18 +216,7 @@ const MARKER_SEPARATOR = new RegExp(String.raw`(${MARKER})[ \u3000]*[、,・/／
 export function numberCitedNames(markdown, targets) {
   const empty = { markdown, cited: [], namesKept: 0 };
   if (typeof markdown !== 'string' || !markdown || !Array.isArray(targets) || targets.length === 0) return empty;
-  const targetByName = new Map();
-  targets.slice(0, MAX_TARGETS).forEach((target, targetIndex) => {
-    const href = safeHref(target?.href);
-    if (!href) return;
-    const pageHref = typeof target.pageHref === 'function' ? target.pageHref : undefined;
-    for (const name of target.names || []) {
-      if (!usableName(name)) continue;
-      for (const variant of nameVariants(name)) {
-        if (!targetByName.has(variant)) targetByName.set(variant, { href, pageHref, targetIndex, label: nameVariants(name)[0] });
-      }
-    }
-  });
+  const targetByName = collectTargets(targets, (name) => ({ label: nameVariants(name)[0] }));
   if (targetByName.size === 0) return empty;
   const names = [...targetByName.keys()].sort((left, right) => right.length - left.length);
   const alternatives = names.map(escapeRegExp).join('|');
@@ -166,7 +242,8 @@ export function numberCitedNames(markdown, targets) {
     const after = whole[offset + match.length] ?? '';
     if (WORD_CHAR.test(name[0]) && WORD_CHAR.test(before)) return wholeMatch;
     if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return wholeMatch;
-    const target = targetByName.get(name);
+    const target = pickTarget(targetByName.get(name), name, whole, offset + name.length);
+    if (!target) return wholeMatch;
     const pageText = plainPage || bracketPage;
     const pageNumber = pageText && !WORD_CHAR.test(after) ? Number(pageText) : undefined;
     const pageLink = pageNumber && pageNumber <= MAX_PAGE && target.pageHref ? safeHref(target.pageHref(pageNumber)) : undefined;
