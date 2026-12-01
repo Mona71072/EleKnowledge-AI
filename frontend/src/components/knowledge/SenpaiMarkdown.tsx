@@ -5,7 +5,7 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { linkResearchRefs, researchRefAnchor } from '@/lib/knowledge-senpai-research-view.mjs';
 import { openAncestorDetails } from '@/lib/knowledge-senpai-dom.mjs';
-import { linkCitedNames } from '@/lib/citation-links.mjs';
+import { citationLinkHrefs, linkCitedNames } from '@/lib/citation-links.mjs';
 
 // SECURITY: 回答本文はモデルの出力。生の HTML は react-markdown が描画せず、画像は出さず、
 // リンクは同じ画面内の出典アンカーだけを許す（外部へ送る追跡リンクを作らない）。
@@ -131,7 +131,7 @@ export function SenpaiMarkdown({ markdown, knownRefs, anchorPrefix, refTitles = 
   return (
     <div className={`min-w-0 break-words [overflow-wrap:anywhere] ${variant === 'plain' ? 'text-sm leading-6 text-gray-700' : variant === 'lead' ? 'text-[17px] font-medium leading-8 text-gray-900' : variant === 'card' ? 'text-[13px] leading-6 text-gray-800' : 'text-[15px] leading-7 text-gray-900'} ${className}`}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={makeComponents(refTitles, knownRefs, anchorPrefix,
-        new Set(linkTargets.map((target) => target.href).filter((href): href is string => typeof href === 'string' && href.length > 0)), variant)}>
+        citationLinkHrefs(linkTargets), variant)}>
         {linkResearchRefs(linkCitedNames(markdown, linkTargets), knownRefs, anchorPrefix)}
       </ReactMarkdown>
     </div>

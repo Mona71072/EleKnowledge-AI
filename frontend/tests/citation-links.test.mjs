@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { knowhowCardAnchor, lawCitationNames, linkCitedNames, numberCitedNames } from '../src/lib/citation-links.mjs';
+import { citationLinkHrefs, knowhowCardAnchor, lawCitationNames, linkCitedNames, numberCitedNames } from '../src/lib/citation-links.mjs';
 
 const DOC = { names: ['TI-1158.pdf', 'テクニカルインフォメーション'], href: '/doc?uri=s3%3A%2F%2Fb%2FTI-1158.pdf' };
 
@@ -339,6 +339,27 @@ test('法令を改正する別の法令の名前（「…の一部を改正す�
   const text = '建築基準法施行令の一部を改正する政令の附則を参照。';
   assert.equal(linkCitedNames(text, TWO_ARTICLES), text);
   assert.deepEqual(numberCitedNames(text, TWO_ARTICLES), { markdown: text, cited: [], namesKept: 0 });
+  // 種類の前に役所の名前が付く形（内閣府令・国土交通省令）
+  const rule = { names: lawCitationNames('昭和三十五年総理府令第六十号 第一条', '道路交通法施行規則', '第一条'), href: 'https://laws.e-gov.go.jp/law/335M50000002060#Mp-At_1', provision: '第一条' };
+  for (const amending of ['道路交通法施行規則の一部を改正する内閣府令の附則を参照。', '道路交通法施行規則の一部を改正する国土交通省令']) {
+    assert.equal(linkCitedNames(amending, [rule]), amending);
+    assert.deepEqual(numberCitedNames(amending, [rule]), { markdown: amending, cited: [], namesKept: 0 });
+  }
+});
+
+test('本文に作りうるリンク先の一覧: 資料のリンク先と、法令では法令全体の URL（描画側が許可する href）', () => {
+  const hrefs = citationLinkHrefs([
+    ART_129_4,
+    { names: ['GM-01-05-D.pdf'], href: '/doc?a' },
+    { names: ['card'], href: '#lane-normal-card-1' },
+    { names: ['unsafe'], href: 'javascript:alert(1)' },
+    { names: ['none'], href: undefined },
+  ]);
+  assert.deepEqual([...hrefs].sort(), ['#lane-normal-card-1', '/doc?a', LAW_URL, `${LAW_URL}#Mp-At_129_4`].sort());
+  // linkCitedNames が作る法令全体へのリンクは、この一覧に入っている
+  const linked = linkCitedNames('建築基準法施行令 第百二十九条の四十を参照。', [ART_129_4]);
+  assert.equal(linked, `${LAW_TOP} 第百二十九条の四十を参照。`);
+  assert.ok(hrefs.has(LAW_URL));
 });
 
 test('同じ URL の条文が複数あるとき（附則の条文どうし）、法令名だけの文には番号を付けない', () => {
@@ -416,6 +437,8 @@ test('番号の印: 文の一部になっている法令名と条文は残して
   const out = (text) => plain(numberCitedNames(text, NAMED).markdown);
   assert.equal(out('次に確認すべきなのは建築基準法施行令 第百二十九条の四。'), '次に確認すべきなのは建築基準法施行令 第百二十九条の四[1]。');
   assert.equal(out('かごの構造を定めています（建築基準法施行令 第百二十九条の四）。'), 'かごの構造を定めています[1]。');
+  // 箇条書きの「1)」の閉じ括弧は、出典の開き括弧と相殺しない
+  assert.equal(out('1) かごの構造を定めています（建築基準法施行令 第百二十九条の四）。'), '1) かごの構造を定めています[1]。');
 });
 
 test('条文を持たない資料（法令以外）は、同じ名前が複数あっても今までどおり先に渡した資料', () => {

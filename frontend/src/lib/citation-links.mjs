@@ -55,7 +55,8 @@ const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
 const ARTICLE_CONTINUES = /^(?:\d|[ 　]*の\d+(?!部))/u;
 // 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる。
 // 「建築基準法施行令の一部を改正する政令」は、改正する側の別の法令。「…の一部を改正する必要がある」のような普通の文は当てはめない）
-const LAW_NAME_CONTINUES = /^(?:施行(?:令|規則|細則)|の一部を改正する(?:等の)?(?:法律|政令|省令|府令|規則|命令|告示|条例))/u;
+// 「内閣府令」「国土交通省令」のように、種類の前に役所の名前が付く形も含める
+const LAW_NAME_CONTINUES = /^(?:施行(?:令|規則|細則)|の一部を改正する(?:等の)?[^、。\s（(]{0,8}?(?:法律|政令|省令|府令|規則|命令|告示|条例))/u;
 // 資料名そのものが条文で終わる名前が、枝番の続く別の条文の頭に当たったときの印。呼び出し側は、その頭にある短い名前（法令名）で決め直す
 const SHORTER_NAME = Symbol('shorter-name');
 // 資料名と条文の間に入る文字（空白・区切り・「の」）と、法令番号などの括弧書き
@@ -330,7 +331,13 @@ export function numberCitedNames(markdown, targets) {
     const marker = `[${entry.number}](<${pageLink || target.href}> "${title}")`;
     // 法令の名前（法令名・条文）は、文の一部として読まれることが多い。出典の並びの中（閉じていない括弧の中）にあるときだけ番号だけにする
     const lineBefore = whole.slice(whole.lastIndexOf('\n', offset - 1) + 1, offset);
-    const insideParens = (lineBefore.match(/[（(]/gu) ?? []).length > (lineBefore.match(/[）)]/gu) ?? []).length;
+    // 開きの無い閉じ括弧（箇条書きの「1)」）は数えない
+    let parenDepth = 0;
+    for (const ch of lineBefore) {
+      if (ch === '（' || ch === '(') parenDepth += 1;
+      else if ((ch === '）' || ch === ')') && parenDepth > 0) parenDepth -= 1;
+    }
+    const insideParens = parenDepth > 0;
     const isSourcePosition = sourceTail.test(whole.slice(offset + wholeMatch.length))
       && !LINE_HEAD.test(whole.slice(0, offset))
       && (!target.provision || insideParens);
@@ -349,6 +356,24 @@ export function numberCitedNames(markdown, targets) {
     .replace(MARKER_SEPARATOR, '$1')
     .replace(SAME_NUMBER_RUN, '$1');
   return { markdown: tidy, cited: [...citedByTarget.values()], namesKept };
+}
+
+/**
+ * linkCitedNames が本文に作りうるリンク先の一覧。描画側が「この一覧にある href だけをリンクにする」ために使う。
+ * 資料のリンク先に加えて、条文を持つ資料（法令）は、条文の位置を外した法令全体の URL（条文を決められないときの行き先）。
+ *
+ * @param {ReadonlyArray<{href: string|undefined|null, provision?: string|null}>} targets
+ * @returns {Set<string>}
+ */
+export function citationLinkHrefs(targets) {
+  const hrefs = new Set();
+  for (const target of Array.isArray(targets) ? targets.slice(0, MAX_TARGETS) : []) {
+    const href = safeHref(target?.href);
+    if (!href) continue;
+    hrefs.add(href);
+    if (typeof target.provision === 'string' && target.provision) hrefs.add(href.replace(/#.*$/u, ''));
+  }
+  return hrefs;
 }
 
 /**

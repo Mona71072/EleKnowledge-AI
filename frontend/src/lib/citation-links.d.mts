@@ -18,6 +18,9 @@ export function numberCitedNames(
     provision?: string | null;
   }>,
 ): { markdown: string; cited: Array<{ targetIndex: number; number: number; pages: number[] }>; namesKept: number };
+export function citationLinkHrefs(
+  targets: ReadonlyArray<{ href: string | undefined | null; provision?: string | null }>,
+): Set<string>;
 export function lawCitationNames(
   documentName: string | undefined | null,
   lawTitle: string | undefined | null,
