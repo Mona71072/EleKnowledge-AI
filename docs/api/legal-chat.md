@@ -73,6 +73,13 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 - UIは法令名・法令番号・特定できた条文・施行日・e-Govリンクを表示する。加工事実と主体（Ele-Knowledge）の表示は設計書 §8.2を参照する。
 - 施行日前後の版選択、対象外質問の案内、適用判断の品質はコード照合だけで確認済みにせず、受入確認で検証する。
 
+### API の引用による出典（既定オフ）
+
+> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py）で確認。実モデル・配備・実画面は未確認。
+
+- RAG 関数の `LAW_GENERATION_CITATIONS=on` のときだけ、法令モードの回答の `content` に「（法令名 条文）」の出典表記が付き、応答に `references`（`documentName`・`sourceUri`（e-Gov URL）・`citedCount`。`pageNumber` は無い）が付く。chatlogs にも同じ値を保存する。`sourceDocuments` は変わらない。
+- オフ、または新しい経路が失敗して従来の経路でやり直したときは `references` が付かない。設計は[法令RAG設計 §8.8](../features/development/legal-rag-design.md#88-条文の出典を-api-の引用で付ける既定オフ)を参照する。
+
 ## チャット履歴・評価・管理者の失敗一覧
 
 > 最終検証: 2026-10-14 — #171・#174のdevelopマージとURLのmode引継ぎ・関連セッションmode保存をコードで照合。AWS反映・管理者画面の再表示成功は未確認。

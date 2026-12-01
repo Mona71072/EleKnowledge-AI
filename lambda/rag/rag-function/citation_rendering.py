@@ -1,7 +1,8 @@
 """API の引用（search_result の citations）から、本文に出典表記を組み立てる純粋関数。
 
-通常モードで GENERATION_CITATIONS=on のときだけ使う。モデルには出典を書かせず、応答の
-引用（どの区間がどの検索結果に基づくか）から、区間の直後に「（資料名 p.N）」を足す。
+通常モードで GENERATION_CITATIONS=on のとき、法令モードで LAW_GENERATION_CITATIONS=on のときだけ使う。
+モデルには出典を書かせず、応答の引用（どの区間がどの検索結果に基づくか）から、区間の直後に
+「（資料名 p.N）」（法令は「（法令名 条文）」）を足す。
 画面の numberCitedNames（frontend/src/lib/citation-links.mjs）がこの形を番号の印に変えるので、
 全角の括弧・全角の読点・半角の「p.」の形を変えないこと。
 
@@ -106,7 +107,14 @@ def blocks_from_invoke(content) -> list:
 
 
 def format_reference_label(source: dict) -> str:
-    """「資料名 p.N」（ページが無ければ資料名だけ）。"""
+    """「資料名 p.N」（ページが無ければ資料名だけ）。資料が label を持てば label をそのまま使う。
+
+    label は法令の「法令名 条文」（例「建築基準法施行令 第百二十九条の四」）。画面が完全一致で
+    条文に当てるので、ここで書き換えない。
+    """
+    label = source.get('label')
+    if label:
+        return label
     name = source['documentName']
     page = source.get('pageNumber')
     return f'{name} p.{page}' if page is not None else name
@@ -240,13 +248,15 @@ def _valid_sources(citations: list, sources: list) -> tuple:
 
 
 def _reference_key(source: dict) -> tuple:
-    return (source['documentName'], source.get('pageNumber'))
+    # label（法令の「法令名 条文」）もキーに入れる。label を持たない通常モードの資料は従来どおり
+    return (source['documentName'], source.get('pageNumber'), source.get('label'))
 
 
 def render_cited_answer(blocks: list, sources: list) -> dict:
     """共通の形のブロック列と検索結果の一覧から、出典表記つきの本文と引用の一覧を作る。
 
-    sources は result_index の順の一覧で、各要素は {'documentName', 'pageNumber', 'sourceUri'}。
+    sources は result_index の順の一覧で、各要素は {'documentName', 'pageNumber', 'sourceUri'}
+    （法令は 'label' も持つ）。出典にしない検索結果の位置は None にする（その引用は捨てて数える）。
     戻り値: {'text', 'references': [{'documentName','pageNumber','sourceUri','citedCount'}],
              'citedSpans', 'droppedCitations'}。引用された原文は持たない。
     """
@@ -263,19 +273,21 @@ def render_cited_answer(blocks: list, sources: list) -> dict:
             spans.append({'start': start, 'end': len(text), 'sources': found})
 
     references = []
+    reference_keys = []
     counts = {}
     for span in spans:
         for key in dict.fromkeys(_reference_key(source) for source in span['sources']):
             counts[key] = counts.get(key, 0) + 1
             if counts[key] == 1:
                 source = next(s for s in span['sources'] if _reference_key(s) == key)
+                reference_keys.append(key)
                 references.append({
                     'documentName': source['documentName'],
                     'pageNumber': source.get('pageNumber'),
                     'sourceUri': source.get('sourceUri'),
                 })
-    for reference in references:
-        reference['citedCount'] = counts[_reference_key(reference)]
+    for key, reference in zip(reference_keys, references):
+        reference['citedCount'] = counts[key]
 
     markers = []
     for span in spans:

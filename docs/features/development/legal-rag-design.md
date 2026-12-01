@@ -436,6 +436,37 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 機械指標は取得到達・ゲートの評価であり、回答の法的妥当性を自動認定しない。代表質問の期待条文は業務確認し、回答文の正確性・断定回避は引用元本文に照らして人が承認する。
 
+### 8.8 条文の出典を API の引用で付ける（既定オフ）
+
+> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）と cfn-lint で確認。実モデル・AWS への配備・実画面は未確認。
+
+**ねらい:** 現在の画面は、AI が自由に書いた本文の法令名を後から読んで条文に当てるため、書き方しだいで別の条文に当たる。モデルの書き方に頼らず、「どの文がどの条文に基づくか」を Claude の API の引用（`search_result` ブロックの citations）で受け取り、サーバーがデータどおりの正式な表記で出典を足す。
+
+**切り替え:** RAG 関数の環境変数 `LAW_GENERATION_CITATIONS`（値が `on` のときだけ有効。未設定・ほかの値はオフ）。SAM では `LawGenerationCitations`（既定 `off`）。通常モードの `GENERATION_CITATIONS`（SAM の `GenerationCitations`）とは独立で、片方だけをオンにできる。オフのときは要求・応答・保存の内容を変えない。
+
+**渡し方:** 法令の参照 1 件（`_lawSelectedResults` の 1 件）を `search_result` ブロック 1 つにする。
+
+- `title`: 「法令名 条文」（`law_title` と `provision_reference` を半角空白 1 つでつなぐ）。どちらかが無ければ `sourceDocuments` の `documentName`（法令番号＋条文または区分）。
+- `source`: `source_url`（e-Gov の URL）。
+- 本文: 従来の参照と同じ本文（`reference_model_text`。上限・切り詰めも同じ）。先頭に、従来は参照の見出しで見せていた情報を 1 行添える（`[法令の属性] law_number=… effective_date=… coverage=… coverage_reason=… provision_type=…`）。回答ルール 7 の coverage の判断は従来どおり。
+- 並びは参照の並びのまま。採否は `extract_law_citations` と同じで、e-Gov の URL でない参照も従来どおりモデルには見せるが出典にはせず、その参照を指す引用は捨てて件数だけ数える。
+- 指示文は、回答ルール 6 の 1 行だけを「e-Govリンクと出典の括弧書き（法令名・条文）は画面側が付ける。文末に出典の括弧書きを書かない。文中で法令名・条文に触れるのはよい」という趣旨に差し替える。オフのときの指示文は変えない。
+
+**出典の表記:** 引用された区間の直後に、全角の括弧で「（法令名 条文）」を足す（例「（建築基準法施行令 第百二十九条の四）」）。1 つの区間が複数の条文を引くときは全角の読点「、」で区切る。表記はデータの `title`（法令名）と `lawCitation.provisionReference`（条文）をそのまま使い、数字を変換しない。条文が無い出典（附則など）は `documentName` を使う。同じ法令の別の条文は別の出典として扱う。
+
+**応答・保存・トレース:** オンで新しい経路を通ったときだけ、応答と chatlogs に `references`（`documentName`・`sourceUri`・`citedCount`。法令は `pageNumber` を持たない）を足し、検索トレースの `generation.citations` に件数（引用の区間数・捨てた引用の数など）を残す。`sourceDocuments`・`citations` は従来のまま。条文の本文と引用された原文（cited_text）は、応答・保存・ログのどれにも入れない。
+
+**失敗時:** 新しい経路が例外を出し、経過が 8 秒（`CITATION_FALLBACK_MAX_ELAPSED_SECONDS`）以下なら、従来の経路でやり直す。遅い失敗はやり直さない（API Gateway の 29 秒を超えるため）。ログは例外の種類だけ。
+
+**対象外（従来の経路）:** 先輩チャット（ノウハウ候補あり）、出典になる法令の参照が無い回答、通常モード（`GENERATION_CITATIONS` で別に切り替える）、じっくり調査・見出し生成・言い換え。
+
+**オンにする前の条件:**
+
+- 画面側の「法令名のリンクを条文で当てる」変更が先に入っていること。入っていないと、足した表記「（法令名 条文）」が法令名だけで当たり、別の条文を開く。
+- `docs/api/rag.md`（production）の応答項目 `references` の記載を共同確認のうえ更新すること。
+
+**未確認のこと:** 実モデルが法令の `search_result` を受け付けて引用を返すか・回答品質（文末の括弧書きを書かないか、coverage=partial の扱い）、入力トークンと応答時間の増え方、AWS への配備、実画面での表示とリンク。
+
 ## 9. 更新フロー
 
 ### 開発時

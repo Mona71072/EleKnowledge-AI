@@ -248,6 +248,9 @@ RERANK_RANK_KEY = 'rerankScore' if RERANK_MODEL_ARN else None
 # 通常モードの回答で、出典を API の引用（search_result ブロック）で付ける（itai で試行。2026-11-19）。
 # 'on' のときだけ有効。未設定・ほかの値は従来どおり（モデルに「資料名 p.N」を書かせる）。
 GENERATION_CITATIONS = os.environ.get('GENERATION_CITATIONS', '').strip().lower() == 'on'
+# 法令モードの回答で、出典（法令名 条文）を API の引用で付ける（2026-12-01）。GENERATION_CITATIONS とは独立。
+# 'on' のときだけ有効。未設定・ほかの値は従来どおり（モデルが本文に法令名・条文を書き、画面が当てる）。
+LAW_GENERATION_CITATIONS = os.environ.get('LAW_GENERATION_CITATIONS', '').strip().lower() == 'on'
 
 # Claude に渡す画像チャンクの上限。IMAGE チャンクは 1 件あたり最大 1.3MB あるため、
 # 無制限に積むと Lambda/API Gateway の 6MB 応答上限とトークン上限を破る。
@@ -2008,6 +2011,124 @@ def build_cited_claude_messages(query: str, selected_results: list, chat_history
     return messages, sources
 
 
+# --- 法令モードの API の引用（LAW_GENERATION_CITATIONS=on の法令モードだけ） ---
+
+def law_citation_source_of(result: dict):
+    """法令の参照 1 件の出典。extract_law_citations と同じ採否・同じ documentName・sourceUri。
+
+    label は本文に足す表記「法令名 条文」（law_title と provision_reference を半角空白 1 つで
+    つなぐ）。データの表記をそのまま使う（画面が完全一致で条文に当てるため、数字を変換しない）。
+    法令名・条文のどちらかが無ければ documentName。出典にならない参照（e-Gov の URL でない等）は None。
+    """
+    _citations, documents = extract_law_citations([result])
+    if not documents:
+        return None
+    document = documents[0]
+    law_title = document.get('title') or ''
+    provision_reference = (document.get('lawCitation') or {}).get('provisionReference') or ''
+    label = (f"{law_title} {provision_reference}" if law_title and provision_reference
+             else document['documentName'])
+    return {
+        'documentName': document['documentName'],
+        'pageNumber': None,
+        'sourceUri': document['sourceUri'],
+        'label': label,
+    }
+
+
+def law_citation_attributes_line(result: dict) -> str:
+    """従来の参照の見出しでモデルに見せていた法令の情報を 1 行にする（無ければ空文字）。
+
+    法令番号・施行日・coverage・coverage_reason・provision_type。coverage=partial などを
+    モデルが従来どおり判断できるように（指示文の回答ルール 7 が参照する）。
+    """
+    metadata = result.get('metadata', {}) or {}
+    parts = []
+    law_number = _law_metadata_value(metadata, 'law_number')
+    effective_date = _law_metadata_value(metadata, 'effective_date')
+    provision_type = _law_metadata_value(metadata, 'provision_type')
+    if law_number:
+        parts.append(f"law_number={law_number}")
+    if effective_date:
+        parts.append(f"effective_date={effective_date}")
+    if result.get('_lawReferenceCoverage'):
+        parts.append(f"coverage={result['_lawReferenceCoverage']}")
+        parts.append(f"coverage_reason={result.get('_lawReferenceReason')}")
+    if provision_type:
+        parts.append(f"provision_type={provision_type}")
+    return f"[法令の属性] {' '.join(parts)}\n" if parts else ""
+
+
+def build_law_search_result_block(result: dict) -> tuple:
+    """法令の参照 1 件を (search_result ブロック, 出典 or None) にする。
+
+    title は「法令名 条文」（出典の label と同じ）、source は e-Gov の URL。本文は reference_model_text と
+    同じ（上限・切り詰めも従来と同じ）で、先頭に法令の属性の 1 行を添える。
+    出典にならない参照も、従来どおりモデルには見せる（出典は None。その引用は描画で捨てる）。
+    こうすると search_result の並びが参照の並びと同じになり、index がずれない。
+    """
+    source = law_citation_source_of(result)
+    if source is not None:
+        title = source['label']
+        source_text = source['sourceUri']
+    else:
+        metadata = result.get('metadata', {}) or {}
+        # build_references_block の file= と同じ名前（出典にはしない）
+        title = ' '.join(
+            value for value in (_law_metadata_value(metadata, 'law_number'),
+                                _law_metadata_value(metadata, 'provision_reference')) if value
+        ) or _law_metadata_value(metadata, 'law_id') or '法令'
+        source_text = title
+    attributes = law_citation_attributes_line(result)
+    pieces = ([attributes] if attributes else []) + [reference_model_text(result)]
+    return {
+        'type': 'search_result',
+        'source': source_text,
+        'title': title,
+        'content': [{'type': 'text', 'text': piece} for piece in pieces],
+        'citations': {'enabled': True},
+    }, source
+
+
+def is_law_api_citation_eligible(selected_results: list) -> bool:
+    """法令の参照を API の引用で答えられるか。
+
+    すべてが法令の参照で、出典になる（e-Gov の URL を持つ）本文つきの参照が 1 件以上あるときだけ True。
+    """
+    has_source = False
+    for result in selected_results or []:
+        metadata = result.get('metadata', {}) or {}
+        if _law_metadata_value(metadata, 'source_type') != 'law' and '_lawReferenceText' not in result:
+            return False
+        if (law_citation_source_of(result) is not None
+                and reference_model_text(result) != IMAGE_REFERENCE_PLACEHOLDER):
+            has_source = True
+    return has_source
+
+
+def build_cited_law_messages(query: str, selected_results: list, chat_history: list = None,
+                             search_query: str = None, glossary_entries: list = None) -> tuple:
+    """法令の参照を search_result ブロックで渡す Messages と、result_index 順の出典の一覧を返す。
+
+    参照 1 件が 1 つの search_result（順は参照の順のまま）。出典にならない参照の位置は None。
+    履歴・用語集・質問文の渡し方は従来（build_claude_messages）と同じ。
+    """
+    search_blocks = []
+    sources = []
+    for result in selected_results or []:
+        block, source = build_law_search_result_block(result)
+        search_blocks.append(block)
+        sources.append(source)
+    messages = build_history_messages(chat_history)
+    final_content = list(search_blocks)
+    glossary_text = glossary.prompt_block(glossary_entries or [])
+    if glossary_text:
+        final_content.append({"type": "text", "text": glossary_text})
+    final_content.append({"type": "text", "text": build_question_text_for_claude(query, search_query)})
+    append_claude_message(messages, 'user', final_content)
+    return messages, sources
+
+
 GENERATION_MAX_TOKENS = 4096
 LEGACY_GENERATION_TEMPERATURE = 0.3
 
@@ -2265,7 +2386,7 @@ def has_knowhow_candidates(knowhow_results) -> bool:
 def generate_response_with_claude(query: str, kb_results: dict, chat_history: list = None,
                                   mode: str = "normal", search_query: str = None,
                                   rank_key: str = None, return_meta: bool = False,
-                                  api_citations: bool = False):
+                                  api_citations: bool = False, law_api_citations: bool = False):
     """
     設定された Bedrock モデルと Knowledge Base の検索結果から回答を生成する。
 
@@ -2276,6 +2397,9 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
     参照を search_result ブロックで渡し、応答の引用から本文に出典表記を組み立てる。生成メタの
     'apiCitations' に引用の一覧（references）と件数を入れる。新しい経路が例外を出したら、
     同じ要求を従来の経路（テキストの <references>）でやり直す。
+
+    law_api_citations=True（法令モード・ノウハウなし・出典になる法令の参照ありのときだけ効く）は、
+    同じ仕組みで法令の参照を渡し、本文に「（法令名 条文）」を足す。api_citations とは独立。
 
     Args:
         query: Raw user turn (saved to history as-is)
@@ -2301,14 +2425,18 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
         system_prompt = build_system_prompt(mode, has_knowhow_candidates(kb_results.get('_knowhow')))
 
         citation_fallback = None
-        if (api_citations and mode != 'law' and not kb_results.get('_knowhow')
-                and is_api_citation_eligible(selected_results)):
+        use_law_citations = (law_api_citations and mode == 'law' and not kb_results.get('_knowhow')
+                             and is_law_api_citation_eligible(selected_results))
+        use_normal_citations = (api_citations and mode != 'law' and not kb_results.get('_knowhow')
+                                and is_api_citation_eligible(selected_results))
+        if use_normal_citations or use_law_citations:
             generation_started = time.perf_counter()
             try:
                 return _generate_with_api_citations(
                     query, selected_results, chat_history, search_query,
                     system_prompt, generation_started, return_meta,
                     glossary_entries=kb_results.get('_glossary'),
+                    law=use_law_citations,
                 )
             except Exception as exc:  # noqa: BLE001
                 # 失敗までに時間がかかっていたら、やり直さない（やり直すと API Gateway の 29 秒を超える）
@@ -2365,15 +2493,43 @@ def api_citation_system_prompt(system_prompt: str) -> str:
     return replaced
 
 
+# 法令の指示の回答ルール 6 の差し替え（API の引用のとき）。出典の括弧書きはコードが付けるので、
+# 文末に書かせない。文中で法令名・条文に触れるのはよい（回答ルール 1・出力の「特定できる法令名・条文」は残す）。
+_LAW_ANSWER_RULE_6 = re.compile(r'^6\. .*$', re.MULTILINE)
+LAW_API_CITATION_ANSWER_RULE_6 = (
+    '6. e-Govリンクと出典の括弧書き（法令名・条文）は画面側が出典metadataから付ける。URLを回答本文に作らず、'
+    '文末に出典の括弧書きを書かない。文中で法令名・条文に触れるのはよい'
+)
+
+
+def api_citation_law_system_prompt(system_prompt: str) -> str:
+    """法令の指示の回答ルール 6 だけを差し替える（ほかのルールと出力構造は変えない）。"""
+    replaced, count = _LAW_ANSWER_RULE_6.subn(LAW_API_CITATION_ANSWER_RULE_6, system_prompt, count=1)
+    if count != 1:
+        raise ValueError('law answer rule 6 not found')
+    return replaced
+
+
 def _generate_with_api_citations(query: str, selected_results: list, chat_history: list,
                                  search_query: str, system_prompt: str, started: float,
-                                 return_meta: bool, glossary_entries: list = None):
-    """API の引用の経路で生成し、出典表記つきの本文を返す（例外は呼び出し側で従来の経路へ）。"""
-    cited_prompt = api_citation_system_prompt(system_prompt)
-    messages, sources = build_cited_claude_messages(
-        query, selected_results, chat_history, search_query=search_query,
-        glossary_entries=glossary_entries,
-    )
+                                 return_meta: bool, glossary_entries: list = None,
+                                 law: bool = False):
+    """API の引用の経路で生成し、出典表記つきの本文を返す（例外は呼び出し側で従来の経路へ）。
+
+    law=True は法令モード（法令の指示・法令の search_result・「（法令名 条文）」の表記）。
+    """
+    if law:
+        cited_prompt = api_citation_law_system_prompt(system_prompt)
+        messages, sources = build_cited_law_messages(
+            query, selected_results, chat_history, search_query=search_query,
+            glossary_entries=glossary_entries,
+        )
+    else:
+        cited_prompt = api_citation_system_prompt(system_prompt)
+        messages, sources = build_cited_claude_messages(
+            query, selected_results, chat_history, search_query=search_query,
+            glossary_entries=glossary_entries,
+        )
     blocks, usage, stop_reason = invoke_generation_with_citations(
         bedrock_runtime, BEDROCK_MODEL_ID, cited_prompt, messages, call_name='answer',
     )
@@ -3887,9 +4043,11 @@ def handle_rag_request(event, context, started_at):
             search_query=search_query,
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
-            # 出典を API の引用で付けるのは通常モードの回答だけ（法令・先輩チャットは従来どおり）
+            # 出典を API の引用で付ける（通常モードと法令モードは別の切り替え。先輩チャットは従来どおり）
             **({'api_citations': True}
                if GENERATION_CITATIONS and mode != 'law' and not include_knowhow else {}),
+            **({'law_api_citations': True}
+               if LAW_GENERATION_CITATIONS and mode == 'law' and not include_knowhow else {}),
         )
         # 生成メタはトレース用の任意情報。本文だけが返る実装（テストの差し替え等）でも応答は続ける
         if isinstance(generated, tuple):
