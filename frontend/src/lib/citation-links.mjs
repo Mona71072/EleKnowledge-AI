@@ -47,18 +47,19 @@ const KANJI_UNITS = { 十: 10, 百: 100, 千: 1000 };
 const KANJI_NUMBER = /[〇一二三四五六七八九十百千]+/gu;
 const FULL_WIDTH_DIGIT = /[０-９]/gu;
 // 以下は、数字をそろえた後の表記に当てる。
-// 条文の書き出し。本則の「第129条の4」と、附則の「附則第1条」「附則第2の3条」（取り込みの処理が作る形）、条の無い「附則」「別表」
-const PROVISION_HEAD = /^(?:附則|別表|第\d+(?:の\d+)*条)/u;
+// 条文の書き出し。本則の「第129条の4」と、附則の「附則第1条」、条の無い「附則」「別表」
+const PROVISION_HEAD = /^(?:附則|別表|第\d+条)/u;
 // 資料名そのものが条文で終わる形（法令番号＋条文）
-const ARTICLE_TAIL = /第\d+(?:の\d+)*条(?:の\d+)*$/u;
-// 条文の番号がまだ続く形（「第129条の4」の後ろの「0」、「第129条」の後ろの「の4」）。「の一部」は番号の続きではない
-const ARTICLE_CONTINUES = /^(?:\d|の\d+(?!部))/u;
+const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
+// 条文の番号がまだ続く形（「第129条の4」の後ろの「0」、「第129条」の後ろの「の4」「 の4」）。「の一部」は番号の続きではない
+const ARTICLE_CONTINUES = /^(?:\d|[ 　]*の\d+(?!部))/u;
 // 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる）
-const LAW_NAME_CONTINUES = /^施行(?:令|規則|細則)/u;
-// 資料名と条文の間に入る文字（空白・区切り・「の」）と、法令番号などの括弧書き。太字の印（**）は先に取る
-const BEFORE_ARTICLE = /^[ 　:：・]*の?[ 　]*/u;
+const LAW_NAME_CONTINUES = /^(?:\*\*)?施行(?:令|規則|細則)/u;
+// 資料名と条文の間に入る文字（太字の印・空白・区切り・「の」）と、法令番号などの括弧書き
+const BEFORE_ARTICLE = /^(?:\*\*)?[ 　:：・]*の?[ 　]*(?:\*\*)?/u;
 const PAREN_NOTE = /^[（(]([^（()）\n]{1,40})[）)][ 　]*/u;
-const BOLD_MARK = /\*\*/gu;
+// 取り込みの処理が作る附則の枝番の形（「附則第2の3条」）。本文の書き方（「附則第2条の3」）にそろえる
+const BRANCH_BEFORE_ARTICLE = /第(\d+)((?:の\d+)+)条/gu;
 const LOOKAHEAD_LENGTH = 120;
 
 function kanjiToNumber(run) {
@@ -78,11 +79,12 @@ function kanjiToNumber(run) {
   return String(total + current);
 }
 
-/** 数字の書き方をそろえる（漢数字・全角数字を半角数字にする）。「第百二十九条の四」→「第129条の4」 */
+/** 数字の書き方をそろえる（漢数字・全角数字を半角数字にし、枝番を条の後ろに置く）。「第百二十九条の四」→「第129条の4」 */
 function normalizeNumbers(text) {
   return text
     .replace(FULL_WIDTH_DIGIT, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
-    .replace(KANJI_NUMBER, kanjiToNumber);
+    .replace(KANJI_NUMBER, kanjiToNumber)
+    .replace(BRANCH_BEFORE_ARTICLE, '第$1条$2');
 }
 
 /** 資料の条文・資料名を、比べられる形にそろえる（数字をそろえ、空白を取る）。 */
@@ -92,7 +94,7 @@ function normalizeProvision(text) {
 
 /** 資料名のすぐ後ろの文字を、条文の表記と比べられる形で返す（「（昭和…号）第百二十九条の四 では」→「第129条の4 では」）。 */
 function textAfterName(whole, index) {
-  let rest = whole.slice(index, index + LOOKAHEAD_LENGTH).replace(BOLD_MARK, '').replace(BEFORE_ARTICLE, '');
+  let rest = whole.slice(index, index + LOOKAHEAD_LENGTH).replace(BEFORE_ARTICLE, '');
   const note = PAREN_NOTE.exec(rest);
   // 括弧の中身が条文そのもの（「（第129条の4）」）なら、開き括弧だけを飛ばす
   rest = note && !PROVISION_HEAD.test(normalizeNumbers(note[1])) ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');

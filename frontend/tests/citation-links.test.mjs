@@ -272,6 +272,14 @@ test('枝番が続く別の条文（第百二十九条の四十）を、第百�
   }
   // 条文の後ろに空白をはさんだ数字は、番号の続きではない
   assert.equal(linkCitedNames('建築基準法施行令 第129条の4 3階以上', [ART_129_4]), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条の4 3階以上`);
+  // 条文のすぐ後ろの太字の数字も、番号の続きではない
+  assert.equal(linkCitedNames('建築基準法施行令 第129条の4**3階以上が対象**', [ART_129_4]),
+    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条の4**3階以上が対象**`);
+  // 枝番の前に空白が入った書き方（「第129条 の4」）を、第129条の資料に当てない
+  const ART_129 = lawArticle('第百二十九条', 'Mp-At_129');
+  for (const text of ['建築基準法施行令 第129条 の4', '昭和二十五年政令第三百三十八号 第百二十九条 の四']) {
+    assert.equal(linkCitedNames(text, [ART_129, ART_129_3]), text);
+  }
 });
 
 test('条文だけが太字のときも、条文で相手を決める', () => {
@@ -296,11 +304,16 @@ test('附則の条文は、附則の資料があるときだけリンクにす�
   // 本則の第一条を、附則第1条の資料に当てない
   const mainArticle = '建築基準法施行令 第一条';
   assert.equal(linkCitedNames(mainArticle, [supplementary]), mainArticle);
+  // 附則の枝番は、取り込みの処理の表記（附則第2の3条）と本文の書き方（附則第二条の三）が違っても当たる
+  const branch = { names: ['昭和二十五年政令第三百三十八号 附則第2の3条', '建築基準法施行令'], href: LAW_URL, provision: '附則第2の3条' };
+  assert.equal(linkCitedNames('建築基準法施行令 附則第二条の三', [ART_129_3, branch]), `[建築基準法施行令](<${LAW_URL}>) 附則第二条の三`);
+  const otherBranch = '建築基準法施行令 附則第二条の四';
+  assert.equal(linkCitedNames(otherBranch, [ART_129_3, branch]), otherBranch);
 });
 
 test('別の法令の名前の頭（「建築基準法施行令」の中の「建築基準法」）をリンクにしない', () => {
   const act = { names: ['昭和二十五年法律第二百一号 第六条', '建築基準法'], href: 'https://laws.e-gov.go.jp/law/325AC0000000201#Mp-At_6', provision: '第六条' };
-  for (const text of ['建築基準法施行令 第百二十九条の四', '建築基準法施行規則では', '建築基準法施行細則']) {
+  for (const text of ['建築基準法施行令 第百二十九条の四', '建築基準法施行規則では', '建築基準法施行細則', '建築基準法**施行令**第百二十九条の四']) {
     assert.equal(linkCitedNames(text, [act]), text);
     assert.deepEqual(numberCitedNames(text, [act]), { markdown: text, cited: [], namesKept: 0 });
   }
