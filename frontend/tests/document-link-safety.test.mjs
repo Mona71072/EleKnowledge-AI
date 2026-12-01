@@ -31,6 +31,9 @@ test('documentHref returns only /doc links or validated links', () => {
 test('the validation used for other sourceUri values drops script-like and relative links', () => {
   assert.equal(safeExternalHref('https://laws.e-gov.go.jp/law/347M50002000032'), 'https://laws.e-gov.go.jp/law/347M50002000032');
   assert.equal(safeExternalHref('http://example.com/a.pdf'), 'http://example.com/a.pdf');
+  // 2026-08-26 の決定: S3 の URL と判定しきれない https（パーセントエンコードが壊れた旧 URL など）は、今までどおり開かせる
+  const brokenEncoding = 'https://bucket.s3.ap-northeast-1.amazonaws.com/docs/%E0%A4%A.pdf';
+  assert.equal(safeExternalHref(brokenEncoding), brokenEncoding);
   for (const raw of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,<script>1</script>', 'vbscript:x', 'file:///c:/a.pdf', '/doc?uri=x', 'a.pdf', '']) {
     assert.equal(safeExternalHref(raw), undefined, raw);
   }

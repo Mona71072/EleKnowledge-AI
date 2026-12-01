@@ -33,6 +33,8 @@ related-code: frontend/src/lib/documents.ts, lambda/rag/rag-function/app.py, inf
 
 ## 3. 旧署名付き URL の逆変換（過去チャット履歴の扱い）
 
+> 最終検証: 2026-12-01 — `documentHref` の戻り値をコードとテスト（`frontend/tests/document-link-safety.test.mjs`）で確認。下の「2026-12-01 の追記」の範囲だけ
+
 #50 以前のメッセージには発行済み署名付き URL（TTL 1h）がそのまま DynamoDB に保存されており、期限切れで S3 の AccessDenied (Request has expired) になっていた。
 
 **決定:** フロントの `documentHref` で旧署名付き URL を検出し、bucket/key を `s3://` URI に逆変換して中継ページ `/doc` 経由に流す。
@@ -43,6 +45,12 @@ related-code: frontend/src/lib/documents.ts, lambda/rag/rag-function/app.py, inf
   2. **保存済み URL の流出リスクを塞ぐ**（DynamoDB に残った旧 URL はどのみち期限切れで、リンクとしても認証必須の `/doc` を通る導線に置き換わる）
 - S3 と判定できない https URL は従来どおり素通し。URL パース失敗時も throw せず素通し（**安全側設計**: 誤検出で開けなくなるより、判定できないものは触らない）
 - DynamoDB 側の旧データは書き換えない（表示時に変換するだけ。データ移行は不要）
+
+**2026-12-01 の追記（決定者 itai）:** 「素通し」にするのは http / https の URL だけに絞る。
+
+- S3 と判定できない http / https の URL は、今までどおりそのまま開かせる。S3 の URL の判定の途中で失敗した https（パーセントエンコードが壊れた旧 URL など）も同じ
+- http / https 以外（`javascript:`・`data:` など）と、URL として読めない文字列は、リンクにしない（`safeExternalHref`）。保存済みの `sourceUri` がそのまま `<a href>` になるため
+- 法令の `lawCitation.sourceUrl` も同じ検査に通す
 
 ## 4. 期限切れプリサイン URL への直接アクセス時の想定挙動
 
