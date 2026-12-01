@@ -54,8 +54,10 @@ const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
 // 条文の番号がまだ続く形（「第129条の4」の後ろの「0」、「第129条」の後ろの「の4」「 の4」）。「の一部」は番号の続きではない
 const ARTICLE_CONTINUES = /^(?:\d|[ 　]*の\d+(?!部))/u;
 // 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる。
-// 「建築基準法施行令の一部を改正する政令」は、改正する側の別の法令）
-const LAW_NAME_CONTINUES = /^(?:施行(?:令|規則|細則)|の一部を改正する)/u;
+// 「建築基準法施行令の一部を改正する政令」は、改正する側の別の法令。「…の一部を改正する必要がある」のような普通の文は当てはめない）
+const LAW_NAME_CONTINUES = /^(?:施行(?:令|規則|細則)|の一部を改正する(?:等の)?(?:法律|政令|省令|府令|規則|命令|告示|条例))/u;
+// 資料名そのものが条文で終わる名前が、枝番の続く別の条文の頭に当たったときの印。呼び出し側は、その頭にある短い名前（法令名）で決め直す
+const SHORTER_NAME = Symbol('shorter-name');
 // 資料名と条文の間に入る文字（空白・区切り・「の」）と、法令番号などの括弧書き
 const BEFORE_ARTICLE = /^[ 　:：・]*の?[ 　]*/u;
 const PAREN_NOTE = /^[（(]([^（()）\n]{1,40})[）)][ 　]*/u;
@@ -117,10 +119,11 @@ function lawTopOf(candidates) {
 
 /**
  * 同じ名前に当たる資料の中から、リンクにする相手を選ぶ。戻り値は、資料（条文まで決まった）、`{ lawTop }`（条文は決められないが
- * 法令は分かるので、法令全体の URL）、undefined（リンクにしない）のどれか。別の条文へのリンクは作らない。
+ * 法令は分かるので、法令全体の URL）、undefined（リンクにしない）、SHORTER_NAME（この名前は捨てて短い名前で決め直す）のどれか。
+ * 別の条文へのリンクは作らない。
  * - 名前の後ろに「施行令」などが続くときは、別の法令の名前なのでリンクにしない。
  * - 条文（`provision`）を持つ資料が無い名前は、今までどおり先に渡された資料。
- * - 資料名そのものが条文で終わるときは、名前で相手が決まっている。枝番が続く別の条文のときはリンクにしない。
+ * - 資料名そのものが条文で終わるときは、名前で相手が決まっている。枝番が続く別の条文のときは SHORTER_NAME。
  * - 名前の後ろに条文が書かれていれば、その条文の資料。返した資料に無い条文なら法令全体。
  * - 条文が書かれていなければ、資料が 1 件のときはその資料、複数あるときは法令全体。
  */
@@ -135,7 +138,7 @@ function pickTarget(candidates, name, whole, afterName) {
     return hrefs.size === 1 ? { lawTop: candidates[0].href } : lawTopOf(candidates);
   };
   if (ARTICLE_TAIL.test(normalizeProvision(name))) {
-    return ARTICLE_CONTINUES.test(normalizeNumbers(next)) ? undefined : onlyOneDestination();
+    return ARTICLE_CONTINUES.test(normalizeNumbers(next)) ? SHORTER_NAME : onlyOneDestination();
   }
   const following = textAfterName(next);
   if (!PROVISION_HEAD.test(following)) return onlyOneDestination();
@@ -146,6 +149,24 @@ function pickTarget(candidates, name, whole, afterName) {
     if (!best || provision.length > best.provision.length) best = candidate;
   }
   return best ?? lawTopOf(candidates);
+}
+
+/**
+ * 本文の `offset` に当たった名前から、リンクにする相手を決める。戻り値は `{ name, target }`（`name` は実際に使う名前）か undefined。
+ * 条文の途中までに当たった名前（「法令名 第百二十九条」が本文の「法令名 第百二十九条の十三の三」に当たった）は捨て、
+ * その頭にある短い名前（法令名）で決め直す。短い名前が無ければリンクにしない。
+ */
+function resolveTarget(targetsByName, name, whole, offset) {
+  let current = name;
+  while (current) {
+    const picked = pickTarget(targetsByName.get(current), current, whole, offset + current.length);
+    if (picked !== SHORTER_NAME) return picked ? { name: current, target: picked } : undefined;
+    const longer = current;
+    current = [...targetsByName.keys()]
+      .filter((key) => key.length < longer.length && longer.startsWith(key))
+      .sort((left, right) => right.length - left.length)[0];
+  }
+  return undefined;
 }
 
 /** 名前 → その名前で当たる資料の一覧（渡された順）。`extra` は資料ごとに足す値。 */
@@ -195,9 +216,13 @@ export function linkCitedNames(markdown, targets) {
     const after = whole[offset + match.length] ?? '';
     if (WORD_CHAR.test(name[0]) && WORD_CHAR.test(before)) return whole_match;
     if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return whole_match;
-    const target = pickTarget(targetByName.get(name), name, whole, offset + name.length);
-    if (!target) return whole_match;
-    if (target.lawTop) return `[${name}](<${target.lawTop}>)${whole_match.slice(name.length)}`;
+    const resolved = resolveTarget(targetByName, name, whole, offset);
+    if (!resolved) return whole_match;
+    const { target } = resolved;
+    // 法令全体へのリンクと、短い名前で決め直したリンクは、名前だけをリンクにして残りを文字のまま置く
+    if (target.lawTop || resolved.name !== name) {
+      return `[${resolved.name}](<${target.lawTop ?? target.href}>)${whole_match.slice(resolved.name.length)}`;
+    }
     const pageNumber = page ? Number(page) : undefined;
     const pageLink = pageNumber && pageNumber <= MAX_PAGE && !WORD_CHAR.test(after) && target.pageHref
       ? safeHref(target.pageHref(pageNumber))
@@ -278,12 +303,19 @@ export function numberCitedNames(markdown, targets) {
     const after = whole[offset + match.length] ?? '';
     if (WORD_CHAR.test(name[0]) && WORD_CHAR.test(before)) return wholeMatch;
     if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return wholeMatch;
-    const target = pickTarget(targetByName.get(name), name, whole, offset + name.length);
-    if (!target) return wholeMatch;
+    const resolved = resolveTarget(targetByName, name, whole, offset);
+    if (!resolved) return wholeMatch;
+    const { target } = resolved;
     // 条文を決められない法令名は、番号（一覧の 1 行＝1 つの条文を指す）を付けず、法令全体へのリンクにする
     if (target.lawTop) {
       lawTopLinked = true;
-      return `[${name}](<${target.lawTop}>)${wholeMatch.slice(name.length)}`;
+      return `[${resolved.name}](<${target.lawTop}>)${wholeMatch.slice(resolved.name.length)}`;
+    }
+    // 短い名前（法令名）で決め直したときは、名前を残して番号を添え、残りを文字のまま置く
+    if (resolved.name !== name) {
+      namesKept += 1;
+      const entry = note(target, undefined);
+      return `${resolved.name}[${entry.number}](<${target.href}> "${String(target.label).replace(QUOTES, '')}")${wholeMatch.slice(resolved.name.length)}`;
     }
     const pageText = plainPage || bracketPage;
     const pageNumber = pageText && !WORD_CHAR.test(after) ? Number(pageText) : undefined;
@@ -296,8 +328,12 @@ export function numberCitedNames(markdown, targets) {
     }
     const title = `${target.label}${pageLink ? ` p.${pageNumber}` : ''}`.replace(QUOTES, '');
     const marker = `[${entry.number}](<${pageLink || target.href}> "${title}")`;
+    // 法令の名前（法令名・条文）は、文の一部として読まれることが多い。出典の並びの中（閉じていない括弧の中）にあるときだけ番号だけにする
+    const lineBefore = whole.slice(whole.lastIndexOf('\n', offset - 1) + 1, offset);
+    const insideParens = (lineBefore.match(/[（(]/gu) ?? []).length > (lineBefore.match(/[）)]/gu) ?? []).length;
     const isSourcePosition = sourceTail.test(whole.slice(offset + wholeMatch.length))
-      && !LINE_HEAD.test(whole.slice(0, offset));
+      && !LINE_HEAD.test(whole.slice(0, offset))
+      && (!target.provision || insideParens);
     // ページを開けない対象の「 p.N」は文字のまま残るので、その場合は資料名も残す
     const keepName = !isSourcePosition || Boolean(rest);
     if (keepName) namesKept += 1;

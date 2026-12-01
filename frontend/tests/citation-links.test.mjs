@@ -390,6 +390,34 @@ test('サーバーが足す出典の表記: 1 つの括弧に 2 つの条文が�
   assert.deepEqual(mixed.cited, [{ targetIndex: 1, number: 1, pages: [] }]);
 });
 
+test('「法令名 条文」の名前が条文の途中までに当たったときは、法令名で決め直す（リンクを落とさない）', () => {
+  const named129 = namedArticle('第百二十九条', 'Mp-At_129');
+  const targets = [named129, NAMED[1]];
+  // 返した資料に無い枝番 → 法令全体
+  assert.equal(linkCitedNames('建築基準法施行令 第百二十九条の十三の三を参照。', targets), `${LAW_TOP} 第百二十九条の十三の三を参照。`);
+  assert.deepEqual(numberCitedNames('建築基準法施行令 第百二十九条の十三の三を参照。', targets),
+    { markdown: `${LAW_TOP} 第百二十九条の十三の三を参照。`, cited: [], namesKept: 0 });
+  assert.equal(linkCitedNames('建築基準法施行令 第百二十九条の四十', [NAMED[1]]), `${LAW_TOP} 第百二十九条の四十`);
+  // 数字の書き方が違う枝番（「の4」）は、法令名で決め直して、その条文に当たる
+  assert.equal(linkCitedNames('建築基準法施行令 第百二十九条の4 では', targets), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第百二十九条の4 では`);
+  const numbered = numberCitedNames('建築基準法施行令 第百二十九条の4 では', targets);
+  assert.equal(numbered.markdown, `建築基準法施行令[1](<${LAW_URL}#Mp-At_129_4> "建築基準法施行令") 第百二十九条の4 では`);
+  assert.deepEqual(numbered.cited, [{ targetIndex: 1, number: 1, pages: [] }]);
+});
+
+test('「…の一部を改正する」が法令の名前でない普通の文は、今までどおりリンクにする', () => {
+  assert.equal(linkCitedNames('建築基準法施行令の一部を改正する必要があります。', [ART_129_4]),
+    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>)の一部を改正する必要があります。`);
+  assert.equal(linkCitedNames('運用規程.pdfの一部を改正する予定です。', [{ names: ['運用規程.pdf'], href: '/doc?rule' }]),
+    '[運用規程.pdf](</doc?rule>)の一部を改正する予定です。');
+});
+
+test('番号の印: 文の一部になっている法令名と条文は残して番号を添える。括弧の中の出典は番号だけ', () => {
+  const out = (text) => plain(numberCitedNames(text, NAMED).markdown);
+  assert.equal(out('次に確認すべきなのは建築基準法施行令 第百二十九条の四。'), '次に確認すべきなのは建築基準法施行令 第百二十九条の四[1]。');
+  assert.equal(out('かごの構造を定めています（建築基準法施行令 第百二十九条の四）。'), 'かごの構造を定めています[1]。');
+});
+
 test('条文を持たない資料（法令以外）は、同じ名前が複数あっても今までどおり先に渡した資料', () => {
   const targets = [
     { names: ['GM-01-05-D.pdf'], href: '/doc?first' },
