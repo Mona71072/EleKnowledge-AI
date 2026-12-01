@@ -1860,6 +1860,11 @@ def build_claude_messages(query: str, selected_results: list, chat_history: list
 # 新しい経路の失敗がこの秒数より遅かったら、従来の経路でのやり直しをしない。
 # 通常の生成は 10〜20 秒かかるので、遅い失敗のあとにやり直すと API Gateway の上限（29 秒）を超える。
 CITATION_FALLBACK_MAX_ELAPSED_SECONDS = 8
+# 新しい経路が失敗した時点で、要求全体の期限（handler の request_deadline。API Gateway の 29 秒より
+# 手前の RESPONSE_TIME_BUDGET_SECONDS）までの残りがこの秒数より少なければ、やり直さない。
+# 通常の生成は 10〜20 秒かかる。検索・リランク・法令の全文補完で時間を使った後に従来の生成を
+# やり直すと 29 秒を超えるため、その中ほどの 15 秒を、やり直しに必要な見込みとする。
+CITATION_FALLBACK_MIN_REMAINING_SECONDS = 15
 # 1 つのテキストブロックの目安の字数。本文を段落・文で分けると、引用の区間が細かくなる。
 CITATION_TEXT_BLOCK_TARGET_CHARS = 300
 _CITATION_PARAGRAPH_BREAK = re.compile(r'\n[ \t　]*\n\s*')
@@ -1984,7 +1989,10 @@ def build_cited_claude_messages(query: str, selected_results: list, chat_history
         if built is not None:
             block, document = built
             search_blocks.append(block)
-            sources.append(document)
+            # 従来の出典にしない資料（.md など）はモデルには見せるが、出典は None（その引用は捨てて数える）。
+            # 位置は残すので、ほかの資料の index はずれない
+            metadata = result.get('metadata', {}) or {}
+            sources.append(document if citable_document_name(metadata) is not None else None)
             continue
         b64 = chunk_image_b64(result)
         if not b64:
@@ -2386,7 +2394,8 @@ def has_knowhow_candidates(knowhow_results) -> bool:
 def generate_response_with_claude(query: str, kb_results: dict, chat_history: list = None,
                                   mode: str = "normal", search_query: str = None,
                                   rank_key: str = None, return_meta: bool = False,
-                                  api_citations: bool = False, law_api_citations: bool = False):
+                                  api_citations: bool = False, law_api_citations: bool = False,
+                                  request_deadline: float = None):
     """
     設定された Bedrock モデルと Knowledge Base の検索結果から回答を生成する。
 
@@ -2440,7 +2449,11 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
                 )
             except Exception as exc:  # noqa: BLE001
                 # 失敗までに時間がかかっていたら、やり直さない（やり直すと API Gateway の 29 秒を超える）
-                if time.perf_counter() - generation_started > CITATION_FALLBACK_MAX_ELAPSED_SECONDS:
+                # 要求全体の期限までの残りが、従来の生成に必要な見込みより少なくても、やり直さない
+                if (time.perf_counter() - generation_started > CITATION_FALLBACK_MAX_ELAPSED_SECONDS
+                        or (request_deadline is not None
+                            and request_deadline - time.monotonic()
+                            < CITATION_FALLBACK_MIN_REMAINING_SECONDS)):
                     print(json.dumps({'event': 'generation_citations_fallback_skipped',
                                       'errorType': type(exc).__name__}, separators=(',', ':')))
                     raise
@@ -3177,6 +3190,22 @@ def presign_source_uri(s3_client, doc_uri: str) -> str:
     )
 
 
+def citable_document_name(metadata: dict):
+    """通常モードの出典にする資料の名前。出典にしない資料は None。
+
+    extract_citations_from_selected（sourceDocuments・citations）と API の引用（references・
+    本文の出典表記）の共通の採否。URI の無い資料と .md ファイルは出典にしない
+    （.md は参考資料として読むが、利用者には表示しない）。
+    """
+    doc_uri = (metadata or {}).get(KB_PROFILE.source_uri_key, '') or ''
+    if not doc_uri:
+        return None
+    doc_name = doc_uri.split('/')[-1]
+    if doc_name.lower().endswith('.md'):
+        return None
+    return doc_name
+
+
 def extract_citations_from_selected(selected_results: list) -> tuple:
     citations = []
     source_documents = []
@@ -3185,14 +3214,8 @@ def extract_citations_from_selected(selected_results: list) -> tuple:
     for result in selected_results or []:
         metadata = result.get('metadata', {}) or {}
         doc_uri = metadata.get(KB_PROFILE.source_uri_key, '') or ''
-
-        if not doc_uri:
-            continue
-
-        doc_name = doc_uri.split('/')[-1]
-        
-        # .mdファイルは参考資料として表示しない（読み取りは行うが、ユーザーには表示しない）
-        if doc_name.lower().endswith('.md'):
+        doc_name = citable_document_name(metadata)
+        if doc_name is None:
             continue
 
         citations.append(doc_name)
@@ -4044,9 +4067,10 @@ def handle_rag_request(event, context, started_at):
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
             # 出典を API の引用で付ける（通常モードと法令モードは別の切り替え。先輩チャットは従来どおり）
-            **({'api_citations': True}
+            # 期限は、新しい経路が失敗した後に従来の経路でやり直すかの判定に使う（オンのときだけ渡す）
+            **({'api_citations': True, 'request_deadline': request_deadline}
                if GENERATION_CITATIONS and mode != 'law' and not include_knowhow else {}),
-            **({'law_api_citations': True}
+            **({'law_api_citations': True, 'request_deadline': request_deadline}
                if LAW_GENERATION_CITATIONS and mode == 'law' and not include_knowhow else {}),
         )
         # 生成メタはトレース用の任意情報。本文だけが返る実装（テストの差し替え等）でも応答は続ける

@@ -151,8 +151,9 @@ def test_trailing_newline_and_spaces_are_kept_after_marker(cr):
 
 
 def test_consecutive_same_source_without_newline_marks_last_only(cr):
+    # 間に引用の無い文（また、）をはさむときはまとめない（2026-12-01 Codex の指摘への対応で期待値を変更）
     result = _render(cr, _cited('書類を確認する。', 0), _plain('また、'), _cited('予定日も確認する。', 0))
-    assert result['text'] == '書類を確認する。また、予定日も確認する（AAA-01.pdf p.2）。'
+    assert result['text'] == '書類を確認する（AAA-01.pdf p.2）。また、予定日も確認する（AAA-01.pdf p.2）。'
     assert result['citedSpans'] == 2
     assert result['references'][0]['citedCount'] == 2
 
@@ -633,3 +634,135 @@ def test_trace_builder_keeps_generation_without_citations_unchanged(load_rag_mod
         'mode': 'api', 'citedSpans': 2, 'droppedCitations': 1, 'referenceCount': 1,
         'uncited': False, 'fallbackErrorType': None}
     assert trace['schemaVersion'] == 1
+
+
+# --- Codex の指摘への対応（2026-12-01） ---
+
+def test_markers_are_not_merged_across_an_uncited_sentence(cr):
+    result = _render(cr, _cited('条件A。', 0), _plain('対象外です。'), _cited('条件B。', 0))
+    assert result['text'] == '条件A（AAA-01.pdf p.2）。対象外です。条件B（AAA-01.pdf p.2）。'
+    assert result['references'][0]['citedCount'] == 2
+
+
+def test_adjacent_markers_of_the_same_source_still_merge(cr):
+    result = _render(cr, _cited('書類を確認し、', 0), _cited('予定日も確認する。', 0))
+    assert result['text'] == '書類を確認し、予定日も確認する（AAA-01.pdf p.2）。'
+    result = _render(cr, _cited('書類を確認する。', 0), _plain(' '), _cited('予定日も確認する。', 0))
+    assert result['text'] == '書類を確認する。 予定日も確認する（AAA-01.pdf p.2）。'
+
+
+def test_same_name_and_page_with_different_uri_are_counted_separately(cr):
+    sources = [
+        {'documentName': 'manual.pdf', 'pageNumber': 3, 'sourceUri': 's3://kb/a/manual.pdf'},
+        {'documentName': 'manual.pdf', 'pageNumber': 3, 'sourceUri': 's3://kb/b/manual.pdf'},
+    ]
+    result = cr.render_cited_answer([_cited('A。', 0), _plain('\n'), _cited('B。', 1)], sources)
+    assert [(r['sourceUri'], r['citedCount']) for r in result['references']] == [
+        ('s3://kb/a/manual.pdf', 1), ('s3://kb/b/manual.pdf', 1)]
+
+
+def test_hidden_md_document_is_not_cited_and_indexes_do_not_shift(
+        rag_app, monkeypatch, invoke_profile):
+    hidden = _kb(uri='s3://kb/docs/secret-notes.md', text='内部メモ')
+    visible = _kb(uri='s3://kb/docs/BBB-02.pdf', page=8, text='看板を掲示する。')
+    response = {'content': [
+        {'type': 'text', 'text': '内部の話。', 'citations': [
+            {'type': 'search_result_location', 'search_result_index': 0, 'start_block_index': 0,
+             'end_block_index': 1}]},
+        {'type': 'text', 'text': '看板を掲示する。', 'citations': [
+            {'type': 'search_result_location', 'search_result_index': 1, 'start_block_index': 0,
+             'end_block_index': 1}]},
+    ], 'usage': {}, 'stop_reason': 'end_turn'}
+    client = _InvokeClient(response)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    messages, sources = rag_app.build_cited_claude_messages('q', [hidden, visible], None)
+    # モデルには今までどおり見せる（search_result の並びも同じ）
+    assert [b['type'] for b in messages[-1]['content'][:2]] == ['search_result', 'search_result']
+    assert sources[0] is None and sources[1]['documentName'] == 'BBB-02.pdf'
+    text, _meta = rag_app.generate_response_with_claude(
+        'q', {'retrievalResults': [hidden, visible]}, None, 'normal', return_meta=True,
+        api_citations=True)
+    assert 'secret-notes' not in text and text.endswith('看板を掲示する（BBB-02.pdf p.8）。')
+    rendered = rag_app.citation_rendering.render_cited_answer(
+        rag_app.citation_rendering.blocks_from_invoke(response['content']), sources)
+    assert rendered['text'] == '内部の話。看板を掲示する（BBB-02.pdf p.8）。'
+    assert 'secret-notes' not in json.dumps(rendered, ensure_ascii=False)
+    assert rendered['droppedCitations'] == 1
+    assert [r['documentName'] for r in rendered['references']] == ['BBB-02.pdf']
+    # 判定は従来の出典の採否（extract_citations_from_selected）と同じ
+    _citations, documents = rag_app.extract_citations_from_selected([hidden, visible])
+    assert [d['documentName'] for d in documents] == ['BBB-02.pdf']
+
+
+def test_handler_hides_md_document_from_references(rag_app, monkeypatch, handler_env, invoke_profile):
+    hidden = _kb(uri='s3://kb/docs/secret-notes.md', text='内部メモ', score=0.9)
+    visible = _kb(page=2, text='着工前に書類を確認する。', score=0.8)
+    monkeypatch.setattr(rag_app, 'retrieve_for_normal_query', lambda *args, **kwargs: {
+        'retrievalResults': [hidden, visible]})
+    response = {'content': [
+        {'type': 'text', 'text': 'メモがある。', 'citations': [
+            {'type': 'search_result_location', 'search_result_index': 0, 'start_block_index': 0,
+             'end_block_index': 1}]},
+        {'type': 'text', 'text': '書類を確認する。', 'citations': [
+            {'type': 'search_result_location', 'search_result_index': 1, 'start_block_index': 0,
+             'end_block_index': 1}]},
+    ], 'usage': {}, 'stop_reason': 'end_turn'}
+    monkeypatch.setattr(rag_app, 'GENERATION_CITATIONS', True)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', _InvokeClient(response))
+    result = rag_app.handle_rag_request(_event(), None, 1.0)
+    body = json.loads(result['body'])
+    assert body['content'].endswith('メモがある。書類を確認する（AAA-01.pdf p.2）。')
+    assert [r['documentName'] for r in body['references']] == ['AAA-01.pdf']
+    for value in (result['body'], json.dumps(handler_env[-1].get('references'), ensure_ascii=False)):
+        assert 'secret-notes' not in value
+
+
+def _slow_then_check(rag_app, monkeypatch, remaining, mode, kb_results, flag):
+    """新しい経路が失敗した時点の残り時間を remaining 秒にして、やり直すかを返す。"""
+    client = _InvokeClient(fail_cited=True)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    deadline = rag_app.time.monotonic() + remaining
+    try:
+        text, meta = rag_app.generate_response_with_claude(
+            'q', kb_results, None, mode, return_meta=True, request_deadline=deadline,
+            **{flag: True})
+    except ValueError:
+        return False, client
+    return True, client
+
+
+@pytest.mark.parametrize('remaining,retried', [(60, True), (1, False)])
+def test_fallback_needs_enough_remaining_request_time_normal(
+        rag_app, monkeypatch, invoke_profile, capsys, remaining, retried):
+    done, client = _slow_then_check(
+        rag_app, monkeypatch, remaining, 'normal', {'retrievalResults': [_kb(page=2)]},
+        'api_citations')
+    assert done is retried and len(client.calls) == (2 if retried else 1)
+    if not retried:
+        assert 'generation_citations_fallback_skipped' in capsys.readouterr().out
+
+
+def test_fallback_without_deadline_keeps_previous_rule(rag_app, monkeypatch, invoke_profile):
+    client = _InvokeClient(fail_cited=True)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    text, _meta = rag_app.generate_response_with_claude(
+        'q', {'retrievalResults': [_kb(page=2)]}, None, 'normal', return_meta=True,
+        api_citations=True)
+    assert text == '従来の回答 AAA-01.pdf p.2' and len(client.calls) == 2
+
+
+def test_handler_passes_request_deadline_only_when_citations_are_on(rag_app, monkeypatch, handler_env):
+    seen = {}
+
+    def fake_generate(*args, **kwargs):
+        seen.clear()
+        seen.update(kwargs)
+        return '回答'
+
+    monkeypatch.setattr(rag_app, 'generate_response_with_claude', fake_generate)
+    monkeypatch.setattr(rag_app, 'GENERATION_CITATIONS', False)
+    rag_app.handle_rag_request(_event(), None, 1.0)
+    assert 'request_deadline' not in seen
+    monkeypatch.setattr(rag_app, 'GENERATION_CITATIONS', True)
+    rag_app.handle_rag_request(_event(), None, 1.0)
+    assert isinstance(seen.get('request_deadline'), float)

@@ -18,6 +18,8 @@ class CitationResponseError(ValueError):
 
 # 区間の末尾から外す空白（全角空白を含む）
 _TRAILING_SPACE = ' \t\r\n　'
+# 区間のあいだで「隣り合う」とみなす空白（改行は含めない）
+_SAME_LINE_SPACE = ' \t　'
 _FULL_STOP = '。'
 _HEADING = re.compile(r'^[ ]{0,3}#{1,6}(?:[ \t]|$)')
 _TABLE_SEPARATOR = re.compile(r'^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$')
@@ -248,8 +250,10 @@ def _valid_sources(citations: list, sources: list) -> tuple:
 
 
 def _reference_key(source: dict) -> tuple:
-    # label（法令の「法令名 条文」）もキーに入れる。label を持たない通常モードの資料は従来どおり
-    return (source['documentName'], source.get('pageNumber'), source.get('label'))
+    # sourceUri も入れる（同じ名前・同じページでも置き場所の違う資料は別に数える）。
+    # label（法令の「法令名 条文」）も入れる（同じ法令の別の条文を 1 つにまとめない）
+    return (source['documentName'], source.get('pageNumber'), source.get('sourceUri'),
+            source.get('label'))
 
 
 def render_cited_answer(blocks: list, sources: list) -> dict:
@@ -295,14 +299,18 @@ def render_cited_answer(blocks: list, sources: list) -> dict:
         if position is None:
             continue
         labels = [format_reference_label(source) for source in span['sources']]
-        markers.append({'position': position, 'sources': span['sources'], 'labels': labels})
+        markers.append({'position': position, 'sources': span['sources'], 'labels': labels,
+                        'start': span['start'], 'end': span['end']})
 
-    # 同じ出典の区間が改行なしで続くときは、最後の区間にだけ置く
+    # 同じ出典の区間が隣り合う（間が空か、改行でない空白だけ）ときは、最後の区間にだけ置く。
+    # 間に引用の無い文をはさむときはまとめない（先の区間の出典が消え、引用の無い文まで
+    # 出典つきに見えるため）
     kept = []
     for index, marker in enumerate(markers):
         following = markers[index + 1] if index + 1 < len(markers) else None
         if (following is not None
                 and sorted(set(following['labels'])) == sorted(set(marker['labels']))
+                and not text[marker['end']:following['start']].strip(_SAME_LINE_SPACE)
                 and '\n' not in text[marker['position']:following['position']]):
             continue
         kept.append(marker)

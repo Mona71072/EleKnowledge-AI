@@ -495,3 +495,39 @@ def test_api_reference_list_keeps_egov_url_in_presigned_mode(rag_app, monkeypatc
          'citedCount': 2}])
     assert rows == [{'documentName': f'{LAW_NUMBER} 第百二十九条の四', 'sourceUri': URL_4,
                      'citedCount': 2}]
+
+
+@pytest.mark.parametrize('remaining,retried', [(60, True), (1, False)])
+def test_law_fallback_needs_enough_remaining_request_time(
+        rag_app, monkeypatch, invoke_profile, remaining, retried):
+    client = _InvokeClient(fail_cited=True)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    deadline = rag_app.time.monotonic() + remaining
+    if retried:
+        text, _meta = rag_app.generate_response_with_claude(
+            'q', _law_kb(_article4()), None, 'law', return_meta=True, law_api_citations=True,
+            request_deadline=deadline)
+        assert text == LEGACY_TEXT and len(client.calls) == 2
+    else:
+        with pytest.raises(ValueError):
+            rag_app.generate_response_with_claude(
+                'q', _law_kb(_article4()), None, 'law', return_meta=True, law_api_citations=True,
+                request_deadline=deadline)
+        assert len(client.calls) == 1
+
+
+def test_handler_passes_request_deadline_to_law_only_when_on(rag_app, monkeypatch, law_handler_env):
+    seen = {}
+
+    def fake_generate(*args, **kwargs):
+        seen.clear()
+        seen.update(kwargs)
+        return '回答'
+
+    monkeypatch.setattr(rag_app, 'generate_response_with_claude', fake_generate)
+    monkeypatch.setattr(rag_app, 'LAW_GENERATION_CITATIONS', False)
+    rag_app.handle_rag_request(_event('law'), None, 1.0)
+    assert 'request_deadline' not in seen
+    monkeypatch.setattr(rag_app, 'LAW_GENERATION_CITATIONS', True)
+    rag_app.handle_rag_request(_event('law'), None, 1.0)
+    assert isinstance(seen.get('request_deadline'), float)

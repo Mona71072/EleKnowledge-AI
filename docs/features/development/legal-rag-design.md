@@ -438,7 +438,7 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 ### 8.8 条文の出典を API の引用で付ける（既定オフ）
 
-> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）と cfn-lint で確認。実モデル・AWS への配備・実画面は未確認。
+> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）、cfn-lint、検索トレースの保存経路のコード照合（app.py `_trace_reference_text`・retrieval_trace.py `model_input_text` / `enforce_trace_size`）で確認。実モデル・AWS への配備・実画面は未確認。
 
 **ねらい:** 現在の画面は、AI が自由に書いた本文の法令名を後から読んで条文に当てるため、書き方しだいで別の条文に当たる。モデルの書き方に頼らず、「どの文がどの条文に基づくか」を Claude の API の引用（`search_result` ブロックの citations）で受け取り、サーバーがデータどおりの正式な表記で出典を足す。
 
@@ -454,7 +454,7 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 **出典の表記:** 引用された区間の直後に、全角の括弧で「（法令名 条文）」を足す（例「（建築基準法施行令 第百二十九条の四）」）。1 つの区間が複数の条文を引くときは全角の読点「、」で区切る。表記はデータの `title`（法令名）と `lawCitation.provisionReference`（条文）をそのまま使い、数字を変換しない。条文が無い出典（附則など）は `documentName` を使う。同じ法令の別の条文は別の出典として扱う。
 
-**応答・保存・トレース:** オンで新しい経路を通ったときだけ、応答と chatlogs に `references`（`documentName`・`sourceUri`・`citedCount`。法令は `pageNumber` を持たない）を足し、検索トレースの `generation.citations` に件数（引用の区間数・捨てた引用の数など）を残す。`sourceDocuments`・`citations` は従来のまま。条文の本文と引用された原文（cited_text）は、応答・保存・ログのどれにも入れない。
+**応答・保存・トレース:** オンで新しい経路を通ったときだけ、応答と chatlogs に `references`（`documentName`・`sourceUri`・`citedCount`。法令は `pageNumber` を持たない）を足し、検索トレースの `generation.citations` に件数（引用の区間数・捨てた引用の数など）を残す。`sourceDocuments`・`citations` は従来のまま。引用された原文（cited_text）は、応答・保存・ログのどれにも入れない。`references` と `generation.citations` にも条文の本文は入れない。なお検索トレース（chatlogs の `retrievalTrace.candidates[].text`）は、この変更の前から、モデルに渡した参照本文の先頭 1,200 字（超えるときは末尾に「…」。項目が DynamoDB の上限を超えそうなときは null）を、採用した候補ごとに保存している。この変更では変えていない。
 
 **失敗時:** 新しい経路が例外を出し、経過が 8 秒（`CITATION_FALLBACK_MAX_ELAPSED_SECONDS`）以下なら、従来の経路でやり直す。遅い失敗はやり直さない（API Gateway の 29 秒を超えるため）。ログは例外の種類だけ。
 
