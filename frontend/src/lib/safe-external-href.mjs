@@ -10,6 +10,8 @@ export function safeExternalHref(raw) {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
+  // 「https:example.com/a」のように // の無い形は、URL としては読めても、ブラウザはいまのページからの相対パスとして開く
+  if (!/^https:\/\//iu.test(trimmed)) return undefined;
   try {
     const { protocol } = new URL(trimmed);
     return protocol === 'https:' ? trimmed : undefined;

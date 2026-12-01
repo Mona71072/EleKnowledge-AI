@@ -13,6 +13,12 @@ test('rejects plain http links', () => {
   }
 });
 
+test('rejects https links without the double slash (browsers open them as a relative path)', () => {
+  for (const value of ['https:example.com/a.pdf', 'https:/example.com/a.pdf', 'https:\\\\example.com\\a.pdf']) {
+    assert.equal(safeExternalHref(value), undefined, value);
+  }
+});
+
 test('rejects script and other non-web schemes regardless of case or whitespace', () => {
   for (const value of [
     'javascript:alert(1)',
