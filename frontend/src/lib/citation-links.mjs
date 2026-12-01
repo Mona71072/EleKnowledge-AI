@@ -55,9 +55,9 @@ const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
 const ARTICLE_CONTINUES = /^(?:\d|[ 　]*の\d+(?!部))/u;
 // 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる。
 // 「建築基準法施行令の一部を改正する政令」は、改正する側の別の法令。「…の一部を改正する必要がある」のような普通の文は当てはめない）
-// 種類の前に役所の名前が付く形（内閣府令・国土交通省令・国家公安委員会規則）も含める。役所の名前は漢字だけに限る
+// 種類の前に役所の名前が付く形（内閣府令・総理府令・国土交通省令・国家公安委員会規則）も含める。役所の名前は漢字だけに限る
 // （「…の一部を改正する際は政令を確認」のような普通の文を、法令の名前と読まないため）
-const LAW_NAME_CONTINUES = /^(?:施行(?:令|規則|細則)|の一部を改正する(?:等の)?(?:法律|政令|(?:内閣)?府令|(?:[一-龠々]{2,5})?省令|(?:[一-龠々]{2,8}委員会)?規則|命令|告示|条例))/u;
+const LAW_NAME_CONTINUES = /^(?:施行(?:令|規則|細則)|の一部を改正する(?:等の)?(?:法律|政令|(?:内閣|総理)?府令|(?:[一-龠々]{2,5})?省令|(?:[一-龠々]{2,8}委員会)?規則|命令|告示|条例))/u;
 // 資料名そのものが条文で終わる名前が、枝番の続く別の条文の頭に当たったときの印。呼び出し側は、その頭にある短い名前（法令名）で決め直す
 const SHORTER_NAME = Symbol('shorter-name');
 // 資料名と条文の間に入る文字（空白・区切り・「の」）と、法令番号などの括弧書き
@@ -339,7 +339,7 @@ export function numberCitedNames(markdown, targets) {
       if (ch === '（' || ch === '(') parenDepth += 1;
       else if ((ch === '）' || ch === ')') && parenDepth > 0) parenDepth -= 1;
     }
-    const insideParens = parenDepth > 0 && /[（(、,・/／][ 　]*$/u.test(lineBefore);
+    const insideParens = parenDepth > 0 && /[（(、,・/／][ 　]*(?:\*\*)?[ 　]*$/u.test(lineBefore);
     const isSourcePosition = sourceTail.test(whole.slice(offset + wholeMatch.length))
       && !LINE_HEAD.test(whole.slice(0, offset))
       && (!target.provision || insideParens);
