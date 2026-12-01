@@ -18,4 +18,9 @@ export function numberCitedNames(
     provision?: string | null;
   }>,
 ): { markdown: string; cited: Array<{ targetIndex: number; number: number; pages: number[] }>; namesKept: number };
+export function lawCitationNames(
+  documentName: string | undefined | null,
+  lawTitle: string | undefined | null,
+  provision: string | undefined | null,
+): Array<string | undefined | null>;
 export function knowhowCardAnchor(prefix: string, knowledgeId: string): string;

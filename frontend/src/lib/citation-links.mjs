@@ -53,8 +53,9 @@ const PROVISION_HEAD = /^(?:附則|別表|第\d+条)/u;
 const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
 // 条文の番号がまだ続く形（「第129条の4」の後ろの「0」、「第129条」の後ろの「の4」「 の4」）。「の一部」は番号の続きではない
 const ARTICLE_CONTINUES = /^(?:\d|[ 　]*の\d+(?!部))/u;
-// 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる）
-const LAW_NAME_CONTINUES = /^施行(?:令|規則|細則)/u;
+// 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる。
+// 「建築基準法施行令の一部を改正する政令」は、改正する側の別の法令）
+const LAW_NAME_CONTINUES = /^(?:施行(?:令|規則|細則)|の一部を改正する)/u;
 // 資料名と条文の間に入る文字（空白・区切り・「の」）と、法令番号などの括弧書き
 const BEFORE_ARTICLE = /^[ 　:：・]*の?[ 　]*/u;
 const PAREN_NOTE = /^[（(]([^（()）\n]{1,40})[）)][ 　]*/u;
@@ -107,6 +108,7 @@ function textAfterName(next) {
 /**
  * 条文を決められないときの行き先。候補がすべて同じ法令（条文の位置を外した URL が同じ）なら、その法令全体の URL を返す
  * （設計書 8.5「条文箇所を特定できないときは法令へのリンクまでに留める」と同じ考え方。itai 決定 2026-12-01）。
+ * 「資料は 1 つに決まっていない」ので、番号の表示では番号を付けない。
  */
 function lawTopOf(candidates) {
   const tops = new Set(candidates.map((candidate) => candidate.href.replace(/#.*$/u, '')));
@@ -120,13 +122,18 @@ function lawTopOf(candidates) {
  * - 条文（`provision`）を持つ資料が無い名前は、今までどおり先に渡された資料。
  * - 資料名そのものが条文で終わるときは、名前で相手が決まっている。枝番が続く別の条文のときはリンクにしない。
  * - 名前の後ろに条文が書かれていれば、その条文の資料。返した資料に無い条文なら法令全体。
- * - 条文が書かれていなければ、リンク先が 1 つに決まるときはその資料、決まらないときは法令全体。
+ * - 条文が書かれていなければ、資料が 1 件のときはその資料、複数あるときは法令全体。
  */
 function pickTarget(candidates, name, whole, afterName) {
   const next = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH).replace(BOLD_MARK, '');
   if (LAW_NAME_CONTINUES.test(next)) return undefined;
   if (!candidates.some((candidate) => candidate.provision)) return candidates[0];
-  const onlyOneDestination = () => (new Set(candidates.map((candidate) => candidate.href)).size === 1 ? candidates[0] : lawTopOf(candidates));
+  // 資料が複数あるときは、URL がすべて同じ（附則の条文どうしなど。どれも法令全体の URL）ならその URL、違えば法令全体
+  const onlyOneDestination = () => {
+    if (candidates.length === 1) return candidates[0];
+    const hrefs = new Set(candidates.map((candidate) => candidate.href));
+    return hrefs.size === 1 ? { lawTop: candidates[0].href } : lawTopOf(candidates);
+  };
   if (ARTICLE_TAIL.test(normalizeProvision(name))) {
     return ARTICLE_CONTINUES.test(normalizeNumbers(next)) ? undefined : onlyOneDestination();
   }
@@ -299,12 +306,27 @@ export function numberCitedNames(markdown, targets) {
   const numbered = markdown.split(CODE_SEGMENT).map((part, index) => (
     index % 2 === 1 ? part : part.split(EXISTING_LINK).map((piece, pieceIndex) => (pieceIndex % 2 === 1 ? piece : numberText(piece))).join('')
   )).join('');
-  if (citedByTarget.size === 0 && !lawTopLinked) return empty;
+  // 番号を 1 つも付けていないときは、下の整形（番号の印のまわりの括弧・区切りを取る）をしない
+  if (citedByTarget.size === 0) return lawTopLinked ? { markdown: numbered, cited: [], namesKept } : empty;
   const tidy = numbered
     .replace(MARKERS_IN_PARENS, (_all, inner) => inner.trim())
     .replace(MARKER_SEPARATOR, '$1')
     .replace(SAME_NUMBER_RUN, '$1');
   return { markdown: tidy, cited: [...citedByTarget.values()], namesKept };
+}
+
+/**
+ * 法令の資料を本文に当てる名前の一覧（長い名前から当たる）。
+ * 2 つ目の「法令名 条文」は、サーバーが API の引用から本文に足す出典の表記（legal-rag-design.md「条文の出典を API の引用で付ける」）と
+ * 同じ文字列。サーバーがデータの表記のまま書くので、完全一致で条文に当たる。
+ *
+ * @param {string|undefined|null} documentName 法令番号＋条文
+ * @param {string|undefined|null} lawTitle 法令名
+ * @param {string|undefined|null} provision 条文（無いことがある）
+ * @returns {Array<string|undefined|null>}
+ */
+export function lawCitationNames(documentName, lawTitle, provision) {
+  return [documentName, lawTitle && provision ? `${lawTitle} ${provision}` : undefined, lawTitle];
 }
 
 /** 先輩チャットのカードへの、同じ画面内のアンカー。 */
