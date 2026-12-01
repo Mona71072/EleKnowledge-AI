@@ -46,14 +46,19 @@ const KANJI_DIGITS = '〇一二三四五六七八九';
 const KANJI_UNITS = { 十: 10, 百: 100, 千: 1000 };
 const KANJI_NUMBER = /[〇一二三四五六七八九十百千]+/gu;
 const FULL_WIDTH_DIGIT = /[０-９]/gu;
-// 以下の 3 つは、そろえた後の表記（「第129条の4」）に当てる
-const ARTICLE_HEAD = /^第\d+条/u;
-const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
-// 条文の番号がまだ続く形（「第129条」の後ろの「の4」）。「の一部」は番号の続きではない
-const ARTICLE_CONTINUES = /^の\d+(?!部)/u;
-// 資料名と条文の間に入る文字（太字の印・空白・区切り・「の」）と、法令番号などの括弧書き
-const BEFORE_ARTICLE = /^(?:\*\*)?[ 　:：・]*の?/u;
+// 以下は、数字をそろえた後の表記に当てる。
+// 条文の書き出し。本則の「第129条の4」と、附則の「附則第1条」「附則第2の3条」（取り込みの処理が作る形）、条の無い「附則」「別表」
+const PROVISION_HEAD = /^(?:附則|別表|第\d+(?:の\d+)*条)/u;
+// 資料名そのものが条文で終わる形（法令番号＋条文）
+const ARTICLE_TAIL = /第\d+(?:の\d+)*条(?:の\d+)*$/u;
+// 条文の番号がまだ続く形（「第129条の4」の後ろの「0」、「第129条」の後ろの「の4」）。「の一部」は番号の続きではない
+const ARTICLE_CONTINUES = /^(?:\d|の\d+(?!部))/u;
+// 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる）
+const LAW_NAME_CONTINUES = /^施行(?:令|規則|細則)/u;
+// 資料名と条文の間に入る文字（空白・区切り・「の」）と、法令番号などの括弧書き。太字の印（**）は先に取る
+const BEFORE_ARTICLE = /^[ 　:：・]*の?[ 　]*/u;
 const PAREN_NOTE = /^[（(]([^（()）\n]{1,40})[）)][ 　]*/u;
+const BOLD_MARK = /\*\*/gu;
 const LOOKAHEAD_LENGTH = 120;
 
 function kanjiToNumber(run) {
@@ -73,45 +78,52 @@ function kanjiToNumber(run) {
   return String(total + current);
 }
 
-/** 条文の表記を比べられる形にそろえる（漢数字・全角数字を半角数字にし、空白を取る）。「第百二十九条の四」→「第129条の4」 */
-function normalizeProvision(text) {
+/** 数字の書き方をそろえる（漢数字・全角数字を半角数字にする）。「第百二十九条の四」→「第129条の4」 */
+function normalizeNumbers(text) {
   return text
     .replace(FULL_WIDTH_DIGIT, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0))
-    .replace(KANJI_NUMBER, kanjiToNumber)
-    .replace(/[ 　]/gu, '');
+    .replace(KANJI_NUMBER, kanjiToNumber);
 }
 
-/** 資料名のすぐ後ろの文字を、条文の表記と比べられる形で返す（「（昭和…号）第百二十九条の四 では」→「第129条の4では」）。 */
+/** 資料の条文・資料名を、比べられる形にそろえる（数字をそろえ、空白を取る）。 */
+function normalizeProvision(text) {
+  return normalizeNumbers(text).replace(/[ 　]/gu, '');
+}
+
+/** 資料名のすぐ後ろの文字を、条文の表記と比べられる形で返す（「（昭和…号）第百二十九条の四 では」→「第129条の4 では」）。 */
 function textAfterName(whole, index) {
-  let rest = whole.slice(index, index + LOOKAHEAD_LENGTH).replace(BEFORE_ARTICLE, '');
+  let rest = whole.slice(index, index + LOOKAHEAD_LENGTH).replace(BOLD_MARK, '').replace(BEFORE_ARTICLE, '');
   const note = PAREN_NOTE.exec(rest);
   // 括弧の中身が条文そのもの（「（第129条の4）」）なら、開き括弧だけを飛ばす
-  rest = note && !ARTICLE_HEAD.test(normalizeProvision(note[1])) ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');
-  return normalizeProvision(rest);
+  rest = note && !PROVISION_HEAD.test(normalizeNumbers(note[1])) ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');
+  return normalizeNumbers(rest);
 }
 
 /**
  * 同じ名前に当たる資料の中から、リンクにする相手を選ぶ。選べないときは undefined（リンクにしない。誤ったリンクを作らない）。
+ * - 名前の後ろに「施行令」などが続くときは、別の法令の名前なのでリンクにしない。
  * - 条文（`provision`）を持つ資料が無い名前は、今までどおり先に渡された資料。
+ * - 資料名そのものが条文で終わるときは、名前で相手が決まっている。枝番が続く別の条文でないことだけを見る。
  * - 名前の後ろに条文が書かれていれば、その条文の資料。返した資料に無い条文ならリンクにしない。
  * - 条文が書かれていなければ、リンク先が 1 つに決まるときだけリンクにする。
  */
 function pickTarget(candidates, name, whole, afterName) {
+  const next = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH);
+  if (LAW_NAME_CONTINUES.test(next)) return undefined;
   if (!candidates.some((candidate) => candidate.provision)) return candidates[0];
-  // 条文の途中で切れた当たり（「…第百二十九条」が、本文の「…第百二十九条の四」の頭に当たった）
-  if (ARTICLE_TAIL.test(normalizeProvision(name))
-    && ARTICLE_CONTINUES.test(normalizeProvision(whole.slice(afterName, afterName + LOOKAHEAD_LENGTH)))) return undefined;
-  const following = textAfterName(whole, afterName);
-  if (ARTICLE_HEAD.test(following)) {
-    let best;
-    for (const candidate of candidates) {
-      const { provision } = candidate;
-      if (!provision || !following.startsWith(provision) || ARTICLE_CONTINUES.test(following.slice(provision.length))) continue;
-      if (!best || provision.length > best.provision.length) best = candidate;
-    }
-    return best;
+  const onlyOneDestination = () => (new Set(candidates.map((candidate) => candidate.href)).size === 1 ? candidates[0] : undefined);
+  if (ARTICLE_TAIL.test(normalizeProvision(name))) {
+    return ARTICLE_CONTINUES.test(normalizeNumbers(next)) ? undefined : onlyOneDestination();
   }
-  return new Set(candidates.map((candidate) => candidate.href)).size === 1 ? candidates[0] : undefined;
+  const following = textAfterName(whole, afterName);
+  if (!PROVISION_HEAD.test(following)) return onlyOneDestination();
+  let best;
+  for (const candidate of candidates) {
+    const { provision } = candidate;
+    if (!provision || !following.startsWith(provision) || ARTICLE_CONTINUES.test(following.slice(provision.length))) continue;
+    if (!best || provision.length > best.provision.length) best = candidate;
+  }
+  return best;
 }
 
 /** 名前 → その名前で当たる資料の一覧（渡された順）。`extra` は資料ごとに足す値。 */

@@ -265,6 +265,50 @@ test('範囲指定の条文と、条文を持たない資料（附則など。�
   assert.equal(linkCitedNames(mixed, [supplementary[0], ART_129_4]), mixed);
 });
 
+test('枝番が続く別の条文（第百二十九条の四十）を、第百二十九条の四の資料に当てない', () => {
+  for (const text of ['建築基準法施行令第129条の40', '建築基準法施行令 第百二十九条の四十', '昭和二十五年政令第三百三十八号 第百二十九条の四十']) {
+    assert.equal(linkCitedNames(text, [ART_129_4]), text);
+    assert.deepEqual(numberCitedNames(text, [ART_129_4]), { markdown: text, cited: [], namesKept: 0 });
+  }
+  // 条文の後ろに空白をはさんだ数字は、番号の続きではない
+  assert.equal(linkCitedNames('建築基準法施行令 第129条の4 3階以上', [ART_129_4]), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条の4 3階以上`);
+});
+
+test('条文だけが太字のときも、条文で相手を決める', () => {
+  const text = '建築基準法施行令 **第百二十九条の四**';
+  assert.equal(linkCitedNames(text, TWO_ARTICLES), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) **第百二十九条の四**`);
+  assert.equal(linkCitedNames(text, [ART_129_3]), text);
+});
+
+test('資料名（法令番号＋条文）の後ろに別の条文が書かれていても、資料名の条文のリンクのまま', () => {
+  const text = '昭和二十五年政令第三百三十八号 第百二十九条の四（第百二十九条の三参照）';
+  assert.equal(linkCitedNames(text, TWO_ARTICLES),
+    `[昭和二十五年政令第三百三十八号 第百二十九条の四](<${LAW_URL}#Mp-At_129_4>)（第百二十九条の三参照）`);
+});
+
+test('附則の条文は、附則の資料があるときだけリンクにする（本則の資料に当てない）', () => {
+  // 取り込みの処理が作る附則の表記は「附則第1条」。附則のリンクは法令全体の URL
+  const supplementary = { names: ['昭和二十五年政令第三百三十八号 附則第1条', '建築基準法施行令'], href: LAW_URL, provision: '附則第1条' };
+  for (const text of ['建築基準法施行令附則第1条', '建築基準法施行令 附則第一条', '建築基準法施行令の附則']) {
+    assert.equal(linkCitedNames(text, [ART_129_3]), text);
+  }
+  assert.equal(linkCitedNames('建築基準法施行令附則第一条', [ART_129_3, supplementary]), `[建築基準法施行令](<${LAW_URL}>)附則第一条`);
+  // 本則の第一条を、附則第1条の資料に当てない
+  const mainArticle = '建築基準法施行令 第一条';
+  assert.equal(linkCitedNames(mainArticle, [supplementary]), mainArticle);
+});
+
+test('別の法令の名前の頭（「建築基準法施行令」の中の「建築基準法」）をリンクにしない', () => {
+  const act = { names: ['昭和二十五年法律第二百一号 第六条', '建築基準法'], href: 'https://laws.e-gov.go.jp/law/325AC0000000201#Mp-At_6', provision: '第六条' };
+  for (const text of ['建築基準法施行令 第百二十九条の四', '建築基準法施行規則では', '建築基準法施行細則']) {
+    assert.equal(linkCitedNames(text, [act]), text);
+    assert.deepEqual(numberCitedNames(text, [act]), { markdown: text, cited: [], namesKept: 0 });
+  }
+  assert.equal(linkCitedNames('建築基準法 第六条', [act]), '[建築基準法](<https://laws.e-gov.go.jp/law/325AC0000000201#Mp-At_6>) 第六条');
+  // 両方の資料があれば、長い方の名前で当たる
+  assert.equal(linkCitedNames('建築基準法施行令 第百二十九条の四', [act, ART_129_4]), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第百二十九条の四`);
+});
+
 test('条文を持たない資料（法令以外）は、同じ名前が複数あっても今までどおり先に渡した資料', () => {
   const targets = [
     { names: ['GM-01-05-D.pdf'], href: '/doc?first' },
