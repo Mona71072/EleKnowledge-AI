@@ -32,7 +32,8 @@ const { SourceDocumentList } = loadTsx('../src/components/chat/SourceDocumentLis
 const { PageCandidateList } = loadTsx('../src/components/chat/PageCandidateList.tsx');
 
 const openable = { documentName: 'GM-01-05-D.pdf', sourceUri: 's3://bucket/GM-01-05-D.pdf', pages: [3, 7], relevance: 0.9 };
-const blocked = { documentName: 'OLD-0001.pdf', sourceUri: 'http://example.com/OLD-0001.pdf', pages: [3], relevance: 0.8 };
+// ページは、開ける資料に無い番号にする（開けない資料の行に文字で残ることを見分けるため）
+const blocked = { documentName: 'OLD-0001.pdf', sourceUri: 'http://example.com/OLD-0001.pdf', pages: [58], relevance: 0.8 };
 // 呼び出し側（ChatMessageBubble）と同じ約束: 開ける時だけ URL を返し、開けない時は undefined
 const hrefFor = (doc, page) => (doc === blocked ? undefined : `/doc?uri=${encodeURIComponent(doc.sourceUri)}${page ? `#page=${page}` : ''}`);
 
@@ -59,6 +60,10 @@ for (const answerFirst of [true, false]) {
     assert.equal((html.match(/<a /gu) ?? []).length, answerFirst ? 3 : 1, 'リンクは開ける資料の分だけ');
     assert.doesNotMatch(html, /<a(?![^>]*\bhref=)[^>]*>/u, 'href の無い <a> を出さない');
     assert.doesNotMatch(html, /OLD-0001\.pdf[^"<]* の \d+ ページを開く/u, '開けないページに「開く」の操作を出さない');
+    if (answerFirst) {
+      assert.match(html, /<span[^>]*>p\.58<\/span>/u, '開けない資料のページは、文字で残す');
+      assert.doesNotMatch(html, /<a [^>]*>(?:(?!<\/a>).)*p\.58/u, '開けない資料のページをリンクにしない');
+    }
     assert.doesNotMatch(html, /example\.com/u, '落とした URL を画面に出さない');
   });
 }
