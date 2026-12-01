@@ -2,10 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { safeExternalHref } from '../src/lib/safe-external-href.mjs';
 
-test('keeps http and https links', () => {
+test('keeps https links only', () => {
   assert.equal(safeExternalHref('https://example.com/a.pdf'), 'https://example.com/a.pdf');
-  assert.equal(safeExternalHref('http://example.com/a'), 'http://example.com/a');
   assert.equal(safeExternalHref('  HTTPS://example.com/a  '), 'HTTPS://example.com/a');
+});
+
+test('rejects plain http links', () => {
+  for (const value of ['http://example.com/a', 'HTTP://example.com/a', '  http://example.com/a.pdf  ']) {
+    assert.equal(safeExternalHref(value), undefined, value);
+  }
 });
 
 test('rejects script and other non-web schemes regardless of case or whitespace', () => {

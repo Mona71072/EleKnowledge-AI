@@ -44,17 +44,18 @@ test('旧データの S3 の https（署名付き URL を含む）は、s3:// �
   );
 });
 
-test('S3 と判定できない http / https の URL は、今までどおりそのまま開く', () => {
+test('S3 と判定できない https の URL は、今までどおりそのまま開く', () => {
   const egov = 'https://laws.e-gov.go.jp/law/347M50002000032';
   assert.equal(documentHref(egov), egov);
-  assert.equal(documentHref('http://example.com/a.pdf'), 'http://example.com/a.pdf');
   // 2026-08-26 の決定: S3 の URL の判定の途中で失敗した https（パーセントエンコードが壊れた旧 URL）も開かせる
   const brokenEncoding = 'https://bucket.s3.ap-northeast-1.amazonaws.com/docs/%E0%A4%A.pdf';
   assert.equal(documentHref(brokenEncoding), brokenEncoding);
 });
 
-test('http / https 以外と、URL として読めない文字列は、リンクにしない', () => {
+test('https 以外と、URL として読めない文字列は、リンクにしない', () => {
   for (const raw of [
+    'http://example.com/a.pdf',
+    'HTTP://example.com/a.pdf',
     'javascript:alert(1)',
     'JaVaScRiPt:alert(1)',
     ' javascript:alert(1)',

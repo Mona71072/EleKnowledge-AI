@@ -43,13 +43,14 @@ related-code: frontend/src/lib/documents.ts, lambda/rag/rag-function/app.py, inf
 - 効果は 2 つ:
   1. **過去履歴の引用が復活する**（期限切れ URL でも都度発行に乗せ替わる）
   2. **保存済み URL の流出リスクを塞ぐ**（DynamoDB に残った旧 URL はどのみち期限切れで、リンクとしても認証必須の `/doc` を通る導線に置き換わる）
-- S3 と判定できない https URL は従来どおり素通し。URL パース失敗時も throw せず素通し（**安全側設計**: 誤検出で開けなくなるより、判定できないものは触らない）。**この項目は、下の「2026-12-01 の追記」で一部を変えた**（素通しは http / https の URL だけ）
+- S3 と判定できない https URL は従来どおり素通し。URL パース失敗時も throw せず素通し（**安全側設計**: 誤検出で開けなくなるより、判定できないものは触らない）。**この項目は、下の「2026-12-01 の追記」で一部を変えた**（素通しは https の URL だけ）
 - DynamoDB 側の旧データは書き換えない（表示時に変換するだけ。データ移行は不要）
 
-**2026-12-01 の追記（決定者 itai）:** 「素通し」にするのは http / https の URL だけに絞る。上の「URL パース失敗時も素通し」は、次のとおりに置き換える。
+**2026-12-01 の追記（決定者 itai）:** 「素通し」にするのは https の URL だけに絞る。上の「URL パース失敗時も素通し」は、次のとおりに置き換える。
 
-- S3 と判定できない http / https の URL は、今までどおりそのまま開かせる。S3 の URL の判定の途中で失敗した https（パーセントエンコードが壊れた旧 URL など）も同じ
-- http / https 以外（`javascript:`・`data:` など）と、URL として読めない文字列は、リンクにしない（`safeExternalHref`）。保存済みの `sourceUri` がそのまま `<a href>` になるため
+- S3 と判定できない https の URL は、今までどおりそのまま開かせる。S3 の URL の判定の途中で失敗した https（パーセントエンコードが壊れた旧 URL など）も同じ
+- https 以外（`http:`・`javascript:`・`data:` など）と、URL として読めない文字列は、リンクにしない（`safeExternalHref`）。保存済みの `sourceUri` がそのまま `<a href>` になるため
+- `http:` も通さない理由: 資料の置き場所は S3（中継ページ `/doc` 経由）と e-Gov（https）だけで、暗号化されない http のリンクを開かせる理由が無い。サーバー側の法令の検査（`_is_egov_source_url`）も https だけを通す
 - 法令の `lawCitation.sourceUrl` も同じ検査に通す
 
 ## 4. 期限切れプリサイン URL への直接アクセス時の想定挙動

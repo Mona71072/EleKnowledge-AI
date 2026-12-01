@@ -72,7 +72,7 @@ function s3UriFromHttpsUrl(url: string): string | null {
  * 判定できれば bucket/key を `s3://` URI に逆変換して同じ中継ページに流す。
  * 保存済み URL は期限切れで AccessDenied になっていたが、都度発行に乗せ替えることで
  * 過去履歴の引用が復活し、DynamoDB に残る発行済み URL が流出しても意味を持たなくなる。
- * S3 と判定できない http(s) URL のみ従来どおりそのまま開かせる。それ以外（javascript: など）はリンクにしない。
+ * S3 と判定できない https の URL のみ従来どおりそのまま開かせる。それ以外（http: / javascript: など）はリンクにしない。
  */
 export function documentHref(sourceUri: string | undefined | null, ctx?: DocumentOpenContext): string | undefined {
   if (!sourceUri) return undefined;
