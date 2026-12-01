@@ -105,18 +105,28 @@ function textAfterName(next) {
 }
 
 /**
- * 同じ名前に当たる資料の中から、リンクにする相手を選ぶ。選べないときは undefined（リンクにしない。誤ったリンクを作らない）。
+ * 条文を決められないときの行き先。候補がすべて同じ法令（条文の位置を外した URL が同じ）なら、その法令全体の URL を返す
+ * （設計書 8.5「条文箇所を特定できないときは法令へのリンクまでに留める」と同じ考え方。itai 決定 2026-12-01）。
+ */
+function lawTopOf(candidates) {
+  const tops = new Set(candidates.map((candidate) => candidate.href.replace(/#.*$/u, '')));
+  return tops.size === 1 ? { lawTop: [...tops][0] } : undefined;
+}
+
+/**
+ * 同じ名前に当たる資料の中から、リンクにする相手を選ぶ。戻り値は、資料（条文まで決まった）、`{ lawTop }`（条文は決められないが
+ * 法令は分かるので、法令全体の URL）、undefined（リンクにしない）のどれか。別の条文へのリンクは作らない。
  * - 名前の後ろに「施行令」などが続くときは、別の法令の名前なのでリンクにしない。
  * - 条文（`provision`）を持つ資料が無い名前は、今までどおり先に渡された資料。
- * - 資料名そのものが条文で終わるときは、名前で相手が決まっている。枝番が続く別の条文でないことだけを見る。
- * - 名前の後ろに条文が書かれていれば、その条文の資料。返した資料に無い条文ならリンクにしない。
- * - 条文が書かれていなければ、リンク先が 1 つに決まるときだけリンクにする。
+ * - 資料名そのものが条文で終わるときは、名前で相手が決まっている。枝番が続く別の条文のときはリンクにしない。
+ * - 名前の後ろに条文が書かれていれば、その条文の資料。返した資料に無い条文なら法令全体。
+ * - 条文が書かれていなければ、リンク先が 1 つに決まるときはその資料、決まらないときは法令全体。
  */
 function pickTarget(candidates, name, whole, afterName) {
   const next = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH).replace(BOLD_MARK, '');
   if (LAW_NAME_CONTINUES.test(next)) return undefined;
   if (!candidates.some((candidate) => candidate.provision)) return candidates[0];
-  const onlyOneDestination = () => (new Set(candidates.map((candidate) => candidate.href)).size === 1 ? candidates[0] : undefined);
+  const onlyOneDestination = () => (new Set(candidates.map((candidate) => candidate.href)).size === 1 ? candidates[0] : lawTopOf(candidates));
   if (ARTICLE_TAIL.test(normalizeProvision(name))) {
     return ARTICLE_CONTINUES.test(normalizeNumbers(next)) ? undefined : onlyOneDestination();
   }
@@ -128,7 +138,7 @@ function pickTarget(candidates, name, whole, afterName) {
     if (!provision || !following.startsWith(provision) || ARTICLE_CONTINUES.test(following.slice(provision.length))) continue;
     if (!best || provision.length > best.provision.length) best = candidate;
   }
-  return best;
+  return best ?? lawTopOf(candidates);
 }
 
 /** 名前 → その名前で当たる資料の一覧（渡された順）。`extra` は資料ごとに足す値。 */
@@ -180,6 +190,7 @@ export function linkCitedNames(markdown, targets) {
     if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return whole_match;
     const target = pickTarget(targetByName.get(name), name, whole, offset + name.length);
     if (!target) return whole_match;
+    if (target.lawTop) return `[${name}](<${target.lawTop}>)${whole_match.slice(name.length)}`;
     const pageNumber = page ? Number(page) : undefined;
     const pageLink = pageNumber && pageNumber <= MAX_PAGE && !WORD_CHAR.test(after) && target.pageHref
       ? safeHref(target.pageHref(pageNumber))
@@ -243,6 +254,7 @@ export function numberCitedNames(markdown, targets) {
 ）)。「]|[、,・/／][ 　]*(?:${alternatives}))`, 'u');
   const citedByTarget = new Map();
   let namesKept = 0;
+  let lawTopLinked = false;
   const note = (target, page) => {
     let entry = citedByTarget.get(target.targetIndex);
     if (!entry) {
@@ -261,6 +273,11 @@ export function numberCitedNames(markdown, targets) {
     if (WORD_CHAR.test(name.at(-1)) && WORD_CHAR.test(afterName)) return wholeMatch;
     const target = pickTarget(targetByName.get(name), name, whole, offset + name.length);
     if (!target) return wholeMatch;
+    // 条文を決められない法令名は、番号（一覧の 1 行＝1 つの条文を指す）を付けず、法令全体へのリンクにする
+    if (target.lawTop) {
+      lawTopLinked = true;
+      return `[${name}](<${target.lawTop}>)${wholeMatch.slice(name.length)}`;
+    }
     const pageText = plainPage || bracketPage;
     const pageNumber = pageText && !WORD_CHAR.test(after) ? Number(pageText) : undefined;
     const pageLink = pageNumber && pageNumber <= MAX_PAGE && target.pageHref ? safeHref(target.pageHref(pageNumber)) : undefined;
@@ -282,7 +299,7 @@ export function numberCitedNames(markdown, targets) {
   const numbered = markdown.split(CODE_SEGMENT).map((part, index) => (
     index % 2 === 1 ? part : part.split(EXISTING_LINK).map((piece, pieceIndex) => (pieceIndex % 2 === 1 ? piece : numberText(piece))).join('')
   )).join('');
-  if (citedByTarget.size === 0) return empty;
+  if (citedByTarget.size === 0 && !lawTopLinked) return empty;
   const tidy = numbered
     .replace(MARKERS_IN_PARENS, (_all, inner) => inner.trim())
     .replace(MARKER_SEPARATOR, '$1')
