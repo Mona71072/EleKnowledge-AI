@@ -341,7 +341,8 @@ test('法令を改正する別の法令の名前（「…の一部を改正す�
   assert.deepEqual(numberCitedNames(text, TWO_ARTICLES), { markdown: text, cited: [], namesKept: 0 });
   // 種類の前に役所の名前が付く形（内閣府令・国土交通省令）
   const rule = { names: lawCitationNames('昭和三十五年総理府令第六十号 第一条', '道路交通法施行規則', '第一条'), href: 'https://laws.e-gov.go.jp/law/335M50000002060#Mp-At_1', provision: '第一条' };
-  for (const amending of ['道路交通法施行規則の一部を改正する内閣府令の附則を参照。', '道路交通法施行規則の一部を改正する国土交通省令']) {
+  for (const amending of ['道路交通法施行規則の一部を改正する内閣府令の附則を参照。', '道路交通法施行規則の一部を改正する国土交通省令',
+    '道路交通法施行規則の一部を改正する国家公安委員会規則']) {
     assert.equal(linkCitedNames(amending, [rule]), amending);
     assert.deepEqual(numberCitedNames(amending, [rule]), { markdown: amending, cited: [], namesKept: 0 });
   }
@@ -431,6 +432,8 @@ test('「…の一部を改正する」が法令の名前でない普通の文�
     `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>)の一部を改正する必要があります。`);
   assert.equal(linkCitedNames('運用規程.pdfの一部を改正する予定です。', [{ names: ['運用規程.pdf'], href: '/doc?rule' }]),
     '[運用規程.pdf](</doc?rule>)の一部を改正する予定です。');
+  // 後ろに「政令」の字が出てくるだけの文も、法令の名前と読まない
+  assert.equal(linkCitedNames('建築基準法施行令の一部を改正する際は政令を確認します。', TWO_ARTICLES), `${LAW_TOP}の一部を改正する際は政令を確認します。`);
 });
 
 test('番号の印: 文の一部になっている法令名と条文は残して番号を添える。括弧の中の出典は番号だけ', () => {
@@ -439,6 +442,9 @@ test('番号の印: 文の一部になっている法令名と条文は残して
   assert.equal(out('かごの構造を定めています（建築基準法施行令 第百二十九条の四）。'), 'かごの構造を定めています[1]。');
   // 箇条書きの「1)」の閉じ括弧は、出典の開き括弧と相殺しない
   assert.equal(out('1) かごの構造を定めています（建築基準法施行令 第百二十九条の四）。'), '1) かごの構造を定めています[1]。');
+  // 括弧の中でも、文の一部として書かれた法令名と条文は残す
+  assert.equal(out('適用する条文を確認してください（根拠は建築基準法施行令 第百二十九条の四）。'),
+    '適用する条文を確認してください（根拠は建築基準法施行令 第百二十九条の四[1]）。');
 });
 
 test('条文を持たない資料（法令以外）は、同じ名前が複数あっても今までどおり先に渡した資料', () => {
