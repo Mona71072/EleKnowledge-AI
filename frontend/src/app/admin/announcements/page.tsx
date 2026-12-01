@@ -9,8 +9,6 @@ import {
   AnnouncementType,
   Severity,
   AnnouncementStatus,
-  TYPE_META,
-  SEVERITY_META,
   listAllAnnouncements,
   listActiveAnnouncements,
   createAnnouncement,
@@ -19,18 +17,12 @@ import {
   endAnnouncementNow,
   absoluteTime,
 } from '@/lib/announcements';
+import { announcementSeverityMeta, announcementStatusMeta, announcementTypeMeta } from '@/lib/announcement-display.mjs';
 import { ANNOUNCEMENT_TEMPLATES, getTemplate, fillTemplate, templatePlaceholders } from '@/lib/announcement-templates.mjs';
 import { canEndAnnouncementNow, resolveAnnouncementPublishFields } from '@/lib/announcement-publish.mjs';
 import { appendAnnouncementPage, sortActiveAnnouncements } from '@/lib/announcement-list.mjs';
 import { Button } from '@/components/ui/Button';
 import { Loading } from '@/components/ui/Loading';
-
-const STATUS_BADGE: Record<AnnouncementStatus | 'ended', { label: string; className: string; dotClass: string }> = {
-  published: { label: '公開', className: 'text-green-700 bg-green-50 border-green-200', dotClass: 'bg-green-500' },
-  scheduled: { label: '予約', className: 'text-amber-800 bg-amber-50 border-amber-300', dotClass: 'bg-amber-400' },
-  draft: { label: '下書き', className: 'text-gray-600 bg-gray-50 border-gray-200', dotClass: 'bg-gray-400' },
-  ended: { label: '終了', className: 'text-gray-500 bg-gray-50 border-gray-200', dotClass: 'bg-gray-300' },
-};
 
 const inputCls =
   'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors';
@@ -61,11 +53,6 @@ function nowJstLabel(): string {
   return new Date().toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-function statusOf(a: Announcement, now: Date): AnnouncementStatus | 'ended' {
-  if (a.status !== 'draft' && a.endAt && new Date(a.endAt).getTime() < now.getTime()) return 'ended';
-  return a.status;
-}
-
 /**
  * お知らせ管理 v2（設計 docs/design-2026-09-10-dashboard-v2.md §10）。
  * いま表示中 → テンプレート → 一覧 → 編集フォーム。表示終了は削除ではなく endAt を今にする。
@@ -85,9 +72,12 @@ export default function AdminAnnouncementsPage() {
   const [scheduleAt, setScheduleAt] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<Announcement | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | AnnouncementStatus>('all');
   const formRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const deletingRef = useRef(false);
 
   const scrollToForm = () => {
     setTimeout(() => {
@@ -257,15 +247,31 @@ export default function AdminAnnouncementsPage() {
   };
 
   const doDelete = async () => {
-    if (!confirmDelete) return;
+    if (!confirmDelete || deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError(null);
     try {
       await deleteAnnouncement(confirmDelete.announcementId);
       setConfirmDelete(null);
       if (editingId === confirmDelete.announcementId) resetForm();
       await load();
     } catch (e) {
-      setError((e as Error).message);
+      setDeleteError((e as Error).message || '削除に失敗しました');
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
     }
+  };
+
+  const openDeleteConfirmation = (announcement: Announcement) => {
+    if (deletingRef.current) return;
+    setDeleteError(null);
+    setConfirmDelete(announcement);
+  };
+
+  const closeDeleteConfirmation = () => {
+    if (!deletingRef.current) setConfirmDelete(null);
   };
 
   const now = useMemo(() => new Date(), [list]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -328,7 +334,7 @@ export default function AdminAnnouncementsPage() {
             <div className="px-4 py-3 text-sm text-gray-500">表示中の告知はありません</div>
           ) : (
             active.map((a) => {
-              const sev = SEVERITY_META[a.severity];
+              const sev = announcementSeverityMeta(a.severity);
               return (
                 <div key={a.announcementId} className="grid grid-cols-1 md:grid-cols-[auto_1fr_auto_auto] gap-x-3 gap-y-1 items-center px-4 py-2 text-sm">
                   <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${sev.className}`}>
@@ -355,7 +361,7 @@ export default function AdminAnnouncementsPage() {
                         variant="outline"
                         size="sm"
                         title="開始前のメンテナンスは表示終了できません。取りやめる場合は削除してください"
-                        onClick={() => setConfirmDelete(a)}
+                        onClick={() => openDeleteConfirmation(a)}
                       >
                         削除（開始前）
                       </Button>
@@ -375,7 +381,7 @@ export default function AdminAnnouncementsPage() {
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
           {ANNOUNCEMENT_TEMPLATES.map((t) => {
-            const sev = SEVERITY_META[t.severity];
+            const sev = announcementSeverityMeta(t.severity);
             return (
               <div key={t.key} className="rounded-lg border border-gray-200 bg-white p-3.5 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
@@ -386,7 +392,7 @@ export default function AdminAnnouncementsPage() {
                   </span>
                 </div>
                 <div className="text-[11.5px] text-gray-500">
-                  {TYPE_META[t.type].label} · {t.pinned ? '固定' : '固定なし'} · {t.showInChat ? 'ホーム + チャット' : 'ホーム'}
+                  {announcementTypeMeta(t.type).label} · {t.pinned ? '固定' : '固定なし'} · {t.showInChat ? 'ホーム + チャット' : 'ホーム'}
                 </div>
                 <div className="text-xs text-gray-600">開く契機: {t.when}</div>
                 <div className="mt-auto flex justify-end">
@@ -425,8 +431,9 @@ export default function AdminAnnouncementsPage() {
             </thead>
             <tbody className="divide-y divide-gray-100">
               {filtered.map((a) => {
-                const badge = STATUS_BADGE[statusOf(a, now)];
-                const sev = SEVERITY_META[a.severity];
+                const badge = announcementStatusMeta(a.status, a.endAt, now);
+                const type = announcementTypeMeta(a.type);
+                const sev = announcementSeverityMeta(a.severity);
                 return (
                   <tr
                     key={a.announcementId}
@@ -439,7 +446,7 @@ export default function AdminAnnouncementsPage() {
                       </span>
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
-                      {TYPE_META[a.type].icon} {TYPE_META[a.type].label}
+                      {type.icon} {type.label}
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
                       <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${sev.className}`}>
@@ -468,7 +475,7 @@ export default function AdminAnnouncementsPage() {
                       </button>
                       <button
                         className="p-1.5 rounded-md text-gray-400 hover:text-red-600 hover:bg-red-50 transition-colors ml-1"
-                        onClick={() => setConfirmDelete(a)}
+                        onClick={() => openDeleteConfirmation(a)}
                         aria-label="削除"
                         title="削除"
                       >
@@ -667,7 +674,8 @@ export default function AdminAnnouncementsPage() {
           role="dialog"
           aria-modal="true"
           aria-label="削除の確認"
-          onClick={() => setConfirmDelete(null)}
+          aria-busy={deleting}
+          onClick={closeDeleteConfirmation}
         >
           <div className="absolute inset-0 bg-black/40" />
           <div className="relative w-full max-w-md rounded-xl bg-white shadow-xl border border-gray-200 p-6" onClick={(e) => e.stopPropagation()}>
@@ -678,12 +686,17 @@ export default function AdminAnnouncementsPage() {
                 ? '表示だけ止めたい場合は「表示終了」を使ってください。'
                 : '開始前のメンテナンスは表示終了できないため、取りやめる場合は削除します。'}
             </p>
+            {deleteError && (
+              <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 mb-4">
+                削除できませんでした: {deleteError}
+              </p>
+            )}
             <div className="flex justify-end gap-3">
-              <Button variant="ghost" onClick={() => setConfirmDelete(null)}>
+              <Button variant="ghost" onClick={closeDeleteConfirmation} disabled={deleting}>
                 キャンセル
               </Button>
-              <Button variant="danger" onClick={doDelete}>
-                削除する
+              <Button variant="danger" onClick={doDelete} disabled={deleting}>
+                {deleting ? '削除中…' : '削除する'}
               </Button>
             </div>
           </div>

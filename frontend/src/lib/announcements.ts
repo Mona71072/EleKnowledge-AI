@@ -116,39 +116,6 @@ export function deleteAnnouncement(id: string) {
   return request<{ message: string }>(`/admin/announcements/${id}`, { method: 'DELETE' });
 }
 
-// ---- presentation helpers -------------------------------------------------
-
-export const TYPE_META: Record<AnnouncementType, { label: string; icon: string }> = {
-  update: { label: 'アップデート', icon: '✨' },
-  maintenance: { label: 'メンテナンス', icon: '🔧' },
-  notice: { label: 'お知らせ', icon: 'ℹ️' },
-};
-
-// Severity uses icon + label + color (never color alone) — WCAG 1.4.1.
-export const SEVERITY_META: Record<
-  Severity,
-  { label: string; icon: string; className: string; bannerClassName: string }
-> = {
-  info: {
-    label: '情報',
-    icon: 'ℹ️',
-    className: 'text-blue-800 bg-blue-50 border-blue-200',
-    bannerClassName: 'bg-blue-50 border-blue-300 text-blue-900',
-  },
-  warning: {
-    label: '注意',
-    icon: '⚠️',
-    className: 'text-amber-900 bg-amber-50 border-amber-300',
-    bannerClassName: 'bg-amber-50 border-amber-400 text-amber-900',
-  },
-  critical: {
-    label: '重要',
-    icon: '⛔',
-    className: 'text-red-800 bg-red-50 border-red-300',
-    bannerClassName: 'bg-red-50 border-red-400 text-red-900',
-  },
-};
-
 /** Relative time in Japanese ("3日前"), with absolute fallback for the title attr. */
 export function relativeTime(iso: string, now: Date = new Date()): string {
   const then = new Date(iso);

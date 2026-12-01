@@ -2,9 +2,9 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { announcementSeverityMeta } from '@/lib/announcement-display.mjs';
 import {
   Announcement,
-  SEVERITY_META,
   isMaintenanceActive,
   isNoticeActiveInChat,
   absoluteTime,
@@ -26,7 +26,7 @@ export function NoticeBanner({ announcements }: { announcements: Announcement[] 
   return (
     <div className="space-y-px flex-shrink-0">
       {active.map((a) => {
-        const sev = SEVERITY_META[a.severity];
+        const sev = announcementSeverityMeta(a.severity);
         const canDismiss = a.severity !== 'critical';
         return (
           <div key={a.announcementId} role="alert" className={`border-b ${sev.bannerClassName} px-4 py-2`}>
