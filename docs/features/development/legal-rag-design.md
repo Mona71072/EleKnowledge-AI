@@ -438,7 +438,7 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 ### 8.8 条文の出典を API の引用で付ける（既定オフ）
 
-> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）、cfn-lint、検索トレースの保存経路のコード照合（app.py `_trace_reference_text`・retrieval_trace.py `model_input_text` / `enforce_trace_size`）で確認。実モデル・AWS への配備・実画面は未確認。
+> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）、cfn-lint、検索トレースの保存経路のコード照合（app.py `_trace_reference_text`・retrieval_trace.py `model_input_text` / `enforce_trace_size`）と、実モデル（`global.anthropic.claude-sonnet-5`・`invoke_model`・考える設定なし・effort low。合成の条文 4 件・3 問を手元から呼び出し、サーバーが作った本文を画面側の `citation-links.mjs` に通した）で確認。AWS への配備・実画面は未確認。
 
 **ねらい:** 現在の画面は、AI が自由に書いた本文の法令名を後から読んで条文に当てるため、書き方しだいで別の条文に当たる。モデルの書き方に頼らず、「どの文がどの条文に基づくか」を Claude の API の引用（`search_result` ブロックの citations）で受け取り、サーバーがデータどおりの正式な表記で出典を足す。
 
@@ -465,7 +465,9 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 - 画面側の「法令名のリンクを条文で当てる」変更が先に入っていること。入っていないと、足した表記「（法令名 条文）」が法令名だけで当たり、別の条文を開く。
 - `docs/api/rag.md`（production）の応答項目 `references` の記載を共同確認のうえ更新すること。
 
-**未確認のこと:** 実モデルが法令の `search_result` を受け付けて引用を返すか・回答品質（文末の括弧書きを書かないか、coverage=partial の扱い）、入力トークンと応答時間の増え方、AWS への配備、実画面での表示とリンク。
+**実モデルで確かめたこと（2026-12-01、合成の条文 4 件・3 問）:** 法令の `search_result` は受け付けられ、3 問とも引用が返った（引用の区間 2〜4、捨てた引用 0、やり直しなし）。条文を言い換えた文の後ろに「（法令名 条文）」が付き、モデルは文末に出典の括弧書きを重ねて書かなかった。足した表記 10 か所は、画面側の関数ですべてその条文に当たった。従来の経路と比べて、入力トークンは約 1,130 → 約 2,410（約 1,280 増。条文が短い合成データでの値で、大半は引用の仕組みの固定分とみられる）、時間は 1〜3 秒増（8〜11 秒 → 9〜12 秒）。
+
+**未確認のこと:** 実際の長さの条文・件数での入力トークンと応答時間（29 秒の上限への影響）、coverage=partial の参照での回答、やり直しの残り時間のしきい値（10 秒）の妥当性、AWS への配備、実画面での表示とリンク。
 
 ## 9. 更新フロー
 

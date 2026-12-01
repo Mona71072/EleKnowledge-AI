@@ -731,7 +731,8 @@ def _slow_then_check(rag_app, monkeypatch, remaining, mode, kb_results, flag):
     return True, client
 
 
-@pytest.mark.parametrize('remaining,retried', [(60, True), (1, False)])
+# しきい値（CITATION_FALLBACK_MIN_REMAINING_SECONDS = 10 秒）の両側も見る
+@pytest.mark.parametrize('remaining,retried', [(60, True), (12, True), (8, False), (1, False)])
 def test_fallback_needs_enough_remaining_request_time_normal(
         rag_app, monkeypatch, invoke_profile, capsys, remaining, retried):
     done, client = _slow_then_check(

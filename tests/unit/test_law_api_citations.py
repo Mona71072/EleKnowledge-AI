@@ -497,7 +497,8 @@ def test_api_reference_list_keeps_egov_url_in_presigned_mode(rag_app, monkeypatc
                      'citedCount': 2}]
 
 
-@pytest.mark.parametrize('remaining,retried', [(60, True), (1, False)])
+# しきい値（CITATION_FALLBACK_MIN_REMAINING_SECONDS = 10 秒）の両側も見る
+@pytest.mark.parametrize('remaining,retried', [(60, True), (12, True), (8, False), (1, False)])
 def test_law_fallback_needs_enough_remaining_request_time(
         rag_app, monkeypatch, invoke_profile, remaining, retried):
     client = _InvokeClient(fail_cited=True)
