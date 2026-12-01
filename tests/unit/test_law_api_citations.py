@@ -497,12 +497,15 @@ def test_api_reference_list_keeps_egov_url_in_presigned_mode(rag_app, monkeypatc
                      'citedCount': 2}]
 
 
-# しきい値（CITATION_FALLBACK_MIN_REMAINING_SECONDS = 10 秒）の両側も見る
-@pytest.mark.parametrize('remaining,retried', [(60, True), (12, True), (8, False), (1, False)])
+# しきい値（CITATION_FALLBACK_MIN_REMAINING_SECONDS = 10 秒）の両側も見る。時計を止めるので、判定の時点の残り時間は
+# remaining と同じ（ちょうど 10 秒はやり直す）
+@pytest.mark.parametrize('remaining,retried', [(60, True), (10.1, True), (10.0, True), (9.9, False), (1, False)])
 def test_law_fallback_needs_enough_remaining_request_time(
         rag_app, monkeypatch, invoke_profile, remaining, retried):
     client = _InvokeClient(fail_cited=True)
     monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    # 時計を止める（期限を作ってから判定するまでの実行時間に、結果が左右されないように）
+    monkeypatch.setattr(rag_app.time, 'monotonic', lambda: 1000.0)
     deadline = rag_app.time.monotonic() + remaining
     if retried:
         text, _meta = rag_app.generate_response_with_claude(
