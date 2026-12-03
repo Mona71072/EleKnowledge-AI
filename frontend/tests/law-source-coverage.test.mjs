@@ -59,8 +59,8 @@ for (const answerFirst of [true, false]) {
     const full = render(lawDoc({ referenceCoverage: 'full', referenceCoverageReason: 'complete' }), answerFirst);
     const partial = render(lawDoc({ referenceCoverage: 'partial', referenceCoverageReason: 'time_budget' }), answerFirst);
     assert.notEqual(full, partial);
-    assert.ok(full.includes('条文の全文を参照') && !full.includes('条文の一部を参照'));
-    assert.ok(partial.includes('条文の一部を参照') && !partial.includes('条文の全文を参照'));
+    assert.ok(full.includes('全文を参照') && !full.includes('一部を参照'));
+    assert.ok(partial.includes('一部を参照') && !partial.includes('全文を参照'));
     // 一部のときは、全文を e-Gov で確かめるよう添える（色だけで区別しない）
     assert.ok(partial.includes('全文は e-Gov で確認してください'));
     // 診断用の理由は画面に出さない
@@ -71,18 +71,23 @@ for (const answerFirst of [true, false]) {
 
   test(`${view}: 印の項目が無い出典・法令でない資料には何も出さない`, () => {
     const none = render(lawDoc(), answerFirst);
-    assert.ok(!none.includes('条文の全文を参照') && !none.includes('条文の一部を参照'));
+    assert.ok(!none.includes('全文を参照') && !none.includes('一部を参照'));
     const material = render({
       documentName: '据付要領書.pdf', sourceUri: 's3://example/据付要領書.pdf', category: 'C資料', relevance: 0.7,
       referenceCoverage: 'full',
     }, answerFirst);
-    assert.ok(!material.includes('条文の全文を参照') && !material.includes('条文の一部を参照'));
+    assert.ok(!material.includes('全文を参照') && !material.includes('一部を参照'));
   });
 }
 
 test('印の文言は full と partial だけに出し、知らない値には出さない', () => {
-  assert.equal(lawCoverageNote(lawDoc({ referenceCoverage: 'full' })).label, '条文の全文を参照');
-  assert.equal(lawCoverageNote(lawDoc({ referenceCoverage: 'partial' })).label, '条文の一部を参照');
+  assert.equal(lawCoverageNote(lawDoc({ referenceCoverage: 'full' })).label, '全文を参照');
+  assert.equal(lawCoverageNote(lawDoc({ referenceCoverage: 'partial' })).label, '一部を参照');
+  // 出典は回答より先に出る（ストリームの sources）ので「回答に使った」と書かない。別表の出典もあるので「条文」とも書かない
+  for (const coverage of ['full', 'partial']) {
+    const note = lawCoverageNote(lawDoc({ referenceCoverage: coverage }));
+    assert.ok(!/回答|条文/u.test(`${note.label}${note.title}`), coverage);
+  }
   assert.equal(lawCoverageNote(lawDoc({ referenceCoverage: 'other' })), null);
   assert.equal(lawCoverageNote(lawDoc()), null);
   assert.equal(lawCoverageNote({ referenceCoverage: 'full' }), null);

@@ -71,7 +71,7 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 - `provisionReference`は特定できる場合だけ付く。範囲指定や附則等で直接リンクを保証できない場合は法令全体へのリンクを使い、推定アンカーを作らない。
 - `referenceCoverage` / `referenceCoverageReason`は参照補完処理の結果がある場合だけ付く。`full` / `partial`は取得した参照本文の範囲であり、法令全体の網羅や法的正確性の認定ではない。reasonは診断値として扱う。
 - UIは法令名・法令番号・特定できた条文・施行日・e-Govリンクを表示する。加工事実と主体（Ele-Knowledge）の表示は設計書 §8.2を参照する。
-- チャット画面の参考資料の行（`SourceDocumentList`）は、`referenceCoverage` が `full` なら「条文の全文を参照」、`partial` なら「条文の一部を参照」と施行日の横に出し、一部のときは e-Gov で全文を確かめるよう補足（title）を添える。値が無い・それ以外の値・法令でない資料には何も出さず、`referenceCoverageReason` は画面に出さない。ストリームの `sources`・同期の応答・履歴は同じ `sourceDocuments` から同じ行を描く（2026-12-03。`frontend/tests/law-source-coverage.test.mjs` で照合。実画面は未確認）。
+- チャット画面の参考資料の行（`SourceDocumentList`）は、`referenceCoverage` が `full` なら「全文を参照」、`partial` なら「一部を参照」と施行日の横に出し、一部のときは e-Gov で全文を確かめるよう補足（title）を添える。値が無い・それ以外の値・法令でない資料には何も出さず、`referenceCoverageReason` は画面に出さない。ストリームの `sources`・同期の応答・履歴は同じ `sourceDocuments` から同じ行を描く（2026-12-03。`frontend/tests/law-source-coverage.test.mjs` で照合。実画面は未確認）。
 - 施行日前後の版選択、対象外質問の案内、適用判断の品質はコード照合だけで確認済みにせず、受入確認で検証する。
 
 ## POST /rag/query/stream（法令モード）

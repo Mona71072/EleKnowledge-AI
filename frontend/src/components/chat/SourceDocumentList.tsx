@@ -21,25 +21,26 @@ export interface SourceDocumentItem {
     effectiveDate: string;
     sourceUrl: string;
   };
-  /** 法令の出典だけ: 回答の作成に条文の全文を使ったか（full）、検索で当たった部分だけか（partial） */
+  /** 法令の出典だけ: 参照として本文の全文を取得したか（full）、検索で当たった部分だけか（partial） */
   referenceCoverage?: string;
   referenceCoverageReason?: string;
 }
 
 /**
  * 法令の出典の行に添える「全文／一部」の印（設計 2026-11-20 rag-streaming 10.3）。
- * 回答の作成に使った条文の範囲であり、法令全体の網羅や法的な正しさの認定ではない（docs/api/legal-chat.md）。
+ * 取得した参照本文の範囲であり、法令全体の網羅や法的な正しさの認定ではない（docs/api/legal-chat.md）。
+ * 出典は回答より先に出る（ストリームの sources）ので、「回答に使った」とは書かない。別表の出典もあるので「条文」とも書かない。
  * 法令でない資料と、値の無い・知らない値の出典には何も出さない。
  */
 export function lawCoverageNote(doc: Pick<SourceDocumentItem, 'lawCitation' | 'referenceCoverage'>) {
   if (!doc.lawCitation) return null;
   if (doc.referenceCoverage === 'full') {
-    return { label: '条文の全文を参照', title: '回答の作成に、この条文の全文を使いました' };
+    return { label: '全文を参照', title: 'この出典は、本文の全文を取得して参照しています' };
   }
   if (doc.referenceCoverage === 'partial') {
     return {
-      label: '条文の一部を参照',
-      title: '回答の作成に使ったのは、この条文のうち検索で当たった部分だけです。全文は e-Gov で確認してください',
+      label: '一部を参照',
+      title: 'この出典は、検索で当たった部分だけを取得して参照しています。全文は e-Gov で確認してください',
     };
   }
   return null;
