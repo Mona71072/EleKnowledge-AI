@@ -112,9 +112,10 @@ def test_model_timeout_exception_is_treated_as_timeout(rag_app, gen):
 
 def test_read_timeout_follows_the_remaining_time(rag_app, gen):
     gen["client"] = _Client([None])
-    rag_app.invoke_generation_within_deadline(time.monotonic() + 12.5, rag_app.BEDROCK_MODEL_ID, "s",
+    rag_app.invoke_generation_within_deadline(time.monotonic() + 12.9, rag_app.BEDROCK_MODEL_ID, "s",
                                               [{"role": "user", "content": "q"}])
-    assert gen["timeouts"] == [12]
+    # 残り 12.9 秒から接続の期限 2 秒と余裕 0.5 秒を引き、整数秒に切り捨てた 10 秒
+    assert gen["timeouts"] == [10]
     gen["client"] = _Client([None])
     rag_app.invoke_generation_within_deadline(None, rag_app.BEDROCK_MODEL_ID, "s",
                                               [{"role": "user", "content": "q"}])
@@ -175,7 +176,7 @@ def test_log_lines_omit_request_id_when_the_caller_has_none(rag_app, gen, capsys
     with pytest.raises(rag_app.GenerationTimeoutError):
         rag_app.invoke_generation_within_deadline(time.monotonic() + 20, "m", "s", [])
     line = _json_lines(capsys.readouterr().out)[-1]
-    assert "requestId" not in line and line["readTimeoutSeconds"] == 19
+    assert "requestId" not in line and line["readTimeoutSeconds"] == 17
 
 
 def test_retries_stop_at_the_attempt_limit(rag_app, monkeypatch, gen):
@@ -313,18 +314,98 @@ def test_handler_passes_the_generation_deadline_to_generation(rag_app, monkeypat
     assert seen["deadline"] <= time.monotonic() + rag_app.RESPONSE_TIME_BUDGET_SECONDS + 2
 
 
-def test_generation_deadline_defaults_to_the_response_budget_and_rejects_29_or_more(load_rag_module, monkeypatch):
-    import sys
+def test_generation_deadline_defaults_to_the_response_budget(load_rag_module, monkeypatch):
     from unittest.mock import patch
     monkeypatch.delenv("GENERATION_DEADLINE_SECONDS", raising=False)
     monkeypatch.setenv("RESPONSE_TIME_BUDGET_SECONDS", "24")
     with patch("boto3.client"), patch("boto3.resource"):
         mod = load_rag_module("rag_app_generation_deadline_default", "app.py")
     assert mod.GENERATION_DEADLINE_SECONDS == 24
-    monkeypatch.setenv("GENERATION_DEADLINE_SECONDS", "29")
-    with patch("boto3.client"), patch("boto3.resource"), pytest.raises(ValueError):
-        load_rag_module("rag_app_generation_deadline_invalid", "app.py")
-    sys.modules.pop("rag_app_generation_deadline_invalid", None)
+
+
+@pytest.mark.parametrize("value, accepted", [
+    ("3.49", False), ("3.5", True),      # 下限 = 接続 2 + 余裕 0.5 + 読み取り 1
+    ("28.5", True), ("28.51", False),    # 上限 = 29 - 503 を返す余裕 0.5
+    ("29", False), ("0.5", False),
+])
+def test_generation_deadline_bounds(load_rag_module, monkeypatch, value, accepted):
+    import sys
+    from unittest.mock import patch
+    monkeypatch.setenv("GENERATION_DEADLINE_SECONDS", value)
+    name = f"rag_app_generation_deadline_{value.replace('.', '_')}"
+    try:
+        with patch("boto3.client"), patch("boto3.resource"):
+            if accepted:
+                assert load_rag_module(name, "app.py").GENERATION_DEADLINE_SECONDS == float(value)
+            else:
+                with pytest.raises(ValueError):
+                    load_rag_module(name, "app.py")
+    finally:
+        if not accepted:
+            sys.modules.pop(name, None)
+
+
+class _FakeClock:
+    def __init__(self, now):
+        self.now = now
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.mark.parametrize("remaining", [3.5, 3.51, 4.49, 7.99, 10.0, 22.5, 24.4, 28.5])
+def test_call_returns_by_the_deadline_even_when_connect_takes_its_full_limit(rag_app, monkeypatch, remaining):
+    """接続に上限いっぱい・読み取りも期限いっぱいかかっても、呼び出しは deadline までに戻る。"""
+    clock = _FakeClock(1000.0)
+    monkeypatch.setattr(rag_app, "time", clock)
+    seen = []
+
+    def factory(read_timeout):
+        seen.append(read_timeout)
+
+        class Client:
+            def converse(self, **_kwargs):
+                clock.now += rag_app.SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS + read_timeout
+                raise _read_timeout()
+
+            invoke_model = converse
+
+        return Client()
+
+    monkeypatch.setattr(rag_app, "_sync_generation_client", factory)
+    deadline = clock.now + remaining
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app.invoke_generation_within_deadline(deadline, rag_app.BEDROCK_MODEL_ID, "s",
+                                                  [{"role": "user", "content": "q"}])
+    assert len(seen) == 1 and seen[0] >= 1
+    assert clock.now <= deadline - rag_app.GENERATION_RETURN_MARGIN_SECONDS
+
+
+def test_reported_case_returns_before_29_seconds(rag_app, monkeypatch):
+    """Codex の再現条件（生成の前の処理 4.1 秒・接続 1.9 秒・応答なし）を、設定できる最大の期限で。"""
+    clock = _FakeClock(0.0)
+    monkeypatch.setattr(rag_app, "time", clock)
+
+    def factory(read_timeout):
+        class Client:
+            def converse(self, **_kwargs):
+                clock.now += 1.9 + read_timeout
+                raise _read_timeout()
+
+            invoke_model = converse
+
+        return Client()
+
+    monkeypatch.setattr(rag_app, "_sync_generation_client", factory)
+    deadline = rag_app.GENERATION_DEADLINE_MAX_SECONDS
+    clock.now = 4.1
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app.invoke_generation_within_deadline(deadline, rag_app.BEDROCK_MODEL_ID, "s",
+                                                  [{"role": "user", "content": "q"}])
+    assert clock.now <= 29 - rag_app.GENERATION_RETURN_MARGIN_SECONDS
 
 
 # ------------------------------------------------------------------ ストリーミング（PR #250）と合わせた時

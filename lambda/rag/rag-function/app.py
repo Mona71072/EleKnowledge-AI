@@ -274,14 +274,26 @@ SYNC_GENERATION_MAX_ATTEMPTS = 1 + int(os.environ.get('BEDROCK_MAX_ATTEMPTS', '4
 GENERATION_RETRY_MIN_REMAINING_SECONDS = float(
     os.environ.get('GENERATION_RETRY_MIN_REMAINING_SECONDS', '10')
 )
-# 生成が終わっていなければならない時刻（受付からの秒）。既定は応答予算（RESPONSE_TIME_BUDGET_SECONDS、
-# 既定 26 秒）と同じで、API Gateway の 29 秒までに保存・応答と、受付前の時間（コールドスタート等）を残す。
+# 生成の呼び出しが必ず戻る時刻（受付からの秒。成功でも時間切れでも）。読み取りの期限は、ここまでの残りから
+# 接続の期限（SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS）と戻ってからの余裕を引いて決めるので、接続に上限
+# いっぱいかかっても、この時刻を超えて戻らない。
+# 戻ってから 503 を組み立てて返すまでの余裕（例外の処理・ログ 2 行・JSON。実測ではミリ秒単位）。
+GENERATION_RETURN_MARGIN_SECONDS = 0.5
+# 既定は応答予算（RESPONSE_TIME_BUDGET_SECONDS、既定 26 秒）と同じで、成功の時の保存・応答と、受付前の時間
+# （コールドスタート等。started_at には入らない）を API Gateway の 29 秒までに残す。
 # 26〜29 秒で終わっていた回答（2026-12-03 時点の共有 dev の直近 30 日で 171 件中 13 件）を通すかは itai が決めるため、
-# 値は変えずに変えられる形にだけしておく。29 秒以上は API Gateway に必ず切られるので受け付けない。
+# 値は変えずに変えられる形にだけしておく。
+# 上限: 時間切れの 503 も 29 秒までに返すため、29 秒から 503 を返す余裕を引いた値まで。
+GENERATION_DEADLINE_MAX_SECONDS = 29 - GENERATION_RETURN_MARGIN_SECONDS
+# 下限: 接続の期限・戻ってからの余裕・読み取り 1 秒（読み取りの期限は整数秒）を取れなければ、生成を一度も
+# 呼べず、生成が要る質問がすべて 503 になる。
+GENERATION_DEADLINE_MIN_SECONDS = SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS + GENERATION_RETURN_MARGIN_SECONDS + 1
 GENERATION_DEADLINE_SECONDS = float(os.environ.get(
     'GENERATION_DEADLINE_SECONDS', os.environ.get('RESPONSE_TIME_BUDGET_SECONDS', '26')))
-if not 0 < GENERATION_DEADLINE_SECONDS < 29:
-    raise ValueError('GENERATION_DEADLINE_SECONDS must be between 0 and 29')
+if not GENERATION_DEADLINE_MIN_SECONDS <= GENERATION_DEADLINE_SECONDS <= GENERATION_DEADLINE_MAX_SECONDS:
+    raise ValueError(
+        f'GENERATION_DEADLINE_SECONDS must be between {GENERATION_DEADLINE_MIN_SECONDS} '
+        f'and {GENERATION_DEADLINE_MAX_SECONDS}')
 
 
 @functools.lru_cache(maxsize=None)
@@ -399,7 +411,8 @@ def invoke_generation_within_deadline(deadline, model_id: str, system_prompt: st
                                       invoke=None, request_id: str = None, **kwargs) -> tuple:
     """同期の回答の生成。読み取りの時間切れではやり直さず GenerationTimeoutError を出す。
 
-    deadline（time.monotonic() 基準）までの残りを読み取りの期限にする（上限は BEDROCK_READ_TIMEOUT）。
+    deadline（time.monotonic() 基準）は、この呼び出しが必ず戻る時刻。読み取りの期限は、残りから接続の期限と
+    戻ってからの余裕を引いた整数秒（上限は BEDROCK_READ_TIMEOUT）。
     スロットリング・一時的な 5xx・接続の失敗は、待った後の残りが GENERATION_RETRY_MIN_REMAINING_SECONDS
     以上ある時だけやり直す。deadline が None なら読み取りの期限は BEDROCK_READ_TIMEOUT。
     invoke は invoke_generation と同じ形の生成関数（API の引用の経路などを同じ規則で呼ぶため）。
@@ -419,7 +432,10 @@ def invoke_generation_within_deadline(deadline, model_id: str, system_prompt: st
         attempt += 1
         read_timeout = SYNC_GENERATION_READ_TIMEOUT_SECONDS
         if deadline is not None:
-            read_timeout = min(read_timeout, int(deadline - time.monotonic()))
+            # 接続に上限いっぱいかかっても、deadline を超えて戻らないように引く
+            usable = (deadline - time.monotonic() - SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS
+                      - GENERATION_RETURN_MARGIN_SECONDS)
+            read_timeout = min(read_timeout, int(usable))
         if read_timeout < 1:
             log('generation_timeout', call_name, attempt, started,
                 cause='no_time_left', retried=False, readTimeoutSeconds=None)
