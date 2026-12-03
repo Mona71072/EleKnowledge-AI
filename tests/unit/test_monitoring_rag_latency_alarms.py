@@ -3,6 +3,10 @@
 - p90 は、質問の 1 行（rag_request の latencyMs）から計算する。Lambda の Duration は、同じ関数で動く
   見出しの生成（短い非同期の実行）が混ざって低く出る
 - 25 秒超えは P2。実際に失敗した時（29 秒超えの 504）は P1-rag-api-5xx が鳴る
+
+2026-12-03 の見直し（共有 dev の 30 日の実ログで再現）:
+- 1 件の遅い質問では鳴らさない。「5 分ごとの p90 が 20 秒超」の 5 分が、直近 1 時間に 3 つ以上で鳴らす
+- 25 秒超えの最大値のアラームは外す（1 件ごとに鳴り、p90 と 2 本そろって鳴っていた。失敗は P1-rag-api-5xx）
 """
 import pytest
 
@@ -42,21 +46,31 @@ def test_p90_alarm_uses_the_request_metric_not_the_lambda_duration(resources):
     assert _sub(props["Namespace"]) == LATENCY_NAMESPACE
     assert props["MetricName"] == "RequestLatencyMs"
     assert "Dimensions" not in props  # ログから作る数字には次元が無い
-    assert (props["ExtendedStatistic"], props["Period"], props["EvaluationPeriods"]) == ("p90", 900, 1)
+    assert props["ExtendedStatistic"] == "p90"
     assert props["Threshold"] == "RagDurationP90ThresholdMs"
     assert props["TreatMissingData"] == "notBreaching"
 
 
-def test_the_25_second_alarm_is_an_early_warning_and_real_failures_stay_p1(resources):
-    props = resources["RagDurationMaxAlarm"]["Properties"]
-    assert _sub(props["AlarmName"]) == "${ProjectName}-${Environment}-P2-rag-duration-max"
-    # 最大値も質問の 1 行から数える（Lambda の Duration は見出し生成の実行を含む。2026-11-24 mona の指摘）。
-    # 行を出せずに制限時間で切れた実行はここでは拾わない。その時は P1-rag-api-5xx が鳴る
-    assert _sub(props["Namespace"]) == LATENCY_NAMESPACE
-    assert (props["MetricName"], props["Statistic"]) == ("RequestLatencyMs", "Maximum")
-    assert "Dimensions" not in props
-    assert props["Threshold"] == "RagDurationMaxThresholdMs"
-    assert "P1-rag-api-5xx" in props["AlarmDescription"]
+def test_p90_alarm_needs_slowness_that_lasts_not_one_slow_question(resources):
+    """5 分ごとの p90 が超えた 5 分が、直近 1 時間（12 区切り）に 3 つ以上で鳴る。
+
+    15 分に 1〜2 件しか質問が無いと p90 は最大値と同じになり、間が空いた後の 1 問目だけで鳴っていた
+    （共有 dev の 30 日でアラーム 29 回。この条件の再現では 2 回で、遅い質問が 1 時間に 3 件以上続いた 2 回は両方捕まえる）。
+    """
+    props = resources["RagDurationP90Alarm"]["Properties"]
+    assert (props["Period"], props["EvaluationPeriods"], props["DatapointsToAlarm"]) == (300, 12, 3)
+    assert props["Period"] * props["EvaluationPeriods"] == 3600
+    assert "1 件の遅い質問では鳴らない" in props["AlarmDescription"]
+
+
+def test_no_single_request_alarm_remains_and_real_failures_stay_p1(resources):
+    # 25 秒超えの最大値のアラームは外した。1 件ごとに鳴り、p90 と 2 本そろって鳴っていた
+    assert "RagDurationMaxAlarm" not in resources
+    rag_latency_alarms = [name for name, body in resources.items()
+                          if body["Type"] == "AWS::CloudWatch::Alarm"
+                          and body["Properties"].get("MetricName") == "RequestLatencyMs"]
+    assert rag_latency_alarms == ["RagDurationP90Alarm"]
+    assert "P1-rag-api-5xx" in resources["RagDurationP90Alarm"]["Properties"]["AlarmDescription"]
     # 実際に失敗した時の即時対応のアラームは残っている
     failure = resources["RagApi5xxAlarm"]["Properties"]
     assert _sub(failure["AlarmName"]) == "${ProjectName}-${Environment}-P1-rag-api-5xx"
@@ -67,16 +81,15 @@ def test_the_25_second_alarm_is_an_early_warning_and_real_failures_stay_p1(resou
 
 
 def test_latency_metric_is_separated_by_environment(resources):
-    """フィルターと 2 つのアラームが、環境を含む同じ名前空間・同じ名前を使う。
+    """フィルターとアラームが、環境を含む同じ名前空間・同じ名前を使う。
 
     どれか 1 つでもずれると、アラームは値の入らない時系列を見て鳴らなくなる。
     """
     metric = resources["RagRequestLatencyFilter"]["Properties"]["MetricTransformations"][0]
     written = (_sub(metric["MetricNamespace"]), metric["MetricName"])
     assert "${Environment}" in written[0]
-    for name in ("RagDurationP90Alarm", "RagDurationMaxAlarm"):
-        props = resources[name]["Properties"]
-        assert (_sub(props["Namespace"]), props["MetricName"]) == written
+    props = resources["RagDurationP90Alarm"]["Properties"]
+    assert (_sub(props["Namespace"]), props["MetricName"]) == written
     # 同じ名前の数字を、環境の入らない名前空間に書くフィルターが残っていない
     for body in resources.values():
         if body["Type"] != "AWS::Logs::MetricFilter":
@@ -96,8 +109,7 @@ def test_the_saved_query_shows_the_same_rows_the_alarms_count(resources):
                       "latencyMs >= 0"):
         assert condition in text
     assert "sort latencyMs desc" in text
-    for name in ("RagDurationP90Alarm", "RagDurationMaxAlarm"):
-        assert "rag-request-latency" in resources[name]["Properties"]["AlarmDescription"]
+    assert "rag-request-latency" in resources["RagDurationP90Alarm"]["Properties"]["AlarmDescription"]
 
 
 def test_latency_filter_matches_what_the_rag_function_logs():

@@ -9,7 +9,12 @@ Description: >-
 # 運用メモ
 # - アラーム名がそのまま通知メールの件名になる（例: ALARM: "EleKnowledge-dev-P1-rag-api-5xx" in Asia Pacific (Tokyo)）
 #   P1 = 利用者影響あり・即時対応（5XX / スロットル / エラー行 / アーカイブ失敗）
-#   P2 = 翌営業日対応（4XX 急増 / 遅延（25 秒超え・p90）/ 集計・予約公開・スケジュール失敗 / DynamoDB スロットル）
+#   P2 = 翌営業日対応（4XX 急増 / 遅延が続く（p90）/ 集計・予約公開・スケジュール失敗 / DynamoDB スロットル）
+# - 復旧（OK）の通知は P1 だけに付ける。P2 は ALARM だけを通知する（2026-12-03。共有 dev の 30 日の通知 134 通のうち 67 通が復旧で、
+#   P2 の復旧 33 通のうち 32 通は遅延の P2 だった。P2 は翌営業日に見るので、復旧はアラーム一覧で分かれば足りる）。
+#   tests/unit/test_monitoring_alarm_notifications.py が P1 / P2 の付け方を確かめる
+# - 1 件の遅い質問で鳴らさない。件数の少ない時間帯の p90 は最大値と同じになるので、遅延の p90 は
+#   「5 分ごとの p90 がしきい値超えの 5 分が、直近 1 時間に 3 つ以上」で鳴らす（同期・ストリーミングとも）
 #   件名を自由に整形するには SNS → Lambda → メール送信の中継が必要（後続）
 # - 通知先メールは AlertEmailPrimary / AlertEmailSecondary パラメータで
 #   デプロイ時に渡す（リポジトリには書かない。AGENTS.md「共有ルールと個人設定の境界」）
@@ -131,10 +136,7 @@ Parameters:
   RagDurationP90ThresholdMs:
     Type: Number
     Default: 20000
-    Description: p90 Lambda duration over 15 minutes (API Gateway integration timeout is 29s)
-  RagDurationMaxThresholdMs:
-    Type: Number
-    Default: 25000
+    Description: p90 of synchronous answer latency per 5 minutes (rag_request latencyMs); the alarm needs 3 such 5-minute periods within 1 hour (API Gateway integration timeout is 29s)
   RagStreamDurationMaxThresholdMs:
     Type: Number
     Default: 100000
@@ -142,11 +144,11 @@ Parameters:
   RagStreamDurationP90ThresholdMs:
     Type: Number
     Default: 20000
-    Description: p90 rag-stream duration over 15 minutes (measured p90 was 14.6s over 30 questions, 2026-11-20)
+    Description: p90 rag-stream duration per 5 minutes; the alarm needs 3 such 5-minute periods within 1 hour (measured p90 was 14.6s over 30 questions, 2026-11-20)
   RagStreamFirstTextP90ThresholdMs:
     Type: Number
     Default: 10000
-    Description: p90 time to the first answer text over 15 minutes (measured about 0.5-1.5s; a cold KB search takes about 17s)
+    Description: p90 time to the first answer text per 5 minutes; the alarm needs 3 such 5-minute periods within 1 hour (measured about 0.5-1.5s; a cold KB search takes about 17s)
   KbZeroHitWarningThreshold:
     Type: Number
     Default: 1
@@ -398,7 +400,6 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   ChatApi4xxSpikeAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -422,7 +423,6 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   AuthApi4xxSpikeAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -446,7 +446,6 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # ------------------------------------------------------------------
   # Lambda Throttles（同時実行上限）
@@ -548,7 +547,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   ArchiveErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -596,15 +594,21 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # ------------------------------------------------------------------
   # RAG レイテンシ（API Gateway 統合タイムアウト 29 秒の手前で検知）
   # 2026-11-24 の見直し（14 日の実測: 質問 73 件のうち 25 秒超 11 件・29 秒超 3 件、25 秒のアラームは 11 回）:
   # - p90 は、質問の 1 行（rag_request の latencyMs）から計算する。Lambda の Duration は、同じ関数で動く
   #   見出しの生成（短い非同期の実行）が混ざり、実際より低く出ていた（実行 167 回に対し質問 73 件）
-  # - 25 秒超えは P2 にする。実際に失敗した時（29 秒超えの 504）は P1-rag-api-5xx が鳴るので、
-  #   25 秒は「近づいた」の早期警告。即時対応の扱いにはしない
+  # 2026-12-03 の見直し（共有 dev の 30 日の実ログで再現。質問 171 件・20 秒超 34 件・29 秒超 8 件）:
+  # - 1 件の遅い質問では鳴らさない。15 分の p90 は、15 分に 1〜2 件しか質問が無いと最大値と同じになり、
+  #   間が空いた後の 1 問目（KB 検索 14〜17 秒）だけで鳴っていた（30 日のアラームの履歴で p90 が 29 回・25 秒超えが 24 回）
+  # - 「5 分ごとの p90 が 20 秒超」の 5 分が、直近 1 時間（12 区切り）に 3 つ以上で鳴らす（再現で 30 日に 2 回。
+  #   遅い質問が 1 時間に 3 件以上続いた 2 回を、2 回とも捕まえる）。質問が多い時間帯は p90 なので 1 件では超えない
+  # - 25 秒超えの最大値のアラーム（RagDurationMaxAlarm）は外す。1 件ごとに鳴るのが役目で、上の条件と重なり、
+  #   遅い質問 1 件で p90 と合わせて 2 本・復旧を含めメール 4 通になっていた。実際の失敗（504）は P1-rag-api-5xx が鳴る
+  #   （30 日に P1-rag-api-5xx は 9 回鳴り、9 回とも latencyMs が 27 秒以上の質問と同じ時刻。27〜28 秒でも 504 になっており、
+  #   25 秒の予告は 2〜3 秒しか先行しない）
   # ------------------------------------------------------------------
   # 回答を返した質問（200）と、失敗した質問（500 以上）の時間。入力の誤りなどの 4xx は速いので入れない。
   # 経路は POST /rag/query に限る。同じ関数に別の POST の経路が足されても、その行が混ざって p90 が下がらないようにする
@@ -612,7 +616,7 @@ Resources:
   # DefaultValue は置かない（0 を混ぜると p90 が下がる）。
   # 名前空間には環境を入れる。ログから作る数字には次元が無いので、同じアカウント・リージョンに dev と prd を
   # 既定の ProjectName のまま配備すると、名前空間が同じだと両方の値が 1 本の時系列に混ざる（2026-11-25 mona の指摘）。
-  # フィルターと 2 つのアラームで同じ名前空間を使うこと。
+  # フィルターとアラームで同じ名前空間を使うこと。
   RagRequestLatencyFilter:
     Type: AWS::Logs::MetricFilter
     Properties:
@@ -635,41 +639,18 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-duration-p90
-      AlarmDescription: "同期の回答（POST /rag/query）の時間の p90（15 分間、rag_request 行の latencyMs）が長い（Bedrock / KB の遅延傾向） → 最初に見る場所: ランブック §5.2 / 保存クエリ rag-request-latency（このアラームと同じ行を遅い順に出す）、Bedrock メトリクス InvocationLatency"
+      AlarmDescription: "同期の回答（POST /rag/query）の遅い状態が続いている: 5 分ごとの p90（rag_request 行の latencyMs）が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上。1 件の遅い質問では鳴らない。実際の失敗（504）は P1-rag-api-5xx → 最初に見る場所: ランブック §5.2 / 保存クエリ rag-request-latency（このアラームと同じ行を遅い順に出す）、Bedrock メトリクス InvocationLatency。続くなら §7 の代替モデルへ"
       Namespace: !Sub ${ProjectName}/${Environment}/Rag
       MetricName: RequestLatencyMs
       ExtendedStatistic: p90
-      Period: 900
-      EvaluationPeriods: 1
+      Period: 300
+      EvaluationPeriods: 12
+      DatapointsToAlarm: 3
       Threshold: !Ref RagDurationP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
-
-  RagDurationMaxAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      Tags:
-        - Key: gyoumu012Project
-          Value: !Ref CostProjectName
-        - Key: gyoumu012Component
-          Value: monitoring
-        - Key: gyoumu012Usage
-          Value: !Ref CostUsage
-      AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-duration-max
-      AlarmDescription: "1 回の同期の回答（POST /rag/query。rag_request 行の latencyMs の最大値）が API Gateway の 29 秒の上限に近づいた（25 秒超え。早期警告）。同じ関数で動く見出し生成の実行は数えない。行を出す前に関数の制限時間で切れた実行も数えない（その時は P1-rag-api-5xx が鳴る）→ 最初に見る場所: ランブック §5.2 / 保存クエリ rag-request-latency（このアラームと同じ行を遅い順に出す）。連続するなら §7 の代替モデルへ"
-      # p90 と同じメトリクス（質問の 1 行）。Lambda の Duration は見出し生成の非同期の実行も含むので使わない
-      Namespace: !Sub ${ProjectName}/${Environment}/Rag
-      MetricName: RequestLatencyMs
-      Statistic: Maximum
-      Period: 300
-      EvaluationPeriods: 1
-      Threshold: !Ref RagDurationMaxThresholdMs
-      ComparisonOperator: GreaterThanThreshold
-      TreatMissingData: notBreaching
-      AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
+      # P2 は復旧（OK）を通知しない（テンプレート冒頭の通知の決まり）
 
   # ------------------------------------------------------------------
   # EventBridge スケジュール失敗
@@ -696,7 +677,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # ------------------------------------------------------------------
   # DynamoDB スロットル
@@ -723,7 +703,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   ChatLogsWriteThrottleAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -747,7 +726,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   SessionsWriteThrottleAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -771,7 +749,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # ------------------------------------------------------------------
   # Cognito のメール送信上限（既定 50 通/日）の接近を検知（issue #99、2026-09-10）
@@ -802,7 +779,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   CognitoSignups45Alarm:
     Type: AWS::CloudWatch::Alarm
@@ -1035,7 +1011,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   KbZeroHitAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1067,6 +1042,9 @@ Resources:
   # RagStreamFunctionName を渡した環境だけに作る（phase2 の RagStreamingEnabled=true の環境）。
   # ロググループ /aws/lambda/<関数名> が先に要る（関数を 1 回呼べばできる）。
   # しきい値は 30 問の実測（設計 6.2）から決めた初期値。オンにして 2 週間の実績で見直す。
+  # 2 つの p90 は、同期の回答と同じく「5 分ごとの p90 が超えた 5 分が直近 1 時間に 3 つ以上」で鳴らす（2026-12-03）。
+  # 共有 dev の 30 日では、rag-stream-dev の実行 6 回のうち 1 回ずつの遅い回答で、全文の p90 が 2 回・最初の文字の p90 が 1 回
+  # 鳴っていた（12-03 13:45 は 1 件の回答で 2 本が同時に鳴った）。新しい条件ではどちらも鳴らない
   # ------------------------------------------------------------------
   RagStreamDurationMaxAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1105,18 +1083,18 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-stream-duration-p90
-      AlarmDescription: "ストリーミング回答の全文までの時間（15 分間の p90）が長い（Bedrock / KB の遅延傾向） → 最初に見る場所: ランブック §5.9 / Bedrock メトリクス InvocationLatency"
+      AlarmDescription: "ストリーミング回答の全文までの時間の遅い状態が続いている: 5 分ごとの p90 が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上（Bedrock / KB の遅延傾向）。1 件の遅い回答では鳴らない → 最初に見る場所: ランブック §5.9 / Bedrock メトリクス InvocationLatency"
       Namespace: AWS/Lambda
       MetricName: Duration
       Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
       ExtendedStatistic: p90
-      Period: 900
-      EvaluationPeriods: 1
+      Period: 300
+      EvaluationPeriods: 12
+      DatapointsToAlarm: 3
       Threshold: !Ref RagStreamDurationP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   RagStreamErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1170,17 +1148,17 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-stream-first-text-p90
-      AlarmDescription: "ストリーミング回答の最初の文字までの時間（15 分間の p90）が長い。検索が遅い（間が空いた後の KB 検索は 14〜17 秒）状態が続いている疑い → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（firstDeltaMs）"
+      AlarmDescription: "ストリーミング回答の最初の文字までの時間の遅い状態が続いている: 5 分ごとの p90 が 10 秒を超えた 5 分が、直近 1 時間に 3 つ以上。検索が遅い状態が続いている疑い（間が空いた後の 1 問目の KB 検索は 14〜17 秒で、1 件では鳴らない） → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（firstDeltaMs）"
       Namespace: !Sub ${ProjectName}/Rag
       MetricName: StreamFirstTextMs
       ExtendedStatistic: p90
-      Period: 900
-      EvaluationPeriods: 1
+      Period: 300
+      EvaluationPeriods: 12
+      DatapointsToAlarm: 3
       Threshold: !Ref RagStreamFirstTextP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # 応答が始まった後に失敗した回答。画面には 200 で届いているので、API Gateway の 5XX には乗らない。
   RagStreamAnswerLostFilter:
@@ -1256,7 +1234,7 @@ Resources:
         | sort @duration desc
         | limit 50
 
-  # 同期の回答の時間のアラーム（P2-rag-duration-p90 / P2-rag-duration-max）と同じ行を、遅い順に出す。
+  # 同期の回答の時間のアラーム（P2-rag-duration-p90）と同じ行を、遅い順に出す。
   # 条件は RagRequestLatencyFilter と同じにすること（アラームが数えた行を、そのまま見られるようにするため）。
   # rag-slow-requests は Lambda の REPORT（見出し生成の実行も出る）、slow-requests は API Gateway の時間で、どちらも別の数字。
   QueryRagRequestLatency:
