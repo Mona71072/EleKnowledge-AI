@@ -24,6 +24,7 @@ import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
+import { SEARCH_WAIT_NOTICE_AFTER_MS, searchWaitNotice } from '@/lib/search-wait-notice.mjs';
 import {
   availableResearchSources,
   normalizeResearchSources,
@@ -83,6 +84,13 @@ export default function ChatPage() {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  // 待ちが長いときだけ添える検索の案内（間があいた後の最初の検索は 20 秒ほどかかる）
+  const [searchWaitText, setSearchWaitText] = useState('');
+  useEffect(() => {
+    if (!loading) return;
+    const timer = setTimeout(() => setSearchWaitText(searchWaitNotice(SEARCH_WAIT_NOTICE_AFTER_MS)), SEARCH_WAIT_NOTICE_AFTER_MS);
+    return () => { clearTimeout(timer); setSearchWaitText(''); };
+  }, [loading]);
   const [error, setError] = useState('');
   const [userId, setUserId] = useState<string | null>(null);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
@@ -1013,7 +1021,7 @@ export default function ChatPage() {
                   }}
                 />
                 {/* Typing Indicator */}
-                {loading && <ChatTypingIndicator answerFirst={ANSWER_FIRST} />}
+                {loading && <ChatTypingIndicator answerFirst={ANSWER_FIRST} notice={searchWaitText} />}
                 <div ref={messagesEndRef} />
               </>
               </div>
