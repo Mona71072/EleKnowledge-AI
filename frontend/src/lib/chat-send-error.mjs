@@ -52,6 +52,22 @@ export const CHAT_SEND_ERROR_MESSAGES = Object.freeze({
   unknown: '質問を送れませんでした。少し待ってから、もう一度送ってください。続く場合は、ページを再読み込みしてください。',
 });
 
+/** じっくり調べるの受付が、決めた理由で断られた時の文（サーバーの `error` の名前で分ける） */
+export const RESEARCH_SEND_ERROR_MESSAGES = Object.freeze({
+  DailyLimitExceeded: 'じっくり調査は、本日の回数の上限に達しました。「通常」に切り替えて質問してください。',
+  ResearchAlreadyRunning: 'このアカウントでは、別のじっくり調査が実行中です。終わってから、もう一度送ってください。',
+  ResearchUnavailable: 'じっくり調査の受付に失敗しました。少し待ってから、同じ質問をもう一度送ってください。',
+});
+
+/**
+ * 送る前に、質問が字数の上限を超えているか（rag と同じく、空白も含めて文字（コードポイント）で数える）。
+ * 超えていれば送らずに案内し、打った質問は入力欄に残す。
+ * @param {string | null | undefined} query
+ */
+export function isChatQueryTooLong(query) {
+  return typeof query === 'string' && [...query].length > CHAT_QUERY_MAX_LENGTH;
+}
+
 const SERVER_MESSAGE_NAMES = new Set(SERVER_MESSAGE_ERROR_NAMES);
 const JAPANESE_TEXT = /[぀-ヿ㐀-鿿]/u;
 const URL_LIKE = /(?:https?|s3):\/\/|www\./iu;

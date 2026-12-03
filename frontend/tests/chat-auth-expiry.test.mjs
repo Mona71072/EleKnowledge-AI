@@ -8,6 +8,7 @@ import { createJobPoller } from '../src/lib/research-polling.mjs';
 import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
 import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
 import { buildLoginPath, LOGIN_REASON_EXPIRED } from '../src/lib/login-redirect.mjs';
+import { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong } from '../src/lib/chat-send-error.mjs';
 
 const EXPIRED_LOGIN_PATH = '/login?next=%2Fchat&reason=expired';
 
@@ -51,6 +52,7 @@ function setup() {
     researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, sortMessagesByTime, buildLoginPath, LOGIN_REASON_EXPIRED,
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
+    CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {},
   };
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);

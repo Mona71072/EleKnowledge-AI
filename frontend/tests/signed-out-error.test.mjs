@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { isSignedOutError, PAGE_LOAD_FAILED_MESSAGE, SIGNED_OUT_ERROR_NAMES } from '../src/lib/signed-out-error.mjs';
+import { isSignedOutError, PAGE_LOAD_FAILED_MESSAGE, readAuthSession, SIGNED_OUT_ERROR_NAMES } from '../src/lib/signed-out-error.mjs';
 import { buildLoginPath } from '../src/lib/login-redirect.mjs';
 
 // 利用者に出してはいけない文字列（Gateway・axios・rag の英語、内部の語）
@@ -30,6 +30,17 @@ test('開いた時の失敗: ログインの問題の名前だけを「ログイ
     new TypeError('Failed to fetch'), undefined, null, 'UserUnAuthenticatedException', {},
   ]) assert.equal(isSignedOutError(err), false, String(err?.name ?? err));
   assertUserFacing(PAGE_LOAD_FAILED_MESSAGE);
+});
+
+test('ログインの状態の読み取り: ログインの問題だけを signedOut にし、通信の失敗などは failed にする（ログイン画面へ送らない）', async () => {
+  const session = { tokens: {} };
+  assert.deepEqual(await readAuthSession(async () => session), { status: 'ok', session });
+  for (const name of SIGNED_OUT_ERROR_NAMES) {
+    assert.deepEqual(await readAuthSession(async () => { throw Object.assign(new Error('x'), { name }); }), { status: 'signedOut' }, name);
+  }
+  for (const err of [Object.assign(new Error('x'), { name: 'NetworkError' }), new TypeError('Failed to fetch'), 'boom']) {
+    assert.deepEqual(await readAuthSession(async () => { throw err; }), { status: 'failed' });
+  }
 });
 
 // --- 画面のコードを取り出して動かす（chat-auth-expiry.test.mjs と同じやり方） ---
@@ -61,7 +72,7 @@ const chatAst = sourceOf('../src/app/chat/page.tsx');
 const homeAst = sourceOf('../src/app/page.tsx');
 
 function pageEvents() {
-  return { pushes: [], errors: [], loadErrors: [], loadingSessions: [] };
+  return { pushes: [], errors: [], loadErrors: [], loadingSessions: [], sessionsLoadFailed: [] };
 }
 
 test('チャット画面を開いた時: ログインの問題だけログイン画面へ送り、通信の失敗はその場で案内する', async () => {
@@ -77,6 +88,7 @@ test('チャット画面を開いた時: ログインの問題だけログイン
       router: { push: (path) => events.pushes.push(path) },
       setIsLoadingSessions: (value) => events.loadingSessions.push(value),
       setError: (value) => events.errors.push(value),
+      setSessionsLoadFailed: (value) => events.sessionsLoadFailed.push(value),
       isSignedOutError, buildLoginPath, PAGE_LOAD_FAILED_MESSAGE,
     };
     await compile(findVariable(chatAst, 'initializeChat'), context)();
@@ -87,6 +99,8 @@ test('チャット画面を開いた時: ログインの問題だけログイン
       assert.deepEqual(events.pushes, [], name);
       assert.deepEqual(events.errors, [PAGE_LOAD_FAILED_MESSAGE], name);
       assert.deepEqual(events.loadingSessions, [false], name);
+      // 左の会話の一覧も「まだ会話はありません」ではなく、読み込めなかったと出す
+      assert.deepEqual(events.sessionsLoadFailed, [true], name);
     }
   }
 });

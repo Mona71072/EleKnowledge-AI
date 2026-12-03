@@ -7,8 +7,10 @@ import axios from 'axios';
 import {
   CHAT_QUERY_MAX_LENGTH,
   CHAT_SEND_ERROR_MESSAGES,
+  RESEARCH_SEND_ERROR_MESSAGES,
   SERVER_MESSAGE_ERROR_NAMES,
   chatSendErrorMessage,
+  isChatQueryTooLong,
 } from '../src/lib/chat-send-error.mjs';
 
 const httpError = (status, data) => Object.assign(new axios.AxiosError('failed'), { response: { status, data } });
@@ -139,7 +141,9 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
     ['normal', httpError(400, { error: 'ValidationError', message: 'Query must be at most 2000 characters' }), CHAT_SEND_ERROR_MESSAGES.tooLong],
     ['normal', httpError(500, { error: 'InternalServerError', message: '処理に失敗しました。時間をおいて再度お試しください。' }), '処理に失敗しました。時間をおいて再度お試しください。'],
     ['research', httpError(403, { message: 'Forbidden' }), CHAT_SEND_ERROR_MESSAGES.forbidden],
-    ['research', httpError(429, { error: 'DailyLimitExceeded' }), 'じっくり調査の本日の回数上限に達しました'],
+    ['research', httpError(429, { error: 'DailyLimitExceeded' }), RESEARCH_SEND_ERROR_MESSAGES.DailyLimitExceeded],
+    ['research', httpError(409, { error: 'ResearchAlreadyRunning' }), RESEARCH_SEND_ERROR_MESSAGES.ResearchAlreadyRunning],
+    ['research', httpError(503, { error: 'ResearchUnavailable' }), RESEARCH_SEND_ERROR_MESSAGES.ResearchUnavailable],
   ]) {
     const errors = [];
     const context = {
@@ -162,7 +166,8 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token',
       handleAuthenticationError: () => false,
-      chatSendErrorMessage,
+      resumeResearchJob: async () => {},
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await import('../src/lib/chat-message-order.mjs').then((m) => Object.assign(context, m));
@@ -186,5 +191,79 @@ test('チャットを開いた時の確認に失敗した後に送信すると�
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
     assert.deepEqual(errors, expected, `isLoadingSessions=${isLoadingSessions}`);
     assert.equal(posts, 0);
+  }
+});
+
+test('送信の前: 字数の上限を超えた質問は送らずに案内し、入力欄の質問は消さない', async () => {
+  assert.equal(isChatQueryTooLong('あ'.repeat(CHAT_QUERY_MAX_LENGTH)), false);
+  assert.equal(isChatQueryTooLong('あ'.repeat(CHAT_QUERY_MAX_LENGTH + 1)), true);
+  // rag と同じく、サロゲートペアは 1 文字・空白も数える
+  assert.equal(isChatQueryTooLong('𠮷'.repeat(CHAT_QUERY_MAX_LENGTH)), false);
+  assert.equal(isChatQueryTooLong(' '.repeat(CHAT_QUERY_MAX_LENGTH + 1)), true);
+  assert.equal(isChatQueryTooLong(null), false);
+
+  for (const [answerMode, expectedPosts] of [['normal', 0], ['research', 1]]) {
+    const errors = [];
+    const inputs = [];
+    let posts = 0;
+    const context = {
+      Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { posts += 1; return { data: { jobId: 'synthetic-job', sessionId: 's' } }; }, get: async () => ({ data: {} }) },
+      crypto: { randomUUID: () => 'synthetic-request' }, console: { error() {} }, document: { visibilityState: 'visible' },
+      researchPollerRef: { current: { start() {}, stopAll() {} } }, pendingResearchRequestRef: { current: null },
+      setError: (value) => { if (value) errors.push(value); }, setInput: (value) => inputs.push(value),
+      setLoading() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {}, setMessages() {}, setCurrentSession() {},
+      setSelectedModel() {}, setModelPickedFromQuestion() {}, modelFromQuestionToSelect: () => '', fetchSessions: async () => {},
+      textareaRef: { current: null }, ragMode: 'normal', answerMode, researchModeAvailable: true,
+      loading: false, researchIsRunning: false, userId: 'synthetic-user', readOnlySession: false, isLoadingSessions: false,
+      input: 'あ'.repeat(CHAT_QUERY_MAX_LENGTH + 1), currentSession: 'synthetic-session', isLawMode: false,
+      selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
+      RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
+      getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false,
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+    };
+    await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
+    await compile(findVariable(chatAst, 'handleSendMessage'), context)();
+    assert.equal(posts, expectedPosts, answerMode);
+    if (answerMode === 'normal') {
+      assert.deepEqual(errors, [CHAT_SEND_ERROR_MESSAGES.tooLong]);
+      assert.deepEqual(inputs, [], '入力欄を空にしない');
+    }
+  }
+});
+
+test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち始めた文があれば上書きしない）', async () => {
+  for (const [answerMode, err] of [
+    ['normal', httpError(504, { message: 'Endpoint request timed out' })],
+    ['normal', Object.assign(new axios.AxiosError('Network Error', 'ERR_NETWORK'), { request: {} })],
+    ['research', httpError(429, { error: 'DailyLimitExceeded' })],
+  ]) {
+    let input = '';
+    const context = {
+      Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { throw err; }, get: async () => ({ data: {} }) },
+      crypto: { randomUUID: () => 'synthetic-request' }, console: { error() {} }, document: { visibilityState: 'visible' },
+      researchPollerRef: { current: { stopAll() {} } }, pendingResearchRequestRef: { current: null },
+      setError() {}, setInput: (value) => { input = typeof value === 'function' ? value(input) : value; },
+      setLoading() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {}, setMessages() {},
+      textareaRef: { current: null }, ragMode: 'normal', answerMode, researchModeAvailable: true,
+      loading: false, researchIsRunning: false, userId: 'synthetic-user', readOnlySession: false, isLoadingSessions: false,
+      input: '盤の据付の基準は？', currentSession: null, isLawMode: false,
+      selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
+      RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
+      getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+    };
+    await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
+    await compile(findVariable(chatAst, 'handleSendMessage'), context)();
+    assert.equal(input, '盤の据付の基準は？', `${answerMode} ${err.response?.status ?? 'network'}`);
+  }
+  // 戻す処理は、入力欄が空の時だけ質問を入れる
+  const restore = /setInput\(\(current\) => current \|\| input\)/u;
+  assert.match(chatAst.getFullText(), restore);
+});
+
+test('じっくり調べるの受付の失敗の文: 次に何をすればよいかを含み、英語を含まない', () => {
+  for (const text of Object.values(RESEARCH_SEND_ERROR_MESSAGES)) {
+    assertUserFacing(text);
+    assert.match(text, /ください。$/u);
   }
 });

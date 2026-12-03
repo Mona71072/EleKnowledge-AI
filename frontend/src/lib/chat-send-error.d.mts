@@ -14,3 +14,9 @@ export type ChatSendErrorKind =
   | 'unknown';
 export declare const CHAT_SEND_ERROR_MESSAGES: Readonly<Record<ChatSendErrorKind, string>>;
 export declare function chatSendErrorMessage(err: unknown, options?: { query?: string | null }): string;
+export declare const RESEARCH_SEND_ERROR_MESSAGES: Readonly<{
+  DailyLimitExceeded: string;
+  ResearchAlreadyRunning: string;
+  ResearchUnavailable: string;
+}>;
+export declare function isChatQueryTooLong(query: string | null | undefined): boolean;

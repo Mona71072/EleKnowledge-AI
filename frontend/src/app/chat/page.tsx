@@ -14,7 +14,8 @@ import { ChatResearchStatus } from '@/components/chat/ChatResearchStatus';
 import { ChatErrorBar } from '@/components/chat/ChatErrorBar';
 import { ChatComposer } from '@/components/chat/ChatComposer';
 import { buildLoginPath, LOGIN_REASON_EXPIRED } from '@/lib/login-redirect.mjs';
-import { chatSendErrorMessage } from '@/lib/chat-send-error.mjs';
+import { chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, RESEARCH_SEND_ERROR_MESSAGES } from '@/lib/chat-send-error.mjs';
+import { CHAT_PAGE_MESSAGES, chatLoadErrorMessage } from '@/lib/chat-page-messages.mjs';
 import { isSignedOutError, PAGE_LOAD_FAILED_MESSAGE } from '@/lib/signed-out-error.mjs';
 import {
   documentRequestDraft,
@@ -121,6 +122,8 @@ export default function ChatPage() {
   const researchIsRunning = researchJob?.status === 'queued' || researchJob?.status === 'running';
   // 表示中の告知（障害中・復旧・メンテナンスなど、チャット画面の帯に出すもの）
   const [notices, setNotices] = useState<Announcement[]>([]);
+  const [noticesFailed, setNoticesFailed] = useState(false);
+  const [sessionsLoadFailed, setSessionsLoadFailed] = useState(false);
 
   useEffect(() => {
     getAnnouncements(10)
@@ -133,7 +136,7 @@ export default function ChatPage() {
         });
         setNotices(merged);
       })
-      .catch(() => setNotices([]));
+      .catch(() => { setNotices([]); setNoticesFailed(true); }); // 障害・メンテの案内が出ないことを黙らない
   }, []);
 
   const API_URL = process.env.NEXT_PUBLIC_RAG_API_URL || '';
@@ -323,7 +326,7 @@ export default function ChatPage() {
         console.error('Initialize error:', err);
         // ログインが無い・切れた時だけログイン画面へ（ログイン画面はサインアウトする）。通信の失敗などはその場で案内する
         if (isSignedOutError(err)) router.push(buildLoginPath(null));
-        else { setIsLoadingSessions(false); setError(PAGE_LOAD_FAILED_MESSAGE); }
+        else { setIsLoadingSessions(false); setSessionsLoadFailed(true); setError(PAGE_LOAD_FAILED_MESSAGE); }
       }
     };
 
@@ -354,7 +357,7 @@ export default function ChatPage() {
       // setRagMode は次の描画まで反映されないため、取得モードは明示的に渡す（既定の ragMode は古い）
       fetchSessionMessages(sessionId, initialMode).catch((err) => {
         console.error('Failed to open session from URL:', err);
-        setError('指定されたセッションを開けませんでした');
+        setError(CHAT_PAGE_MESSAGES.openFailed);
       });
     }
     if (dirty) {
@@ -451,6 +454,7 @@ export default function ChatPage() {
         }
       });
       setSessions(response.data.sessions || []);
+      setSessionsLoadFailed(false);
     } catch (err: any) {
       if (handleAuthenticationError(err)) return;
       // err.config は headers.Authorization（ID トークン）を含むためログに出さない
@@ -460,7 +464,8 @@ export default function ChatPage() {
         statusText: err.response?.statusText,
         data: err.response?.data
       });
-      setError(`セッション取得に失敗しました: ${err.response?.status || err.message}`);
+      setSessionsLoadFailed(true);
+      setError(chatLoadErrorMessage('list', err));
     } finally {
       setIsLoadingSessions(false);
     }
@@ -504,7 +509,7 @@ export default function ChatPage() {
     } catch (err) {
       if (handleAuthenticationError(err)) return;
       console.error('Error fetching messages');
-      setError('メッセージ取得に失敗しました');
+      setError(chatLoadErrorMessage('open', err));
     }
   };
 
@@ -512,6 +517,8 @@ export default function ChatPage() {
     // 開いた時の確認に失敗した後（利用者が分からないまま）は送れない。黙って何もしないのではなく、再読み込みを案内する
     if (!userId && !isLoadingSessions && input.trim()) { setError(PAGE_LOAD_FAILED_MESSAGE); return; }
     if (!input.trim() || loading || researchIsRunning || !userId || readOnlySession) return;
+    // 字数の上限を超えた質問は送らずに案内する（入力欄の質問は消さない）。じっくり調べるの受付は上限が別
+    if (!(answerMode === 'research' && researchModeAvailable) && isChatQueryTooLong(input)) { setError(CHAT_SEND_ERROR_MESSAGES.tooLong); return; }
 
     const trimmedQuery = input.trim();
     if (answerMode === 'research' && researchModeAvailable) {
@@ -685,16 +692,17 @@ export default function ChatPage() {
       const researchError = err.response?.data?.error;
       if (answerMode === 'research' && researchError === 'DailyLimitExceeded') {
         if (err.response?.data?.quota) setResearchQuota(err.response.data.quota);
-        setError('じっくり調査の本日の回数上限に達しました');
+        setError(RESEARCH_SEND_ERROR_MESSAGES.DailyLimitExceeded);
       } else if (answerMode === 'research' && researchError === 'ResearchAlreadyRunning') {
-        setError('このアカウントでは別のじっくり調査が実行中です');
+        setError(RESEARCH_SEND_ERROR_MESSAGES.ResearchAlreadyRunning);
         if (currentSession) void resumeResearchJob(currentSession);
       } else if (answerMode === 'research' && researchError === 'ResearchUnavailable') {
-        setError('じっくり調査の受付に失敗しました。少し待ってから同じ質問を再送してください');
+        setError(RESEARCH_SEND_ERROR_MESSAGES.ResearchUnavailable);
       } else {
         setError(chatSendErrorMessage(err, { query: input })); // サーバー・Gateway の英語の文は出さない
       }
-      // ユーザーメッセージは残す
+      // ユーザーメッセージは残す。打った質問も入力欄に戻す（その間に打ち始めた文があれば上書きしない）
+      setInput((current) => current || input);
     } finally {
       setLoading(false);
     }
@@ -714,7 +722,7 @@ export default function ChatPage() {
   };
 
   const handleDeleteSession = async (sessionId: string) => {
-    if (!window.confirm('このセッションを削除しますか？')) return;
+    if (!window.confirm(CHAT_PAGE_MESSAGES.deleteConfirm)) return;
 
     try {
       const token = await getAuthToken();
@@ -729,7 +737,8 @@ export default function ChatPage() {
         handleNewSession();
       }
     } catch (err) {
-      setError('セッション削除に失敗しました');
+      if (handleAuthenticationError(err)) return;
+      setError(chatLoadErrorMessage('delete', err));
     }
   };
 
@@ -740,6 +749,7 @@ export default function ChatPage() {
       setTimeout(() => setCopiedMessageId(null), 2000);
     } catch (err) {
       console.error('Copy failed:', err);
+      setToast({ message: CHAT_PAGE_MESSAGES.copyFailed, variant: 'error' });
     }
   };
 
@@ -882,7 +892,7 @@ export default function ChatPage() {
   return (
     <div className={ANSWER_FIRST ? 'h-screen bg-ds-ground flex flex-col overflow-hidden' : 'h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex flex-col overflow-hidden'}>
       {/* 障害中・メンテナンスなどの帯（critical は閉じられない） */}
-      <NoticeBanner announcements={notices} />
+      <NoticeBanner announcements={notices} loadFailed={noticesFailed} />
       <ChatHeader
         answerFirst={ANSWER_FIRST}
         isLawMode={isLawMode}
@@ -921,6 +931,7 @@ export default function ChatPage() {
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
           isLoadingSessions={isLoadingSessions}
+          loadFailed={sessionsLoadFailed}
           sessions={sessions}
           currentSession={currentSession}
           onNewSession={handleNewSession}
