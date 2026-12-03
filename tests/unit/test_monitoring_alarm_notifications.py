@@ -55,3 +55,6 @@ def test_p90_alarms_do_not_fire_on_one_slow_request(alarms):
     for name, props in p90.items():
         assert (props["Period"], props["EvaluationPeriods"], props["DatapointsToAlarm"]) == (300, 12, 3), name
         assert props["TreatMissingData"] == "notBreaching", name
+        # 5 分に揃えた直近 12 区切りだけを見る。既定のスライドの窓は、区切りが欠けると 1 時間より前の
+        # データも使い、窓の外の超過を数えることがある（CloudWatch「alarms-and-missing-data」）
+        assert props["EvaluationWindow"] == {"WallClockWindow": {"Timezone": "UTC"}}, name

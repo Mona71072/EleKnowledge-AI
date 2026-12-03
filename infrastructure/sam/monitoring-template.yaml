@@ -630,6 +630,13 @@ Resources:
 
   RagDurationP90Alarm:
     Type: AWS::CloudWatch::Alarm
+    Metadata:
+      cfn-lint:
+        config:
+          # EvaluationWindow は CloudFormation の文書（AWS::CloudWatch::Alarm EvaluationWindow）にあるが、
+          # 手元の cfn-lint 1.52.1 の仕様に無く E3002 になる。新しい cfn-lint では外す
+          ignore_checks:
+            - E3002
     Properties:
       Tags:
         - Key: gyoumu012Project
@@ -646,6 +653,12 @@ Resources:
       Period: 300
       EvaluationPeriods: 12
       DatapointsToAlarm: 3
+      # 5 分の区切りに揃えた直近 12 区切りだけを見る。既定（スライド）は区切りが欠けると評価の範囲より前の
+      # データも使い、1 時間より前の超過を数えることがある（2026-12-03 Codex の指摘。CloudWatch の文書
+      # 「Alarm evaluation window」「alarms-and-missing-data」で確認）
+      EvaluationWindow:
+        WallClockWindow:
+          Timezone: UTC
       Threshold: !Ref RagDurationP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
@@ -1074,6 +1087,13 @@ Resources:
   RagStreamDurationP90Alarm:
     Type: AWS::CloudWatch::Alarm
     Condition: HasRagStream
+    Metadata:
+      cfn-lint:
+        config:
+          # EvaluationWindow は CloudFormation の文書（AWS::CloudWatch::Alarm EvaluationWindow）にあるが、
+          # 手元の cfn-lint 1.52.1 の仕様に無く E3002 になる。新しい cfn-lint では外す
+          ignore_checks:
+            - E3002
     Properties:
       Tags:
         - Key: gyoumu012Project
@@ -1091,6 +1111,12 @@ Resources:
       Period: 300
       EvaluationPeriods: 12
       DatapointsToAlarm: 3
+      # 5 分の区切りに揃えた直近 12 区切りだけを見る。既定（スライド）は区切りが欠けると評価の範囲より前の
+      # データも使い、1 時間より前の超過を数えることがある（2026-12-03 Codex の指摘。CloudWatch の文書
+      # 「Alarm evaluation window」「alarms-and-missing-data」で確認）
+      EvaluationWindow:
+        WallClockWindow:
+          Timezone: UTC
       Threshold: !Ref RagStreamDurationP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
@@ -1139,6 +1165,13 @@ Resources:
   RagStreamFirstTextP90Alarm:
     Type: AWS::CloudWatch::Alarm
     Condition: HasRagStream
+    Metadata:
+      cfn-lint:
+        config:
+          # EvaluationWindow は CloudFormation の文書（AWS::CloudWatch::Alarm EvaluationWindow）にあるが、
+          # 手元の cfn-lint 1.52.1 の仕様に無く E3002 になる。新しい cfn-lint では外す
+          ignore_checks:
+            - E3002
     Properties:
       Tags:
         - Key: gyoumu012Project
@@ -1155,6 +1188,12 @@ Resources:
       Period: 300
       EvaluationPeriods: 12
       DatapointsToAlarm: 3
+      # 5 分の区切りに揃えた直近 12 区切りだけを見る。既定（スライド）は区切りが欠けると評価の範囲より前の
+      # データも使い、1 時間より前の超過を数えることがある（2026-12-03 Codex の指摘。CloudWatch の文書
+      # 「Alarm evaluation window」「alarms-and-missing-data」で確認）
+      EvaluationWindow:
+        WallClockWindow:
+          Timezone: UTC
       Threshold: !Ref RagStreamFirstTextP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
