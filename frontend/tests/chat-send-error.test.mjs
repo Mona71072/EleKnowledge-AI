@@ -40,6 +40,8 @@ test('送信の失敗: Gateway・axios・rag の英語の本文は、状態コ�
     // 経路が無い時の 404（設定の誤りなど）は、会話が見つからない案内にしない
     [httpError(404, '<html>Not Found</html>'), 'unknown'],
     [httpError(404, { message: 'Not Found' }), 'unknown'],
+    // 同じ NotFound の名前でも、会話が無いと言っていない 404（機能が無効な時など）は会話の案内にしない
+    [httpError(404, { error: 'NotFound' }), 'unknown'],
     [httpError(400, { error: 'ValidationError', message: 'Query is required' }), 'emptyQuery'],
     [httpError(400, { error: 'ValidationError', message: 'filters must be an object' }), 'badRequest'],
     [httpError(409, { error: 'Conflict', message: 'conflict' }), 'badRequest'],
@@ -166,5 +168,23 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
     await import('../src/lib/chat-message-order.mjs').then((m) => Object.assign(context, m));
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
     assert.deepEqual(errors, [expected], `${answerMode} ${err.response.status}`);
+  }
+});
+
+test('チャットを開いた時の確認に失敗した後に送信すると、何も送らずに再読み込みの案内を出す', async () => {
+  const { PAGE_LOAD_FAILED_MESSAGE } = await import('../src/lib/signed-out-error.mjs');
+  for (const [isLoadingSessions, expected] of [[false, [PAGE_LOAD_FAILED_MESSAGE]], [true, []]]) {
+    const errors = [];
+    let posts = 0;
+    const context = {
+      axios: { post: async () => { posts += 1; return { data: {} }; } },
+      setError: (value) => { if (value) errors.push(value); },
+      // 利用者が分からない（確認に失敗した後。読み込み中は isLoadingSessions が true）
+      userId: '', isLoadingSessions, input: '質問', loading: false, researchIsRunning: false, readOnlySession: false,
+      PAGE_LOAD_FAILED_MESSAGE,
+    };
+    await compile(findVariable(chatAst, 'handleSendMessage'), context)();
+    assert.deepEqual(errors, expected, `isLoadingSessions=${isLoadingSessions}`);
+    assert.equal(posts, 0);
   }
 });

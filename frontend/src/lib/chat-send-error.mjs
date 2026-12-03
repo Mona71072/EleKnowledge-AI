@@ -59,6 +59,7 @@ const SERVER_MESSAGE_MAX_LENGTH = 200;
 // rag の検証の文（lambda/rag/rag-function/app.py の validation_error）。見分けるためだけに使い、画面には出さない
 const QUERY_TOO_LONG = /^Query must be at most \d+ characters$/u;
 const QUERY_REQUIRED = /^Query is required$/u;
+const SESSION_NOT_FOUND = /^Session not found$/u;
 
 /**
  * 決めた名前で、日本語の、URL を含まない短い文の時だけ返す。それ以外は null。
@@ -119,8 +120,13 @@ export function chatSendErrorMessage(err, options = {}) {
       : CHAT_SEND_ERROR_MESSAGES.badRequest;
   }
   if (status === 403) return CHAT_SEND_ERROR_MESSAGES.forbidden;
-  // 会話が無い時の 404 は rag が error: NotFound で返す。経路が無い時の 404（設定の誤りなど）は会話の案内にしない
-  if (status === 404) return serverError === 'NotFound' ? CHAT_SEND_ERROR_MESSAGES.sessionNotFound : CHAT_SEND_ERROR_MESSAGES.unknown;
+  // 会話が無い時の 404 は rag が error: NotFound・message: Session not found で返す。経路が無い時や、
+  // 機能が無効な時の 404（同じ NotFound の名前を使う API がある）は会話の案内にしない
+  if (status === 404) {
+    return serverError === 'NotFound' && SESSION_NOT_FOUND.test(serverText)
+      ? CHAT_SEND_ERROR_MESSAGES.sessionNotFound
+      : CHAT_SEND_ERROR_MESSAGES.unknown;
+  }
   if (status === 429) return CHAT_SEND_ERROR_MESSAGES.rateLimited;
   if (status === 503) return CHAT_SEND_ERROR_MESSAGES.unavailable;
   if (status === 504) return CHAT_SEND_ERROR_MESSAGES.timeout;
