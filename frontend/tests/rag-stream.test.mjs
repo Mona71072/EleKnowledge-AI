@@ -320,3 +320,85 @@ test('only a missing route allows the sync fallback', () => {
   assert.equal(isStreamRouteMissing(400, { message: 'Query is required' }), false);
   assert.equal(isStreamRouteMissing(401, null), false);
 });
+
+// --- 法令モード（設計 10 章。第 1 段: 既定オフ） ---
+
+import { canStreamMode } from '../src/lib/rag-stream.mjs';
+
+const LAW_SEQUENCE = [
+  ['stage', { key: 'accepted', sessionId: 'law-1' }],
+  ['context', { modelFromQuestion: null }],
+  ['stage', { key: 'search', state: 'start' }],
+  ['stage', { key: 'search', state: 'done', count: 3 }],
+  ['sources', {
+    pageCandidates: [],
+    citations: ['昭和二十五年政令第三百三十八号 第百二十九条の三'],
+    sourceDocuments: [{
+      documentName: '昭和二十五年政令第三百三十八号 第百二十九条の三', category: '法令', relevance: 0.8,
+      lawCitation: { lawId: '325CO0000000338', lawTitle: '建築基準法施行令', effectiveDate: '2026-04-01',
+        sourceUrl: 'https://laws.e-gov.go.jp/law/325CO0000000338', provisionReference: '第百二十九条の三' },
+      referenceCoverage: 'full', referenceCoverageReason: 'full_text',
+    }],
+  }],
+  ['stage', { key: 'answer', state: 'start' }],
+  ['delta', { text: '建築基準法施行令' }],
+  ['done', { sessionId: 'law-1', content: '建築基準法施行令', responseType: 'pages', aiMessageId: 'm9',
+    pageCandidates: [], citations: [], sourceDocuments: [] }],
+];
+
+test('law mode streams only when both the normal and the law flags include the user', () => {
+  const off = { normal: 'admin', law: 'off' };
+  // 既定（法令のフラグが未設定＝オフ）では、法令はストリームを呼ばない。通常モードは今までどおり
+  assert.equal(canStreamMode('law', { normal: 'admin', law: streamingAudience(undefined) }, true), false);
+  assert.equal(canStreamMode('law', off, true), false);
+  assert.equal(canStreamMode('normal', off, true), true);
+  assert.equal(canStreamMode('normal', off, false), false);
+  // 法令を管理者だけに開く
+  const lawAdmin = { normal: 'all', law: 'admin' };
+  assert.equal(canStreamMode('law', lawAdmin, true), true);
+  assert.equal(canStreamMode('law', lawAdmin, false), false);
+  assert.equal(canStreamMode('normal', lawAdmin, false), true);
+  // 通常の対象の外なら、法令のフラグだけでは使わない（サーバーも両方の対象を求める）
+  assert.equal(canStreamMode('law', { normal: 'off', law: 'all' }, true), false);
+  assert.equal(canStreamMode('law', { normal: 'admin', law: 'all' }, false), false);
+  assert.equal(canStreamMode('law', { normal: 'all', law: 'all' }, false), true);
+  // ほかのモードは使わない
+  assert.equal(canStreamMode('spec', { normal: 'all', law: 'all' }, true), false);
+  assert.equal(canStreamMode(undefined, { normal: 'all', law: 'all' }, true), false);
+});
+
+test('law flag accepts only the exact values (unset is off)', () => {
+  for (const value of [undefined, '', 'off', 'true', 'ON', 'all', 'Admin']) {
+    assert.equal(canStreamMode('law', { normal: 'all', law: streamingAudience(value) }, true), false, String(value));
+  }
+  assert.equal(canStreamMode('law', { normal: 'all', law: streamingAudience('admin') }, true), true);
+  assert.equal(canStreamMode('law', { normal: 'all', law: streamingAudience('on') }, false), true);
+});
+
+test('law wording says laws and provisions instead of documents', () => {
+  assert.equal(streamStatusLabel(initialStreamState(), undefined, 'law'), '質問を受け付けました');
+  assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE.slice(0, 3)), undefined, 'law'), '法令を探しています');
+  assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE.slice(0, 6)), undefined, 'law'), '3 件の条文から回答を作っています');
+  assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE), 17.6, 'law'), '3 件の条文を確認・18 秒');
+  assert.equal(streamStatusLabel(markStopped(runAll(LAW_SEQUENCE.slice(0, 7))), 5, 'law'), '3 件の条文を確認');
+  // 該当なし（0 件）は通常と同じく出さない
+  const notFound = runAll([['stage', { key: 'accepted' }], ['stage', { key: 'search', state: 'start' }],
+    ['stage', { key: 'search', state: 'done', count: 0 }], ['done', { content: '現行法令データから…', responseType: 'not_found' }]]);
+  assert.equal(streamStatusLabel(notFound, 2, 'law'), '');
+  // 止めた・途切れたときの案内は通常と同じ
+  assert.equal(streamNotice(markStopped(runAll(LAW_SEQUENCE.slice(0, 7)))),
+    '表示を止めました。回答の続きは、この会話を開き直すと読めます');
+  // モードを渡さなければ通常の文言（今までの呼び出しは変わらない）
+  assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE.slice(0, 3))), '資料を探しています');
+});
+
+test('law message patch shows the provisions with coverage before the answer text', () => {
+  const beforeText = streamMessagePatch(runAll(LAW_SEQUENCE.slice(0, 6)), 2, false, 'law');
+  assert.equal(beforeText.content, '');
+  assert.equal(beforeText.stream.label, '3 件の条文から回答を作っています');
+  assert.equal(beforeText.sourceDocuments[0].lawCitation.provisionReference, '第百二十九条の三');
+  assert.equal(beforeText.sourceDocuments[0].referenceCoverage, 'full');
+  const done = streamMessagePatch(runAll(LAW_SEQUENCE), 18, false, 'law');
+  assert.equal(done.content, '建築基準法施行令');
+  assert.equal(done.stream.label, '3 件の条文を確認・18 秒');
+});

@@ -396,8 +396,8 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, [streamingMessages, streamingMessageId, messages]);
 
-  // 通常モードの回答を、届いた順に出すか（フラグと、対象が管理者だけのときは利用者のグループで決まる。既定はオフ）
-  const streamingAllowed = useStreamingAllowed();
+  // 回答を届いた順に出すか（モードごと。フラグと管理者かで決まり、既定はオフ。法令は NEXT_PUBLIC_RAG_STREAMING_LAW も要る）
+  const streamingAllowedFor = useStreamingAllowed();
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
   const { streamActive, runStream, stopStream, detachStream } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
@@ -638,7 +638,7 @@ export default function ChatPage() {
       };
       
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
-      if (streamingAllowed && ragMode === 'normal' && await runStream(payload, token, userMessage.id) === 'handled') return;
+      if (streamingAllowedFor(ragMode) && await runStream(payload, token, userMessage.id) === 'handled') return;
 
       const response = await axios.post(`${API_URL}/rag/query`, payload, {
         headers: {

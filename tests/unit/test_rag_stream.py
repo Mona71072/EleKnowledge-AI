@@ -980,3 +980,13 @@ def test_amplify_turns_streaming_on_for_admins_only():
     assert 'NEXT_PUBLIC_RAG_STREAMING: "admin"' in text
     # 全員に開くのは、サーバー側（RagStreamingAudience=all）と合わせて決めてから
     assert 'NEXT_PUBLIC_RAG_STREAMING: "on"' not in text
+
+
+def test_amplify_keeps_law_streaming_off():
+    """法令モードのストリーミングは、設計の共同確認の合意まで画面でもオフ（設計 10.7 段階 0）。"""
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[2] / 'amplify.yml').read_text(encoding='utf-8')
+    values = re.findall(r'^\s*NEXT_PUBLIC_RAG_STREAMING_LAW:\s*"?([^"\s#]*)"?', text, flags=re.MULTILINE)
+    assert values in ([], ['off'])

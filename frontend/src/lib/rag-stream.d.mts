@@ -35,7 +35,10 @@ export declare function markInterrupted(state: StreamState): StreamState;
 export declare function markStopped(state: StreamState): StreamState;
 export declare function markUnconfirmed(state: StreamState): StreamState;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
-export declare function streamStatusLabel(state: StreamState, elapsedSeconds?: number): string;
+export type StreamChatMode = 'normal' | 'law';
+export declare function streamStatusLabel(
+  state: StreamState, elapsedSeconds?: number, mode?: StreamChatMode,
+): string;
 export declare function streamNotice(state: StreamState, recovering?: boolean): string;
 export declare function readRagStream(options: {
   url: string;
@@ -61,8 +64,11 @@ export interface StreamMessagePatch {
 export type StreamingAudience = 'all' | 'admin' | 'off';
 export declare function streamingAudience(value: string | undefined): StreamingAudience;
 export declare function canUseStreaming(audience: StreamingAudience, isAdmin: boolean): boolean;
+export declare function canStreamMode(
+  mode: string, audiences: { normal: StreamingAudience; law: StreamingAudience }, isAdmin: boolean,
+): boolean;
 export declare function streamMessagePatch(
-  state: StreamState, elapsedSeconds?: number, recovering?: boolean,
+  state: StreamState, elapsedSeconds?: number, recovering?: boolean, mode?: StreamChatMode,
 ): StreamMessagePatch;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export declare function isStreamRouteMissing(status: number, body: any): boolean;
