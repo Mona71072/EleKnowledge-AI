@@ -209,7 +209,7 @@ test('送信の前: 字数の上限を超えた質問は送らずに案内し、
     const context = {
       Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { posts += 1; return { data: { jobId: 'synthetic-job', sessionId: 's' } }; }, get: async () => ({ data: {} }) },
       crypto: { randomUUID: () => 'synthetic-request' }, console: { error() {} }, document: { visibilityState: 'visible' },
-      researchPollerRef: { current: { start() {}, stopAll() {} } }, pendingResearchRequestRef: { current: null },
+      researchPollerRef: { current: { start() {}, stopAll() {} } }, pendingResearchRequestRef: { current: null }, viewEpochRef: { current: 0 },
       setError: (value) => { if (value) errors.push(value); }, setInput: (value) => inputs.push(value),
       setLoading() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {}, setMessages() {}, setCurrentSession() {},
       setSelectedModel() {}, setModelPickedFromQuestion() {}, modelFromQuestionToSelect: () => '', fetchSessions: async () => {},
