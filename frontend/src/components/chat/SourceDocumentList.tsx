@@ -35,12 +35,12 @@ export interface SourceDocumentItem {
 export function lawCoverageNote(doc: Pick<SourceDocumentItem, 'lawCitation' | 'referenceCoverage'>) {
   if (!doc.lawCitation) return null;
   if (doc.referenceCoverage === 'full') {
-    return { label: '全文を参照', title: 'この出典は、本文の全文を取得して参照しています' };
+    return { label: '全文を参照', title: 'この出典の参照範囲は、本文の全文です' };
   }
   if (doc.referenceCoverage === 'partial') {
     return {
       label: '一部を参照',
-      title: 'この出典は、検索で当たった部分だけを取得して参照しています。全文は e-Gov で確認してください',
+      title: 'この出典の参照範囲は、本文の一部です。全文は e-Gov で確認してください',
     };
   }
   return null;
