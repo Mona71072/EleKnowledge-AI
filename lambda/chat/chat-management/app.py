@@ -9,7 +9,9 @@ import boto3
 import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote
+from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 from decimal import Decimal
 
@@ -31,6 +33,11 @@ ADMIN_GROUP_NAME = os.environ.get('ADMIN_GROUP_NAME', 'admin')
 
 # DynamoDB table
 chatlogs_table = dynamodb.Table(CHATLOGS_TABLE_NAME)
+# 管理画面の一覧の並列 Query 用（低レベル client はスレッド安全。resource の Table はスレッド間で共有しない）。
+# client の生成は認証情報の解決を伴うため、一覧を初めて読む時に 1 回だけ作る（_get_chatlogs_client）
+chatlogs_client = None
+_serializer = TypeSerializer()
+_deserializer = TypeDeserializer()
 
 # 👎 理由コード（成功＝資料到達＋疑問解決。何がダメかを採取）
 # unresolved は「直す場所の入口」であり KB が悪いと決め打ちしない → failures で人手振り分け
@@ -44,9 +51,19 @@ FEEDBACK_REASONS = frozenset({
 # wrong_page: 頁が違う（廃止・頁誘導仕様ではないため）
 FEEDBACK_COMMENT_MAX = 200
 WISH_TEXT_MAX = 1000
-FAILURES_SCAN_MAX_PAGES = 25
 FAILURES_DEFAULT_LIMIT = 50
 FAILURES_HARD_LIMIT = 100
+
+# チャット履歴の保存期間（AGENTS.md の不変条件: TTL 60 日。行の ttl もこの値で付ける）
+CHATLOG_TTL_SECONDS = 60 * 24 * 60 * 60
+CHATLOG_RETENTION_DAYS = CHATLOG_TTL_SECONDS // (24 * 60 * 60)
+
+# 管理画面の一覧（失敗・要望）は日別 GSI を「日 × 全シャード」で Query する（issue #130。Scan は使わない）
+METRIC_DAY_INDEX_NAME = 'metricDayShard-timestamp-index'
+# 並列数: 2026-12-03 の計測で 60 日 × 10 シャードの Query が順番だと 30 秒、10 並列で 4 秒（API Gateway の 29 秒に収める）
+ADMIN_LIST_QUERY_WORKERS = max(1, int(os.environ.get('ADMIN_LIST_QUERY_WORKERS', '10')))
+# 読みすぎの歯止め: 旧 Scan の上限（100 行 × 25 ページ = 2,500 行）と同じ量。超えたら古い日を読まずに incomplete を返す
+ADMIN_LIST_MAX_READ_ROWS = max(1, int(os.environ.get('ADMIN_LIST_MAX_READ_ROWS', '2500')))
 
 # 振り分け（triage。設計 docs/design-2026-09-10-dashboard-v2.md §9.4）
 JST = timezone(timedelta(hours=9))
@@ -95,15 +112,107 @@ def _chat_resource(path: str) -> str:
     return 'unknown'
 
 
-def jst_day_bounds(since: str = None, until: str = None) -> tuple:
-    """JST の日付（YYYY-MM-DD）を chatlogs の timestamp（UTC ISO 文字列）の境界に変換する。"""
-    def start_of(day: str) -> datetime:
-        d = date.fromisoformat(day)
-        return datetime(d.year, d.month, d.day, tzinfo=JST).astimezone(timezone.utc)
-    lo = start_of(since).strftime('%Y-%m-%dT%H:%M:%S') if since else None
-    # 終端は翌日 00:00 の秒まで。timestamp は Z 付きなので、この文字列より前が期間内に入る。
-    hi = (start_of(until) + timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%S') if until else None
-    return lo, hi
+def _today_jst() -> date:
+    return datetime.now(JST).date()
+
+
+def admin_list_days(since: str = None, until: str = None, today: date = None) -> list:
+    """一覧で読む JST の日付を新しい順に返す（since / until は JST の YYYY-MM-DD、両端含む）。
+
+    指定の無い端は保存期間で区切る（下端 = 今日から CHATLOG_RETENTION_DAYS 日前、上端 = 今日）。
+    保存期間より古い日・今日より先の日は、行が無いので読まない。不正な日付は ValueError（→ 400）。
+    日別キー metricDay は timestamp の JST の日付なので、日で区切れば timestamp の境界と一致する。
+    """
+    start = date.fromisoformat(since) if since else None
+    end = date.fromisoformat(until) if until else None
+    today = today or _today_jst()
+    floor = today - timedelta(days=CHATLOG_RETENTION_DAYS)
+    start = max(start, floor) if start else floor
+    end = min(end, today) if end else today
+    days = []
+    day = end
+    while day >= start:
+        days.append(day)
+        day -= timedelta(days=1)
+    return days
+
+
+def _get_chatlogs_client():
+    """一覧用の低レベル client を返す（無ければ作る）。スレッドを起こす前に呼ぶ。"""
+    global chatlogs_client
+    if chatlogs_client is None:
+        chatlogs_client = boto3.client('dynamodb', region_name=os.environ.get('AWS_REGION', 'ap-northeast-1'))
+    return chatlogs_client
+
+
+def _query_day_shard(client, partition_key: str, filter_expression: str, names: dict, values: dict) -> tuple:
+    """日別 GSI の 1 パーティション（"<日付>#<シャード>"）を最後のページまで Query する。
+
+    スレッドから呼ぶため、スレッド安全な低レベル client を使う（resource の Table は共有しない）。
+    戻り値は (項目のリスト, 読んだ行数 = ScannedCount の合計)。
+    """
+    expression_values = dict(values)
+    expression_values[':pk'] = partition_key
+    kwargs = {
+        'TableName': CHATLOGS_TABLE_NAME,
+        'IndexName': METRIC_DAY_INDEX_NAME,
+        'KeyConditionExpression': '#pk = :pk',
+        'FilterExpression': filter_expression,
+        'ExpressionAttributeNames': {**names, '#pk': 'metricDayShard'},
+        'ExpressionAttributeValues': {k: _serializer.serialize(v) for k, v in expression_values.items()},
+    }
+    items = []
+    read_rows = 0
+    while True:
+        resp = client.query(**kwargs)
+        read_rows += int(resp.get('ScannedCount') or 0)
+        items.extend({k: _deserializer.deserialize(v) for k, v in raw.items()} for raw in resp.get('Items') or [])
+        last_key = resp.get('LastEvaluatedKey')
+        if not last_key:
+            break
+        kwargs['ExclusiveStartKey'] = last_key
+    return items, read_rows
+
+
+def _query_days_newest_first(days: list, filter_expression: str, names: dict, values: dict,
+                             enough=None) -> dict:
+    """日別 GSI を新しい日から、日ごとに全シャードを並列に Query する。
+
+    - enough(collected) が真になったら、読み終えた日までで止める（古い日の行は必ずそれより古い）
+    - 読んだ行数が ADMIN_LIST_MAX_READ_ROWS に達して未読の日が残れば止め、incomplete=True
+    戻り値: items / readCount / incomplete / oldestDayRead（読み終えた最も古い日。未読なら None）
+    """
+    shard_count = chatlog_metric_keys.METRIC_DAY_SHARD_COUNT
+    days_per_wave = max(1, ADMIN_LIST_QUERY_WORKERS // shard_count)
+    collected = []
+    read_rows = 0
+    incomplete = False
+    oldest_day_read = None
+    if not days:
+        return {'items': [], 'readCount': 0, 'incomplete': False, 'oldestDayRead': None}
+    client = _get_chatlogs_client()
+    with ThreadPoolExecutor(max_workers=ADMIN_LIST_QUERY_WORKERS) as pool:
+        index = 0
+        while index < len(days):
+            if enough is not None and enough(collected):
+                break
+            if read_rows >= ADMIN_LIST_MAX_READ_ROWS:
+                incomplete = True
+                break
+            wave = days[index:index + days_per_wave]
+            keys = [f'{day.isoformat()}#{shard}' for day in wave for shard in range(shard_count)]
+            for items, read in pool.map(
+                    lambda key: _query_day_shard(client, key, filter_expression, names, values), keys):
+                collected.extend(items)
+                read_rows += read
+            index += len(wave)
+            oldest_day_read = wave[-1]
+    return {
+        'items': collected,
+        'readCount': read_rows,
+        'incomplete': incomplete,
+        'oldestDayRead': oldest_day_read.isoformat() if oldest_day_read else None,
+    }
 
 
 def _int_or_none(value):
@@ -858,9 +967,9 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
                           since: str = None, until: str = None, triage: str = 'all') -> dict:
     """admin 用: bad フィードバック・not_found（・言い換え）を新しい順に返す。
 
-    chatlogs は GSI が失敗専用ではないため Scan + Filter。
-    試用初期のホットウィンドウ（TTL 約60日）向け。大規模化したら Athena へ移す。
-    since / until は JST の日付（YYYY-MM-DD）。triage は open / in_progress / done / wontfix / all。
+    日別 GSI（metricDayShard-timestamp-index）を期間の日ごとに全シャード Query + Filter（Scan は使わない）。
+    since / until は JST の日付（YYYY-MM-DD、両端含む）。無い端は保存期間（TTL 60 日）で区切る。
+    triage は open / in_progress / done / wontfix / all。
     """
     limit = max(1, min(int(limit or FAILURES_DEFAULT_LIMIT), FAILURES_HARD_LIMIT))
     kind = (kind or 'all').lower()
@@ -897,15 +1006,8 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
         values[':bad'] = 'bad'
         values[':not_found'] = 'not_found'
 
-    lo, hi = jst_day_bounds(since, until)   # 不正な日付は ValueError → 呼び出し側で 400
-    if lo:
-        names['#ts'] = 'timestamp'
-        filter_parts.append('#ts >= :lo')
-        values[':lo'] = lo
-    if hi:
-        names['#ts'] = 'timestamp'
-        filter_parts.append('#ts <= :hi')
-        values[':hi'] = hi
+    # 期間は読む日（パーティション）で区切る。不正な日付は ValueError → 呼び出し側で 400
+    days = admin_list_days(since, until)
 
     if triage == 'open':
         names['#tr'] = 'triage'
@@ -923,29 +1025,10 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
     used_names = set(re.findall(r'#\w+', filter_expression))
     names = {key: value for key, value in names.items() if key in used_names}
 
-    collected = []
-    exclusive_start = None
-    pages = 0
-    scanned_count = 0
-
-    while pages < FAILURES_SCAN_MAX_PAGES:
-        kwargs = {
-            'FilterExpression': filter_expression,
-            'ExpressionAttributeNames': names,
-            'ExpressionAttributeValues': values,
-            'Limit': 100,
-        }
-        if exclusive_start:
-            kwargs['ExclusiveStartKey'] = exclusive_start
-        resp = chatlogs_table.scan(**kwargs)
-        pages += 1
-        scanned_count += int(resp.get('ScannedCount') or 0)
-        collected.extend(resp.get('Items') or [])
-        exclusive_start = resp.get('LastEvaluatedKey')
-        if not exclusive_start:
-            break
-
-    incomplete = bool(exclusive_start)
+    result = _query_days_newest_first(days, filter_expression, names, values)
+    collected = result['items']
+    scanned_count = result['readCount']
+    incomplete = result['incomplete']
     collected.sort(key=lambda x: x.get('timestamp') or '', reverse=True)
     matched_count = len(collected)
     truncated = matched_count > limit
@@ -1012,12 +1095,17 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
         'since': since,
         'until': until,
         'triage': triage,
-        'note': (
-            'hot window (TTL〜60日)。Scan ベースのため件数増で遅くなる場合は Athena へ移行。'
-            + ((' Scan 打ち切りのため一部が欠けています（Scan はハッシュ順のため'
-                '欠けるのは最新分とは限りません）。') if incomplete else '')
-        ),
+        'note': _admin_list_note(result),
     }
+
+
+def _admin_list_note(result: dict) -> str:
+    """一覧の注記。打ち切り時は、新しい日から読むので欠けるのは古い日の側だと伝える。"""
+    note = 'hot window (TTL〜60日)。日別 GSI を新しい日から日ごとに Query。'
+    if result['incomplete']:
+        note += (f' 読み取り行数の上限（{ADMIN_LIST_MAX_READ_ROWS} 行）に達したため、'
+                 f'{result["oldestDayRead"]} より前の日は読んでいません（欠けるのは古い日の分です）。')
+    return note
 
 
 def save_product_wish(user_id: str, text: str, context_session_id: str = None,
@@ -1034,7 +1122,7 @@ def save_product_wish(user_id: str, text: str, context_session_id: str = None,
 
     now_utc = datetime.now(timezone.utc)
     now = now_utc.isoformat().replace('+00:00', 'Z')
-    ttl = int(time.time()) + (60 * 24 * 60 * 60)
+    ttl = int(time.time()) + CHATLOG_TTL_SECONDS
     message_id = f'wish-{int(time.time() * 1000)}-{os.urandom(4).hex()}'
     session_id = f'wish-{user_id}'
 
@@ -1062,35 +1150,23 @@ def save_product_wish(user_id: str, text: str, context_session_id: str = None,
 
 
 def list_product_wishes(limit: int = FAILURES_DEFAULT_LIMIT) -> dict:
-    """admin 用: product_wish を新しい順に返す（Scan + Filter）。"""
+    """admin 用: product_wish を新しい順に返す。
+
+    日別 GSI を今日から遡って日ごとに全シャード Query + Filter し、limit 件に届くか保存期間の端で止める。
+    読み終えた日より古い日の行は必ず古いので、届いた時点の上位 limit 件は全期間の上位 limit 件と同じ。
+    """
     limit = max(1, min(int(limit or FAILURES_DEFAULT_LIMIT), FAILURES_HARD_LIMIT))
     filter_expr = '#role = :wish AND (attribute_not_exists(#del) OR #del = :false)'
     names = {'#role': 'role', '#del': 'deleted'}
     values = {':wish': 'product_wish', ':false': False}
 
-    collected = []
-    exclusive_start = None
-    pages = 0
-    scanned_count = 0
-
-    while pages < FAILURES_SCAN_MAX_PAGES:
-        kwargs = {
-            'FilterExpression': filter_expr,
-            'ExpressionAttributeNames': names,
-            'ExpressionAttributeValues': values,
-            'Limit': 100,
-        }
-        if exclusive_start:
-            kwargs['ExclusiveStartKey'] = exclusive_start
-        resp = chatlogs_table.scan(**kwargs)
-        pages += 1
-        scanned_count += int(resp.get('ScannedCount') or 0)
-        collected.extend(resp.get('Items') or [])
-        exclusive_start = resp.get('LastEvaluatedKey')
-        if not exclusive_start:
-            break
-
-    incomplete = bool(exclusive_start)
+    result = _query_days_newest_first(
+        admin_list_days(), filter_expr, names, values,
+        enough=lambda items: len(items) >= limit,
+    )
+    collected = result['items']
+    scanned_count = result['readCount']
+    incomplete = result['incomplete']
     collected.sort(key=lambda x: x.get('timestamp') or '', reverse=True)
     collected = collected[:limit]
 
@@ -1113,7 +1189,7 @@ def list_product_wishes(limit: int = FAILURES_DEFAULT_LIMIT) -> dict:
         'count': len(wishes),
         'scannedCount': scanned_count,
         'incomplete': incomplete,
-        'note': 'hot window (TTL〜60日)。Scan ベース。',
+        'note': _admin_list_note(result),
     }
 
 

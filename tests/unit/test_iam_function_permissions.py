@@ -175,15 +175,16 @@ def test_rag_and_chat_roles_are_separate_and_restrict_api_actions():
     assert any("${KnowledgeBaseSourcePrefix}*" in str(resource) for resource in rag_resources)
     assert all("/index/" not in str(resource) for resource in rag_resources)
 
+    # 管理画面の失敗・要望一覧は日別 GSI の Query（issue #130）。chatlogs の Scan は持たない
     assert chat_actions == {
-        "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"
+        "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"
     }
     assert not any(action.startswith("bedrock:") or action.startswith("s3:") or action.startswith("lambda:") for action in chat_actions)
     chat_statements = _policy_statements(_policies(template, chat_role))
-    table_arn = "ChatLogsTableArn"
     index_arn = "${TableArn}/index/userId-timestamp-index"
+    metric_index_arn = "${TableArn}/index/metricDayShard-timestamp-index"
     assert all(statement.get("Resource") != "*" for statement in chat_statements)
-    assert any("Scan" in str(statement.get("Action")) and table_arn in str(statement.get("Resource")) for statement in chat_statements)
+    assert all("Scan" not in str(statement.get("Action")) for statement in chat_statements)
     table_query = next(
         statement for statement in chat_statements
         if "dynamodb:Query" in statement.get("Action", [])
@@ -196,11 +197,16 @@ def test_rag_and_chat_roles_are_separate_and_restrict_api_actions():
         and index_arn in str(statement.get("Resource"))
     )
     assert set(table_query["Action"]) == {
-        "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"
+        "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"
     }
     assert table_query["Resource"] == [{"Fn::ImportValue": "${ProjectName}-${Environment}-ChatLogsTableArn"}]
     assert index_arn in str(index_query["Resource"])
-    assert all(index_arn not in str(statement.get("Resource")) for statement in chat_statements if statement.get("Action") != ["dynamodb:Query"])
+    assert metric_index_arn in str(index_query["Resource"])
+    for arn in (index_arn, metric_index_arn):
+        assert all(arn not in str(statement.get("Resource")) for statement in chat_statements if statement.get("Action") != ["dynamodb:Query"])
+    # 一覧のシャード数は書込み側と同じ値を読む（chatlog_metric_keys が CHATLOGS_METRIC_SHARDS を見る）
+    chat_env = template["Resources"]["ChatManagementFunction"]["Properties"]["Environment"]["Variables"]
+    assert chat_env["CHATLOGS_METRIC_SHARDS"] == "10"
 
     rag_policy_names = {policy["PolicyName"] for policy in _policies(template, rag_role) if isinstance(policy, dict)}
     chat_policy_names = {policy["PolicyName"] for policy in _policies(template, chat_role) if isinstance(policy, dict)}
