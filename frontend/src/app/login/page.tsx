@@ -17,7 +17,7 @@ function LoginContent() {
   const searchParams = useSearchParams();
   const nextPath = safeNextPath(searchParams.get('next'));
   // 認証切れで移ってきた時だけ案内を出す（決めた値以外は無視し、URL の文字列は画面に出さない）
-  const sessionExpired = parseLoginReason(searchParams.get('reason')) === LOGIN_REASON_EXPIRED;
+  const sessionExpired = parseLoginReason(searchParams.getAll('reason')) === LOGIN_REASON_EXPIRED;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');

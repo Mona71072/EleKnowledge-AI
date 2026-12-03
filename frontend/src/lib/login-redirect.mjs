@@ -18,12 +18,15 @@ const ALLOWED_REASONS = new Set([LOGIN_REASON_EXPIRED]);
 
 /**
  * クエリの値から、受け付ける理由だけを返す。それ以外は null。
- * @param {string | null | undefined} raw
+ * 配列（`searchParams.getAll('reason')`）を渡した時は、値がちょうど 1 つの時だけ判定する。
+ * 同じ名前を 2 つ以上並べた URL は、並び順で結果が変わらないよう、無いものとして扱う。
+ * @param {string | readonly string[] | null | undefined} raw
  * @returns {'expired' | null}
  */
 export function parseLoginReason(raw) {
-  if (typeof raw !== 'string') return null;
-  return ALLOWED_REASONS.has(raw) ? raw : null;
+  const value = Array.isArray(raw) ? (raw.length === 1 ? raw[0] : null) : raw;
+  if (typeof value !== 'string') return null;
+  return ALLOWED_REASONS.has(value) ? value : null;
 }
 
 /**

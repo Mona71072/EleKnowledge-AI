@@ -25,6 +25,13 @@ test('理由の判定: 決めた値だけを通し、それ以外は無視する
   }
 });
 
+test('理由の判定: 値の一覧は、ちょうど 1 つの時だけ通す（並び順で結果を変えない）', () => {
+  assert.equal(parseLoginReason(['expired']), 'expired');
+  for (const raw of [[], ['expired', 'logout'], ['logout', 'expired'], ['expired', 'expired'], ['logout']]) {
+    assert.equal(parseLoginReason(raw), null, `${JSON.stringify(raw)} must be ignored`);
+  }
+});
+
 test('組み立て: 認証切れは next と理由を両方付け、ログイン画面で読み戻せる', () => {
   const path = buildLoginPath('/chat', LOGIN_REASON_EXPIRED);
   assert.equal(path, '/login?next=%2Fchat&reason=expired');
@@ -151,7 +158,7 @@ test('ログイン画面: reason=expired の時だけ指定の文面を status �
 });
 
 test('ログイン画面: 初回・next だけ・不正な理由では案内を出さず、URL の値も画面に出さない', () => {
-  for (const query of ['', 'next=%2Fchat', 'reason=logout', 'next=%2Fchat&reason=%3Cb%3Ex%3C%2Fb%3E', 'reason=EXPIRED']) {
+  for (const query of ['', 'next=%2Fchat', 'reason=logout', 'next=%2Fchat&reason=%3Cb%3Ex%3C%2Fb%3E', 'reason=EXPIRED', 'reason=expired&reason=logout', 'reason=logout&reason=expired']) {
     const html = renderLogin(query);
     assert.ok(!html.includes(LOGIN_EXPIRED_NOTICE), `${query} must not show the notice`);
     assert.ok(!html.includes('login-expired-notice'));
