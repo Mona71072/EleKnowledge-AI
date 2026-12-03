@@ -14,6 +14,7 @@ import { ChatResearchStatus } from '@/components/chat/ChatResearchStatus';
 import { ChatErrorBar } from '@/components/chat/ChatErrorBar';
 import { ChatComposer } from '@/components/chat/ChatComposer';
 import { buildLoginPath, LOGIN_REASON_EXPIRED } from '@/lib/login-redirect.mjs';
+import { isSignedOutError, PAGE_LOAD_FAILED_MESSAGE } from '@/lib/signed-out-error.mjs';
 import {
   documentRequestDraft,
   isAnswerFirstEnabled,
@@ -319,7 +320,9 @@ export default function ChatPage() {
         await fetchSessions(initialMode);
       } catch (err) {
         console.error('Initialize error:', err);
-        router.push('/login');
+        // ログインが無い・切れた時だけログイン画面へ（ログイン画面はサインアウトする）。通信の失敗などはその場で案内する
+        if (isSignedOutError(err)) router.push(buildLoginPath(null));
+        else { setIsLoadingSessions(false); setError(PAGE_LOAD_FAILED_MESSAGE); }
       }
     };
 
