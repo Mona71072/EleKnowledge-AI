@@ -244,8 +244,8 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 5. **集計の切替（announcements-monitoring）**: 集計コードと IAM（Scan 削除、Query 追加）を同じデプロイで出す。切替前に、直近 3 日の `overall` 行の値（`queries` / `feedbackGood` / `feedbackBad` / `notFound` など）を控える。切替後に `{"date": "YYYY-MM-DD"}` で 3 日を再集計し、chatlogs 由来の値が控えと一致することを確認する（CloudWatch 由来の値は時間帯で変わり得るので対象外）。
 6. **比較の記録**: 読取り容量（`chatlogs-<env>` の GSI `ConsumedReadCapacityUnits`）、`metrics-aggregator-<env>` の実行時間、スロットル（`P2-chatlogs-read-throttle`）を移行前後で比べ、issue #130 に一行残す。
 7. **管理画面の一覧の切替（phase2 / chat-management）**: 失敗一覧（`GET /chat/admin/failures`）と要望一覧（`GET /chat/admin/suggestions`）を、日別 GSI の「日 × 全シャード」の Query にしたコードと、`ChatLogsAccess` の IAM（テーブルの `dynamodb:Scan` を外し、`metricDayShard-timestamp-index` の Query を足す）を同じ phase2 のデプロイで出す。
-   - **前提（環境ごと）**: その環境で手順 1（GSI が ACTIVE）・手順 3（バックフィルが終わり、dry-run がすべて 0）・手順 4（照合が `match: true`）が済んでから、この版の phase2 を入れる。キーの無い行は GSI に載らないため、済む前に入れると一覧から行が欠け、`incomplete` にも出ない。
-   - 環境ごとの状況: 共有 dev（`chatlogs-dev`）は 2026-12-03 に手順 1・3・4 が済んでいる。ほかの環境（itai のスタック・将来の本番）は未確認。
+   - **前提（環境ごと）**: その環境で手順 1（GSI が ACTIVE）・手順 2（書込み側が入っていて、新しく書かれる行に日別キーが付くことを、RAG の回答と要望（`role=product_wish`）の両方で確かめてある）・手順 3（バックフィルが終わり、dry-run がすべて 0）・手順 4（照合が `match: true`）が済んでから、この版の phase2 を入れる。手順 2 の確認が無いと、バックフィルの後に書かれたキーの無い行が一覧から欠ける。キーの無い行は GSI に載らないため、済む前に入れると一覧から行が欠け、`incomplete` にも出ない。
+   - 環境ごとの状況: 共有 dev（`chatlogs-dev`）は 2026-12-03 に手順 1・3・4 が済み、同じ日に全 619 行（当日の行を含む）に日別キーがあることを Scan で確かめてある。ほかの環境（itai のスタック・将来の本番）は未確認。
    - 配備の途中の数秒〜数十秒は、権限とコードの入る順のずれで、管理画面の一覧が 500 になることがある（管理者だけの画面。配備が終わってから開く）。
    - 確認: `/admin/failures` を「昨日・7 日・30 日・全期間」で開き、件数が切替前と同じこと、注記が「日別 GSI を新しい日から日ごとに Query」になっていること、`chat-<env>` のログに AccessDenied が無いこと。
    - 時間: 期間なし（保存期間 60 日＋削除待ちの余裕 7 日 = 68 日 × 10 シャード = 680 回）を 10 並列で読む。2026-12-03 の手元計測で 60 日分が約 4 秒（順番だと約 30 秒で API Gateway の 29 秒を超える）。
