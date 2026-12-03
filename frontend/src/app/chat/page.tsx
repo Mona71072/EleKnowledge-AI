@@ -517,10 +517,10 @@ export default function ChatPage() {
     // 開いた時の確認に失敗した後（利用者が分からないまま）は送れない。黙って何もしないのではなく、再読み込みを案内する
     if (!userId && !isLoadingSessions && input.trim()) { setError(PAGE_LOAD_FAILED_MESSAGE); return; }
     if (!input.trim() || loading || researchIsRunning || !userId || readOnlySession) return;
-    // 字数の上限を超えた質問は送らずに案内する（入力欄の質問は消さない）。じっくり調べるの受付は上限が別
-    if (!(answerMode === 'research' && researchModeAvailable) && isChatQueryTooLong(input)) { setError(CHAT_SEND_ERROR_MESSAGES.tooLong); return; }
 
     const trimmedQuery = input.trim();
+    // 字数の上限を超えた質問は送らずに案内する（入力欄の質問は消さない）。じっくり調べるの受付は上限が別
+    if (!(answerMode === 'research' && researchModeAvailable) && isChatQueryTooLong(input)) { setError(CHAT_SEND_ERROR_MESSAGES.tooLong); return; }
     if (answerMode === 'research' && researchModeAvailable) {
       const pending = pendingResearchRequestRef.current;
       if (!pending || pending.query !== trimmedQuery || pending.sessionId !== currentSession) {

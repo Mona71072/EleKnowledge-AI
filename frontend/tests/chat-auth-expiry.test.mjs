@@ -8,7 +8,6 @@ import { createJobPoller } from '../src/lib/research-polling.mjs';
 import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
 import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
 import { buildLoginPath, LOGIN_REASON_EXPIRED } from '../src/lib/login-redirect.mjs';
-import { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong } from '../src/lib/chat-send-error.mjs';
 
 const EXPIRED_LOGIN_PATH = '/login?next=%2Fchat&reason=expired';
 
@@ -33,6 +32,9 @@ function compile(expression, context) {
   return vm.runInNewContext(`(() => { ${outputText}\nreturn actual; })()`, context);
 }
 
+// 送信の前の字数の判定と、会話の一覧の失敗の印（この検査の 401 の経路では使わない）
+import { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong } from '../src/lib/chat-send-error.mjs';
+
 function setup() {
   const events = { redirects: [], errors: [], stopped: 0, requests: 0 };
   const context = {
@@ -52,10 +54,10 @@ function setup() {
     researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, sortMessagesByTime, buildLoginPath, LOGIN_REASON_EXPIRED,
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
-    CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {},
   };
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);
+  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {} });
   return { context, events };
 }
 
