@@ -37,6 +37,10 @@ test('送信の失敗: Gateway・axios・rag の英語の本文は、状態コ�
     [httpError(500, { error: 'InternalServerError', message: 'An unexpected error occurred' }), 'serverError'],
     [httpError(503, { message: 'Service Unavailable' }), 'unavailable'],
     [httpError(404, { error: 'NotFound', message: 'Session not found' }), 'sessionNotFound'],
+    // 経路が無い時の 404（設定の誤りなど）は、会話が見つからない案内にしない
+    [httpError(404, '<html>Not Found</html>'), 'unknown'],
+    [httpError(404, { message: 'Not Found' }), 'unknown'],
+    [httpError(400, { error: 'ValidationError', message: 'Query is required' }), 'emptyQuery'],
     [httpError(400, { error: 'ValidationError', message: 'filters must be an object' }), 'badRequest'],
     [httpError(409, { error: 'Conflict', message: 'conflict' }), 'badRequest'],
     [httpError(418, 'teapot'), 'badRequest'],
@@ -52,11 +56,19 @@ test('送信の失敗: Gateway・axios・rag の英語の本文は、状態コ�
 test('送信の失敗: 字数の上限は rag の RAG_QUERY_MAX_LENGTH と同じ 2,000 文字で、文字（コードポイント）で数える', () => {
   const rag = readFileSync(new URL('../../lambda/rag/rag-function/app.py', import.meta.url), 'utf8');
   assert.match(rag, new RegExp(`^RAG_QUERY_MAX_LENGTH = ${CHAT_QUERY_MAX_LENGTH}$`, 'mu'));
+  // サーバーが字数の超過と答えた時は、その理由で見分ける（送った質問の数え方に頼らない）
   const err = httpError(400, { error: 'ValidationError', message: 'Query must be at most 2000 characters' });
   assert.equal(chatSendErrorMessage(err, { query: 'あ'.repeat(2001) }), CHAT_SEND_ERROR_MESSAGES.tooLong);
+  assert.equal(chatSendErrorMessage(err), CHAT_SEND_ERROR_MESSAGES.tooLong);
+  // 空白だけの長い入力は、サーバーでは「質問が無い」になる。字数の案内にしない
+  const required = httpError(400, { error: 'ValidationError', message: 'Query is required' });
+  assert.equal(chatSendErrorMessage(required, { query: ''.repeat(2001) }), CHAT_SEND_ERROR_MESSAGES.emptyQuery);
+  // 理由の文が無い 400 の時だけ、送った質問の字数で判定する
+  const bare = httpError(400, {});
+  assert.equal(chatSendErrorMessage(bare, { query: 'あ'.repeat(2001) }), CHAT_SEND_ERROR_MESSAGES.tooLong);
   // サロゲートペアの文字 2,000 個は JS の length では 4,000 だが、サーバーでは 2,000 文字（上限内）
-  assert.equal(chatSendErrorMessage(err, { query: '𠮷'.repeat(2000) }), CHAT_SEND_ERROR_MESSAGES.badRequest);
-  assert.equal(chatSendErrorMessage(err), CHAT_SEND_ERROR_MESSAGES.badRequest);
+  assert.equal(chatSendErrorMessage(bare, { query: '𠮷'.repeat(2000) }), CHAT_SEND_ERROR_MESSAGES.badRequest);
+  assert.equal(chatSendErrorMessage(bare), CHAT_SEND_ERROR_MESSAGES.badRequest);
   assert.ok(CHAT_SEND_ERROR_MESSAGES.tooLong.includes('2,000 文字以内'));
 });
 

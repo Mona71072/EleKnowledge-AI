@@ -509,6 +509,8 @@ export default function ChatPage() {
   };
 
   const handleSendMessage = async () => {
+    // 開いた時の確認に失敗した後（利用者が分からないまま）は送れない。黙って何もしないのではなく、再読み込みを案内する
+    if (!userId && !isLoadingSessions && input.trim()) { setError(PAGE_LOAD_FAILED_MESSAGE); return; }
     if (!input.trim() || loading || researchIsRunning || !userId || readOnlySession) return;
 
     const trimmedQuery = input.trim();

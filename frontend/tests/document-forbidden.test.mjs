@@ -52,6 +52,16 @@ test('資料を開く: 401 だけをログインの要求にし、403 は案内�
     return true;
   });
 
+  // 応答が届かない時（許可された回線の外で、事前の確認の通信が拒まれた時など）は、例外の英語を出さない
+  const unreachable = loadDocuments(async () => { throw new TypeError('Failed to fetch'); });
+  await assert.rejects(unreachable.resolveDocumentUrl('s3://synthetic/key.pdf'), (err) => {
+    assert.equal(err.message, unreachable.DOCUMENT_NETWORK_MESSAGE);
+    assert.ok(!(err instanceof unreachable.DocumentAuthRequiredError));
+    assert.ok(!err.message.includes('Failed to fetch'));
+    assertUserFacing(err.message);
+    return true;
+  });
+
   const ok = loadDocuments(respond(200, { url: 'https://synthetic.invalid/doc.pdf' }));
   assert.equal(await ok.resolveDocumentUrl('s3://synthetic/key.pdf'), 'https://synthetic.invalid/doc.pdf');
 });

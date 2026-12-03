@@ -36,15 +36,19 @@ export const SERVER_MESSAGE_ERROR_NAMES = Object.freeze([
 
 /** 利用者に出す固定の文。何が起きたかと、次に何をすればよいかを 1 つの帯で読めるようにする */
 export const CHAT_SEND_ERROR_MESSAGES = Object.freeze({
-  network: '通信できなかったため、質問を送れませんでした。ネットワークの接続を確かめてから、もう一度送ってください。',
+  // 許可された回線の外では、事前の確認の通信（CORS の preflight）が拒まれて状態コードが画面に届かず、通信の失敗に見える。
+  // そのため、通信の失敗の文にも社内のネットワークの確認を入れる
+  network: '通信できなかったため、質問を送れませんでした。ネットワークの接続と、社内のネットワークから接続しているかを確かめてから、もう一度送ってください。',
   tooLong: `質問が長すぎるため、送れませんでした。質問は ${CHAT_QUERY_MAX_LENGTH.toLocaleString('en-US')} 文字以内に短くして、もう一度送ってください。`,
+  emptyQuery: '質問が入力されていないため、送れませんでした。質問を入力してから送ってください。',
   badRequest: '質問を受け付けられませんでした。ページを再読み込みしてから、もう一度送ってください。',
   forbidden: 'アクセスが許可されなかったため、質問を送れませんでした。社内のネットワークから接続しているかを確かめてください。続く場合は管理者にお問い合わせください。',
   sessionNotFound: 'この会話が見つからないため、続けて質問できませんでした。「新規チャット」から質問してください。',
   rateLimited: '利用が集中しているため、受け付けられませんでした。1 分ほど待ってから、もう一度送ってください。',
   serverError: 'サーバーで問題が起きたため、回答を作れませんでした。少し待ってから、もう一度送ってください。',
   unavailable: 'サービスが一時的に使えない状態です。少し待ってから、もう一度送ってください。',
-  timeout: '回答の作成に時間がかかり、画面で受け取れませんでした。少し待ってからこの会話を開き直すと、回答が表示される場合があります。表示されなければ、もう一度送ってください。',
+  // 新しい会話の 1 問目では、画面がまだ会話を一覧に持っていない。「この会話を開き直す」とは書かず、再読み込みを案内する
+  timeout: '回答の作成に時間がかかり、画面で受け取れませんでした。少し待ってからページを再読み込みすると、会話の一覧から回答を確認できる場合があります。見つからなければ、もう一度送ってください。',
   unknown: '質問を送れませんでした。少し待ってから、もう一度送ってください。続く場合は、ページを再読み込みしてください。',
 });
 
@@ -52,6 +56,9 @@ const SERVER_MESSAGE_NAMES = new Set(SERVER_MESSAGE_ERROR_NAMES);
 const JAPANESE_TEXT = /[぀-ヿ㐀-鿿]/u;
 const URL_LIKE = /(?:https?|s3):\/\/|www\./iu;
 const SERVER_MESSAGE_MAX_LENGTH = 200;
+// rag の検証の文（lambda/rag/rag-function/app.py の validation_error）。見分けるためだけに使い、画面には出さない
+const QUERY_TOO_LONG = /^Query must be at most \d+ characters$/u;
+const QUERY_REQUIRED = /^Query is required$/u;
 
 /**
  * 決めた名前で、日本語の、URL を含まない短い文の時だけ返す。それ以外は null。
@@ -98,12 +105,22 @@ export function chatSendErrorMessage(err, options = {}) {
   const serverMessage = trustedServerMessage(e.response?.data);
   if (serverMessage) return serverMessage;
 
+  const data = e.response?.data;
+  const serverError = data && typeof data === 'object' && typeof data.error === 'string' ? data.error : '';
+  const serverText = data && typeof data === 'object' && typeof data.message === 'string' ? data.message : '';
+
   if (status === 400) {
+    // 理由はサーバーの検証の文で見分ける（画面には出さない）。文が無い時だけ、送った質問の字数で判定する
+    if (QUERY_TOO_LONG.test(serverText)) return CHAT_SEND_ERROR_MESSAGES.tooLong;
+    if (QUERY_REQUIRED.test(serverText)) return CHAT_SEND_ERROR_MESSAGES.emptyQuery;
     const query = typeof options.query === 'string' ? options.query : '';
-    return [...query].length > CHAT_QUERY_MAX_LENGTH ? CHAT_SEND_ERROR_MESSAGES.tooLong : CHAT_SEND_ERROR_MESSAGES.badRequest;
+    return !serverText && [...query].length > CHAT_QUERY_MAX_LENGTH
+      ? CHAT_SEND_ERROR_MESSAGES.tooLong
+      : CHAT_SEND_ERROR_MESSAGES.badRequest;
   }
   if (status === 403) return CHAT_SEND_ERROR_MESSAGES.forbidden;
-  if (status === 404) return CHAT_SEND_ERROR_MESSAGES.sessionNotFound;
+  // 会話が無い時の 404 は rag が error: NotFound で返す。経路が無い時の 404（設定の誤りなど）は会話の案内にしない
+  if (status === 404) return serverError === 'NotFound' ? CHAT_SEND_ERROR_MESSAGES.sessionNotFound : CHAT_SEND_ERROR_MESSAGES.unknown;
   if (status === 429) return CHAT_SEND_ERROR_MESSAGES.rateLimited;
   if (status === 503) return CHAT_SEND_ERROR_MESSAGES.unavailable;
   if (status === 504) return CHAT_SEND_ERROR_MESSAGES.timeout;

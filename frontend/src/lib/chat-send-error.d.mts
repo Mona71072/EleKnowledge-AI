@@ -3,6 +3,7 @@ export declare const SERVER_MESSAGE_ERROR_NAMES: readonly string[];
 export type ChatSendErrorKind =
   | 'network'
   | 'tooLong'
+  | 'emptyQuery'
   | 'badRequest'
   | 'forbidden'
   | 'sessionNotFound'

@@ -107,6 +107,10 @@ export class DocumentAuthRequiredError extends Error {
 export const DOCUMENT_FORBIDDEN_MESSAGE =
   'この資料を開くことが許可されませんでした。社内のネットワークから接続しているかを確かめてください。続く場合は管理者にお問い合わせください。';
 
+/** 応答が届かなかった時に出す文 */
+export const DOCUMENT_NETWORK_MESSAGE =
+  '通信できなかったため、資料を開けませんでした。ネットワークの接続と、社内のネットワークから接続しているかを確かめてから、もう一度開いてください。';
+
 /**
  * 403（アクセスが許可されない）。ログインし直しても直らないため、ログイン画面へは送らない。
  * GET /rag/document の Lambda は 403 を返さない（未ログインは 401）ので、403 は API Gateway の
@@ -130,9 +134,16 @@ export async function resolveDocumentUrl(sourceUri: string, ctx?: DocumentOpenCo
   const base = process.env.NEXT_PUBLIC_RAG_API_URL || '';
   if (!base) throw new Error('API設定が見つかりません');
 
-  const res = await fetch(`${base}/rag/document?uri=${encodeURIComponent(sourceUri)}${contextQuery(ctx)}`, {
-    headers: authHeaders(token),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${base}/rag/document?uri=${encodeURIComponent(sourceUri)}${contextQuery(ctx)}`, {
+      headers: authHeaders(token),
+    });
+  } catch {
+    // 応答が届かなかった。許可された回線の外では、事前の確認の通信（CORS の preflight）が拒まれて
+    // 403 が画面に届かず、ここに来る。例外の英語の文（Failed to fetch）は出さない
+    throw new Error(DOCUMENT_NETWORK_MESSAGE);
+  }
 
   if (res.status === 401) throw new DocumentAuthRequiredError();
   if (res.status === 403) throw new DocumentForbiddenError();
