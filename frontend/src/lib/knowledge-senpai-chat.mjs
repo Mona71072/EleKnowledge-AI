@@ -270,6 +270,11 @@ export function createSenpaiChat({
     } catch (error) {
       if (!isCurrent(run)) return;
       const cancelled = run.controller.signal.aborted || error?.code === 'cancelled';
+      if (!cancelled && error instanceof KnowledgeResearchError && error.retryable) {
+        // サーバーが何も保存していない失敗（回答の作成の時間切れ）。会話を止めず、次の送信で再び呼ぶ。
+        updateLane(run, mode, makeLane('error', error.message));
+        return;
+      }
       const message = error instanceof KnowledgeResearchError
         ? error.message
         : cancelled ? '検索を中止しました。続きの会話はリセットして再開してください'
