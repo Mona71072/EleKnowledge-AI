@@ -85,7 +85,7 @@ def test_read_timeout_is_not_retried_in_normal_and_law(rag_app, monkeypatch, gen
     with pytest.raises(rag_app.GenerationTimeoutError):
         rag_app.generate_response_with_claude(
             QUESTION, kb_results, mode=mode, search_query=QUESTION,
-            request_deadline=time.monotonic() + 20,
+            generation_deadline=time.monotonic() + 20,
         )
     assert gen["client"].calls == 1 and gen["sleeps"] == []
     output = capsys.readouterr().out
@@ -99,7 +99,7 @@ def test_knowhow_answer_read_timeout_is_not_retried(rag_app, gen):
     gen["client"] = _Client([_read_timeout(), None])
     with pytest.raises(rag_app.GenerationTimeoutError):
         rag_app._generate_knowhow_text("system", [{"role": "user", "content": QUESTION}],
-                                       request_deadline=time.monotonic() + 20)
+                                       generation_deadline=time.monotonic() + 20)
     assert gen["client"].calls == 1
 
 
@@ -281,7 +281,7 @@ def test_handler_law_returns_timeout_response_without_saving(rag_app, monkeypatc
     assert saved == []
 
 
-def test_handler_passes_the_request_deadline_to_generation(rag_app, monkeypatch, gen):
+def test_handler_passes_the_generation_deadline_to_generation(rag_app, monkeypatch, gen):
     seen = {}
     saved = []
     _common_pipeline(rag_app, monkeypatch, saved)
@@ -294,7 +294,9 @@ def test_handler_passes_the_request_deadline_to_generation(rag_app, monkeypatch,
     }]})
 
     def generate(*_args, **kwargs):
-        seen["deadline"] = kwargs.get("request_deadline")
+        seen["deadline"] = kwargs.get("generation_deadline")
+        # PR #270 は request_deadline を引用の経路の判定に使う。名前を分け、引数が重ならないようにしている
+        assert "request_deadline" not in kwargs
         return "回答"
 
     monkeypatch.setattr(rag_app, "generate_response_with_claude", generate)
@@ -302,6 +304,55 @@ def test_handler_passes_the_request_deadline_to_generation(rag_app, monkeypatch,
     response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
     assert response["statusCode"] == 200
     assert before < seen["deadline"] <= time.monotonic() + rag_app.RESPONSE_TIME_BUDGET_SECONDS
+
+    # 生成の期限だけを別の設定で変えられる（既定は応答予算と同じ）
+    monkeypatch.setattr(rag_app, "GENERATION_DEADLINE_SECONDS", rag_app.RESPONSE_TIME_BUDGET_SECONDS + 2)
+    before = time.monotonic()
+    rag_app.lambda_handler(_event({"query": QUESTION}), None)
+    assert before + rag_app.RESPONSE_TIME_BUDGET_SECONDS + 2 <= seen["deadline"]
+    assert seen["deadline"] <= time.monotonic() + rag_app.RESPONSE_TIME_BUDGET_SECONDS + 2
+
+
+def test_generation_deadline_defaults_to_the_response_budget_and_rejects_29_or_more(load_rag_module, monkeypatch):
+    import sys
+    from unittest.mock import patch
+    monkeypatch.delenv("GENERATION_DEADLINE_SECONDS", raising=False)
+    monkeypatch.setenv("RESPONSE_TIME_BUDGET_SECONDS", "24")
+    with patch("boto3.client"), patch("boto3.resource"):
+        mod = load_rag_module("rag_app_generation_deadline_default", "app.py")
+    assert mod.GENERATION_DEADLINE_SECONDS == 24
+    monkeypatch.setenv("GENERATION_DEADLINE_SECONDS", "29")
+    with patch("boto3.client"), patch("boto3.resource"), pytest.raises(ValueError):
+        load_rag_module("rag_app_generation_deadline_invalid", "app.py")
+    sys.modules.pop("rag_app_generation_deadline_invalid", None)
+
+
+# ------------------------------------------------------------------ ストリーミング（PR #250）と合わせた時
+def test_streaming_call_is_never_retried_and_uses_the_shared_client(rag_app, gen):
+    """本文を流す呼び出し（on_text あり）は、途中まで流した本文を流し直さないよう 1 回だけ呼ぶ。"""
+    from botocore.exceptions import ConnectionClosedError
+    calls = []
+
+    def streaming_invoke(client, model_id, system_prompt, messages, call_name=None, on_text=None):
+        calls.append(client)
+        on_text("途中まで")
+        raise ConnectionClosedError(endpoint_url="https://bedrock-runtime")
+
+    streamed = []
+    with pytest.raises(ConnectionClosedError):
+        rag_app.invoke_generation_within_deadline(
+            time.monotonic() + 25, "m", "s", [], invoke=streaming_invoke, on_text=streamed.append)
+    assert calls == [rag_app.bedrock_runtime] and streamed == ["途中まで"]
+    assert gen["timeouts"] == [] and gen["sleeps"] == []
+
+    def read_timeout_invoke(client, model_id, system_prompt, messages, call_name=None, on_text=None):
+        calls.append(client)
+        raise _read_timeout()
+
+    with pytest.raises(ReadTimeoutError):
+        rag_app.invoke_generation_within_deadline(
+            time.monotonic() + 25, "m", "s", [], invoke=read_timeout_invoke, on_text=streamed.append)
+    assert len(calls) == 2
 
 
 def test_frontend_shows_the_same_timeout_message(rag_app):

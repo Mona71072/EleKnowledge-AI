@@ -274,6 +274,14 @@ SYNC_GENERATION_MAX_ATTEMPTS = 1 + int(os.environ.get('BEDROCK_MAX_ATTEMPTS', '4
 GENERATION_RETRY_MIN_REMAINING_SECONDS = float(
     os.environ.get('GENERATION_RETRY_MIN_REMAINING_SECONDS', '10')
 )
+# 生成が終わっていなければならない時刻（受付からの秒）。既定は応答予算（RESPONSE_TIME_BUDGET_SECONDS、
+# 既定 26 秒）と同じで、API Gateway の 29 秒までに保存・応答と、受付前の時間（コールドスタート等）を残す。
+# 26〜29 秒で終わっていた回答（2026-12-03 時点の共有 dev の直近 30 日で 171 件中 13 件）を通すかは itai が決めるため、
+# 値は変えずに変えられる形にだけしておく。29 秒以上は API Gateway に必ず切られるので受け付けない。
+GENERATION_DEADLINE_SECONDS = float(os.environ.get(
+    'GENERATION_DEADLINE_SECONDS', os.environ.get('RESPONSE_TIME_BUDGET_SECONDS', '26')))
+if not 0 < GENERATION_DEADLINE_SECONDS < 29:
+    raise ValueError('GENERATION_DEADLINE_SECONDS must be between 0 and 29')
 
 
 @functools.lru_cache(maxsize=None)
@@ -386,26 +394,32 @@ def _log_generation_attempt(event_name: str, call_name: str, attempt: int, start
     }, separators=(',', ':')))
 
 
-def invoke_generation_within_deadline(request_deadline, model_id: str, system_prompt: str,
+def invoke_generation_within_deadline(deadline, model_id: str, system_prompt: str,
                                       messages: list, call_name: str = 'answer',
                                       invoke=None, request_id: str = None, **kwargs) -> tuple:
     """同期の回答の生成。読み取りの時間切れではやり直さず GenerationTimeoutError を出す。
 
-    request_deadline（time.monotonic() 基準）までの残りを読み取りの期限にする（上限は BEDROCK_READ_TIMEOUT）。
+    deadline（time.monotonic() 基準）までの残りを読み取りの期限にする（上限は BEDROCK_READ_TIMEOUT）。
     スロットリング・一時的な 5xx・接続の失敗は、待った後の残りが GENERATION_RETRY_MIN_REMAINING_SECONDS
-    以上ある時だけやり直す。request_deadline が None なら読み取りの期限は BEDROCK_READ_TIMEOUT。
+    以上ある時だけやり直す。deadline が None なら読み取りの期限は BEDROCK_READ_TIMEOUT。
     invoke は invoke_generation と同じ形の生成関数（API の引用の経路などを同じ規則で呼ぶため）。
     request_id は API Gateway のリクエスト ID（ログの行に付ける。生成には渡さない）。
     """
     invoke = invoke or invoke_generation
+    if kwargs.get('on_text') is not None:
+        # 本文を流す呼び出し（ストリーミング。生成関数に on_text が渡る）は、途中まで流した本文を
+        # 流し直さないよう、ここではやり直さず、期限も付けず、共有のクライアントで 1 回だけ呼ぶ。
+        # 共有のクライアントの SDK の再試行は、流し始める前の要求にしか効かない。
+        return invoke(bedrock_runtime, model_id, system_prompt, messages,
+                      call_name=call_name, **kwargs)
     log = functools.partial(_log_generation_attempt, request_id=request_id)
     started = time.monotonic()
     attempt = 0
     while True:
         attempt += 1
         read_timeout = SYNC_GENERATION_READ_TIMEOUT_SECONDS
-        if request_deadline is not None:
-            read_timeout = min(read_timeout, int(request_deadline - time.monotonic()))
+        if deadline is not None:
+            read_timeout = min(read_timeout, int(deadline - time.monotonic()))
         if read_timeout < 1:
             log('generation_timeout', call_name, attempt, started,
                 cause='no_time_left', retried=False, readTimeoutSeconds=None)
@@ -428,7 +442,7 @@ def invoke_generation_within_deadline(request_deadline, model_id: str, system_pr
                     else GENERATION_RETRY_TRANSIENT_BASE_SECONDS)
             delay = random.random() * min(GENERATION_RETRY_MAX_BACKOFF_SECONDS,
                                           base * (2 ** (attempt - 1)))
-            if (request_deadline is not None and request_deadline - time.monotonic() - delay
+            if (deadline is not None and deadline - time.monotonic() - delay
                     < GENERATION_RETRY_MIN_REMAINING_SECONDS):
                 log('generation_retry_skipped', call_name, attempt, started, reason=kind)
                 raise
@@ -2087,11 +2101,11 @@ def extract_response_text(response_body: dict) -> str:
     return ""
 
 
-def _generate_knowhow_text(system_prompt: str, messages: list, request_deadline=None,
+def _generate_knowhow_text(system_prompt: str, messages: list, generation_deadline=None,
                            request_id: str = None) -> str:
     """ノウハウ回答の生成。空・空白のみは成功として扱わない。"""
     text = invoke_generation_within_deadline(
-        request_deadline, BEDROCK_MODEL_ID, system_prompt, messages, call_name='knowhow_answer',
+        generation_deadline, BEDROCK_MODEL_ID, system_prompt, messages, call_name='knowhow_answer',
         request_id=request_id,
     )[0]
     if not isinstance(text, str) or not text.strip():
@@ -2160,10 +2174,10 @@ def has_knowhow_candidates(knowhow_results) -> bool:
 def generate_response_with_claude(query: str, kb_results: dict, chat_history: list = None,
                                   mode: str = "normal", search_query: str = None,
                                   rank_key: str = None, return_meta: bool = False,
-                                  request_deadline: float = None, request_id: str = None):
+                                  generation_deadline: float = None, request_id: str = None):
     """
     設定された Bedrock モデルと Knowledge Base の検索結果から回答を生成する。
-    request_deadline（time.monotonic() 基準）までに終わらなければ、やり直さず GenerationTimeoutError。
+    generation_deadline（time.monotonic() 基準）までに終わらなければ、やり直さず GenerationTimeoutError。
 
     return_meta=True のときは (本文, 生成メタ) を返す（検索トレース用）。生成メタは
     promptVersion・modelId・requestStyle・thinking・トークン数・停止理由・時間を持つ。
@@ -2199,7 +2213,7 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
 
         generation_started = time.perf_counter()
         assistant_message, usage, stop_reason = invoke_generation_within_deadline(
-            request_deadline, BEDROCK_MODEL_ID, system_prompt, messages,
+            generation_deadline, BEDROCK_MODEL_ID, system_prompt, messages,
             call_name='answer', request_id=request_id,
         )
         if not isinstance(assistant_message, str) or not assistant_message.strip():
@@ -3101,6 +3115,9 @@ def handle_rag_request(event, context, started_at):
 
     # 見出し生成は非同期であり、通常応答はBedrock見出し生成を待たない。
     request_deadline = time.monotonic() + RESPONSE_TIME_BUDGET_SECONDS
+    # 回答の生成の期限（受付から GENERATION_DEADLINE_SECONDS）。名前を request_deadline と分けるのは、
+    # 他の経路（API の引用など）が request_deadline を自分の判定に使っており、引数が重ならないようにするため。
+    generation_deadline = request_deadline + (GENERATION_DEADLINE_SECONDS - RESPONSE_TIME_BUDGET_SECONDS)
 
     # CORS headers
     headers = {
@@ -3392,7 +3409,7 @@ def handle_rag_request(event, context, started_at):
         if knowhow_only:
             response_type, ai_response = knowhow_answer.answer(
                 query, knowhow_payload, chat_history,
-                functools.partial(_generate_knowhow_text, request_deadline=request_deadline,
+                functools.partial(_generate_knowhow_text, generation_deadline=generation_deadline,
                                   request_id=telemetry.request_id_of(event)),
             )
             if model_from_question:
@@ -3696,7 +3713,7 @@ def handle_rag_request(event, context, started_at):
             search_query=search_query,
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
-            request_deadline=request_deadline,
+            generation_deadline=generation_deadline,
             request_id=telemetry.request_id_of(event),
         )
         # 生成メタはトレース用の任意情報。本文だけが返る実装（テストの差し替え等）でも応答は続ける
