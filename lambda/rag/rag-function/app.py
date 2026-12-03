@@ -332,6 +332,108 @@ def _get_query_rewrite_client():
     return bedrock_runtime_query_rewrite
 
 
+class GenerationTimeoutError(Exception):
+    """同期の生成が応答の期限までに終わらなかった。やり直さずに利用者へ返す。"""
+
+
+# 504 は画面（PR #255）が「API Gateway で切れたので保存された回答を読み直す」合図に使う。
+# この失敗では回答を保存しないので 503 にする（形は 500 と同じ error / message / requestId）。
+GENERATION_TIMEOUT_RESPONSE = {
+    'status_code': 503,
+    'error_name': 'GenerationTimeout',
+    'message': '回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。',
+    'stage': 'generate',
+}
+
+
+# 再試行の待ち時間の基準（boto3 の standard と同じ: スロットリング 1 秒・一時的な失敗 50 ミリ秒、上限 20 秒）
+GENERATION_RETRY_THROTTLE_BASE_SECONDS = 1.0
+GENERATION_RETRY_TRANSIENT_BASE_SECONDS = 0.05
+GENERATION_RETRY_MAX_BACKOFF_SECONDS = 20
+_GENERATION_THROTTLE_CODES = frozenset({
+    'Throttling', 'ThrottlingException', 'TooManyRequestsException', 'ServiceUnavailableException',
+})
+# モデル側の時間切れ（408）。botocore も再試行しない。読み取りの時間切れと同じ案内にする。
+_GENERATION_TIMEOUT_CODES = frozenset({'ModelTimeoutException'})
+
+
+def _generation_failure_kind(error) -> str | None:
+    """'timeout'（やり直さない）・'throttle' / 'transient'（残り時間があればやり直す）・None（やり直さない）。"""
+    if isinstance(error, ReadTimeoutError):
+        return 'timeout'
+    if isinstance(error, ClientError):
+        code = (error.response.get('Error') or {}).get('Code')
+        status = (error.response.get('ResponseMetadata') or {}).get('HTTPStatusCode')
+        if code in _GENERATION_TIMEOUT_CODES:
+            return 'timeout'
+        if code in _GENERATION_THROTTLE_CODES or status == 429:
+            return 'throttle'
+        return 'transient' if status in (500, 502, 503, 504) else None
+    if isinstance(error, (BotoConnectionError, ConnectionClosedError)):
+        return 'transient'
+    return None
+
+
+def _log_generation_attempt(event_name: str, call_name: str, attempt: int, started: float,
+                            **fields) -> None:
+    # 質問文・本文・userId は出さない。再試行の行は、成功したやり直しで P1-rag-error-lines が鳴らないよう
+    # Error / Exception の語を含めない（失敗を返す時は error_response の rag_error 行が鳴らす）。
+    print(json.dumps({
+        'event': event_name, 'call': call_name, 'attempt': attempt,
+        'elapsedMs': int((time.monotonic() - started) * 1000), **fields,
+    }, separators=(',', ':')))
+
+
+def invoke_generation_within_deadline(request_deadline, model_id: str, system_prompt: str,
+                                      messages: list, call_name: str = 'answer',
+                                      invoke=None, **kwargs) -> tuple:
+    """同期の回答の生成。読み取りの時間切れではやり直さず GenerationTimeoutError を出す。
+
+    request_deadline（time.monotonic() 基準）までの残りを読み取りの期限にする（上限は BEDROCK_READ_TIMEOUT）。
+    スロットリング・一時的な 5xx・接続の失敗は、待った後の残りが GENERATION_RETRY_MIN_REMAINING_SECONDS
+    以上ある時だけやり直す。request_deadline が None なら読み取りの期限は BEDROCK_READ_TIMEOUT。
+    invoke は invoke_generation と同じ形の生成関数（API の引用の経路などを同じ規則で呼ぶため）。
+    """
+    invoke = invoke or invoke_generation
+    started = time.monotonic()
+    attempt = 0
+    while True:
+        attempt += 1
+        read_timeout = SYNC_GENERATION_READ_TIMEOUT_SECONDS
+        if request_deadline is not None:
+            read_timeout = min(read_timeout, int(request_deadline - time.monotonic()))
+        if read_timeout < 1:
+            _log_generation_attempt('generation_timeout', call_name, attempt, started,
+                                    cause='no_time_left', retried=False)
+            raise GenerationTimeoutError('no time left for generation')
+        try:
+            return invoke(_sync_generation_client(read_timeout), model_id, system_prompt, messages,
+                          call_name=call_name, **kwargs)
+        except (ClientError, BotoCoreError) as error:
+            kind = _generation_failure_kind(error)
+            if kind == 'timeout':
+                _log_generation_attempt(
+                    'generation_timeout', call_name, attempt, started, retried=False,
+                    cause='model_timeout' if isinstance(error, ClientError) else 'read_timeout',
+                    readTimeoutSeconds=read_timeout,
+                )
+                raise GenerationTimeoutError('generation timed out') from error
+            if kind is None or attempt >= SYNC_GENERATION_MAX_ATTEMPTS:
+                raise
+            base = (GENERATION_RETRY_THROTTLE_BASE_SECONDS if kind == 'throttle'
+                    else GENERATION_RETRY_TRANSIENT_BASE_SECONDS)
+            delay = random.random() * min(GENERATION_RETRY_MAX_BACKOFF_SECONDS,
+                                          base * (2 ** (attempt - 1)))
+            if (request_deadline is not None and request_deadline - time.monotonic() - delay
+                    < GENERATION_RETRY_MIN_REMAINING_SECONDS):
+                _log_generation_attempt('generation_retry_skipped', call_name, attempt, started,
+                                        reason=kind)
+                raise
+            _log_generation_attempt('generation_retry', call_name, attempt, started,
+                                    reason=kind, delayMs=int(delay * 1000))
+            time.sleep(delay)
+
+
 # フロントの安定キー → Knowledge Base の実メタデータ `category` 値。
 # 日本語表記はフロントの表示層に置き、API 契約はこのキーで固定する。
 CATEGORY_MAP = {
@@ -1972,108 +2074,6 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
         'cacheReadInputTokens': usage.get('cache_read_input_tokens', 0),
         'cacheWriteInputTokens': usage.get('cache_creation_input_tokens', 0),
     }, stop_reason
-
-
-class GenerationTimeoutError(Exception):
-    """同期の生成が応答の期限までに終わらなかった。やり直さずに利用者へ返す。"""
-
-
-# 504 は画面（PR #255）が「API Gateway で切れたので保存された回答を読み直す」合図に使う。
-# この失敗では回答を保存しないので 503 にする（形は 500 と同じ error / message / requestId）。
-GENERATION_TIMEOUT_RESPONSE = {
-    'status_code': 503,
-    'error_name': 'GenerationTimeout',
-    'message': '回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。',
-    'stage': 'generate',
-}
-
-
-# 再試行の待ち時間の基準（boto3 の standard と同じ: スロットリング 1 秒・一時的な失敗 50 ミリ秒、上限 20 秒）
-GENERATION_RETRY_THROTTLE_BASE_SECONDS = 1.0
-GENERATION_RETRY_TRANSIENT_BASE_SECONDS = 0.05
-GENERATION_RETRY_MAX_BACKOFF_SECONDS = 20
-_GENERATION_THROTTLE_CODES = frozenset({
-    'Throttling', 'ThrottlingException', 'TooManyRequestsException', 'ServiceUnavailableException',
-})
-# モデル側の時間切れ（408）。botocore も再試行しない。読み取りの時間切れと同じ案内にする。
-_GENERATION_TIMEOUT_CODES = frozenset({'ModelTimeoutException'})
-
-
-def _generation_failure_kind(error) -> str | None:
-    """'timeout'（やり直さない）・'throttle' / 'transient'（残り時間があればやり直す）・None（やり直さない）。"""
-    if isinstance(error, ReadTimeoutError):
-        return 'timeout'
-    if isinstance(error, ClientError):
-        code = (error.response.get('Error') or {}).get('Code')
-        status = (error.response.get('ResponseMetadata') or {}).get('HTTPStatusCode')
-        if code in _GENERATION_TIMEOUT_CODES:
-            return 'timeout'
-        if code in _GENERATION_THROTTLE_CODES or status == 429:
-            return 'throttle'
-        return 'transient' if status in (500, 502, 503, 504) else None
-    if isinstance(error, (BotoConnectionError, ConnectionClosedError)):
-        return 'transient'
-    return None
-
-
-def _log_generation_attempt(event_name: str, call_name: str, attempt: int, started: float,
-                            **fields) -> None:
-    # 質問文・本文・userId は出さない。再試行の行は、成功したやり直しで P1-rag-error-lines が鳴らないよう
-    # Error / Exception の語を含めない（失敗を返す時は error_response の rag_error 行が鳴らす）。
-    print(json.dumps({
-        'event': event_name, 'call': call_name, 'attempt': attempt,
-        'elapsedMs': int((time.monotonic() - started) * 1000), **fields,
-    }, separators=(',', ':')))
-
-
-def invoke_generation_within_deadline(request_deadline, model_id: str, system_prompt: str,
-                                      messages: list, call_name: str = 'answer',
-                                      invoke=None, **kwargs) -> tuple:
-    """同期の回答の生成。読み取りの時間切れではやり直さず GenerationTimeoutError を出す。
-
-    request_deadline（time.monotonic() 基準）までの残りを読み取りの期限にする（上限は BEDROCK_READ_TIMEOUT）。
-    スロットリング・一時的な 5xx・接続の失敗は、待った後の残りが GENERATION_RETRY_MIN_REMAINING_SECONDS
-    以上ある時だけやり直す。request_deadline が None なら読み取りの期限は BEDROCK_READ_TIMEOUT。
-    invoke は invoke_generation と同じ形の生成関数（API の引用の経路などを同じ規則で呼ぶため）。
-    """
-    invoke = invoke or invoke_generation
-    started = time.monotonic()
-    attempt = 0
-    while True:
-        attempt += 1
-        read_timeout = SYNC_GENERATION_READ_TIMEOUT_SECONDS
-        if request_deadline is not None:
-            read_timeout = min(read_timeout, int(request_deadline - time.monotonic()))
-        if read_timeout < 1:
-            _log_generation_attempt('generation_timeout', call_name, attempt, started,
-                                    cause='no_time_left', retried=False)
-            raise GenerationTimeoutError('no time left for generation')
-        try:
-            return invoke(_sync_generation_client(read_timeout), model_id, system_prompt, messages,
-                          call_name=call_name, **kwargs)
-        except (ClientError, BotoCoreError) as error:
-            kind = _generation_failure_kind(error)
-            if kind == 'timeout':
-                _log_generation_attempt(
-                    'generation_timeout', call_name, attempt, started, retried=False,
-                    cause='model_timeout' if isinstance(error, ClientError) else 'read_timeout',
-                    readTimeoutSeconds=read_timeout,
-                )
-                raise GenerationTimeoutError('generation timed out') from error
-            if kind is None or attempt >= SYNC_GENERATION_MAX_ATTEMPTS:
-                raise
-            base = (GENERATION_RETRY_THROTTLE_BASE_SECONDS if kind == 'throttle'
-                    else GENERATION_RETRY_TRANSIENT_BASE_SECONDS)
-            delay = random.random() * min(GENERATION_RETRY_MAX_BACKOFF_SECONDS,
-                                          base * (2 ** (attempt - 1)))
-            if (request_deadline is not None and request_deadline - time.monotonic() - delay
-                    < GENERATION_RETRY_MIN_REMAINING_SECONDS):
-                _log_generation_attempt('generation_retry_skipped', call_name, attempt, started,
-                                        reason=kind)
-                raise
-            _log_generation_attempt('generation_retry', call_name, attempt, started,
-                                    reason=kind, delayMs=int(delay * 1000))
-            time.sleep(delay)
 
 
 def extract_response_text(response_body: dict) -> str:
