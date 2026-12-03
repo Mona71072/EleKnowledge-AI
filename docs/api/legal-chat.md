@@ -88,7 +88,7 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 
 - 法令のストリームを使えるのは、通常モードの対象（`RagStreamingAudience`／`NEXT_PUBLIC_RAG_STREAMING`）と法令の対象の**両方**に入る利用者だけ。`RagStreamingEnabled=false` の環境には経路そのものが無い。
 - 管理者かどうかは、検証済みの ID トークンのグループ（`cognito:groups`）だけで決める。要求の本文の値は見ない。
-- 先輩チャット（`includeKnowhow: true`、または `senpaiConversationId`・`senpaiTurnId` が付いた要求）は対象にしない。**400** `ValidationError`（`Streaming supports the normal and law modes only`）。法令の対象に入っている利用者でも同じ。
+- 先輩チャット（`includeKnowhow: true`、または `senpaiConversationId`・`senpaiTurnId` が付いた要求）は対象にしない。下の 1〜6 の検査を通った要求には **400** `ValidationError`（`Streaming supports the normal and law modes only`）を返す。法令の対象に入っている利用者でも、法令の対象が `off` でも同じ（8 の 403 より先に返す）。
 
 **断る順と応答**（どれもストリームを始めずに、普通の JSON で返す）
 
@@ -96,11 +96,11 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 
 1. 本文が JSON のオブジェクトでない（400 `ValidationError`）
 2. 認証（401）
-3. モード・先輩チャットの指定の誤り（400 `ValidationError`）
+3. モード・先輩チャットの指定の誤り（400 `ValidationError`）。先輩チャットの識別子が付いた要求は、ここで先輩チャットを使える人（開発環境の管理者）かも確かめ、使えなければ **403** `FeatureUnavailable`「先輩チャットは開発環境の管理者のみ利用できます」
 4. 法令機能が無効（**403** `FeatureUnavailable`「法令モードは利用できません」）。`POST /rag/query` と同じ条件・同じ応答。同期へ送り直しても同じ結果なので、**送り直さない**
 5. 質問・絞り込みの誤り（400 `ValidationError`）
-6. 会話の所有・モードの不一致（404 `NotFound`・409 `SessionModeMismatch`）
-7. 先輩チャットの要求（400 `ValidationError`。上のとおり）
+6. 会話の所有・モードの不一致・先輩チャットの相談との不一致（404 `NotFound`・409 `SessionModeMismatch`・409 `SenpaiConversationMismatch`）
+7. ここまでを通った先輩チャットの要求（400 `ValidationError`。上のとおり）
 8. 法令の対象の外（**403**。下の JSON）。検索・生成・保存・途中経過の前に返すので、呼び出し側は同じ質問を `POST /rag/query` へ 1 回だけ送ってよい
 
 ```json

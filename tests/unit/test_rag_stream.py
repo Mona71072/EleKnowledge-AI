@@ -293,11 +293,16 @@ def _law_event(groups=None, **body):
     return event
 
 
-def test_senpai_tagged_law_request_is_rejected_even_inside_the_law_audience(rag_app, monkeypatch, handler_env):
-    """先輩チャットの識別子が付いた法令の要求（includeKnowhow なし）も先輩チャットの要求。法令の対象でも断る。"""
+@pytest.mark.parametrize('law_audience', ['all', 'off'])
+def test_senpai_tagged_law_request_is_rejected_even_inside_the_law_audience(
+        rag_app, monkeypatch, handler_env, law_audience):
+    """先輩チャットの識別子が付いた法令の要求（includeKnowhow なし）も先輩チャットの要求。法令の対象でも断る。
+
+    対象が off の時も、同期へのやり直しを許す 403 StreamingNotAllowed より先に 400 を返す。
+    """
     calls = []
     _law(monkeypatch, rag_app, calls)
-    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'all')
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', law_audience)
     monkeypatch.setattr(rag_app, 'ENVIRONMENT', 'dev')
     monkeypatch.setattr(rag_app, 'query_law_knowledge_base',
                         lambda *args, **kwargs: pytest.fail('law KB must not be searched'))
