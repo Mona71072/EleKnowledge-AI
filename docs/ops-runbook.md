@@ -94,7 +94,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-kb-zero-hit**（未デプロイ・監視スタック） | 同じ not_found が 1 日に 2 件以上 | 同上。保存クエリ `rag-error-lines` も見る | KB の切替・同期失敗・Retrieve 権限。§5.8 の順で確認 |
 | **P1-rag-stream-answer-lost** / **P1-rag-stream-errors**（未デプロイ・監視スタック） | ストリーミング回答が途中で失敗し、保存されなかった（API Gateway では 200 に見える） | `/aws/lambda/rag-stream-dev` の `rag_request` 行。手順は §5.9 | Bedrock の失敗か、関数の制限時間（120 秒）。利用者の画面には「回答を最後まで受け取れませんでした」と出ている |
 | **P1-rag-stream-duration-max**（未デプロイ・監視スタック） | 1 回のストリーミング回答が 100 秒超（制限時間 120 秒の手前） | 同上（`latencyMs`）。§5.9 | Bedrock / KB の遅延。超えると回答が切れる |
-| P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90 | 5 分ごとの p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超の 5 分が、直近 1 時間に 3 つ以上（2026-12-03 に変更。未デプロイ）。1 件の遅い回答では鳴らない | 同上（`latencyMs`・`firstDeltaMs`）。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
+| P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90 | 5 分ごとの p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超の 5 分が、直近 1 時間に 3 つ以上（2026-12-03 に変更。未デプロイ）。1 件の遅い回答では鳴らない。全文の p90 は通常モード（`mode=normal`）の回答だけを数え、法令のストリームは数えない（§5.9.1） | 同上（`latencyMs`・`firstDeltaMs`）。全文の p90 は保存クエリ `rag-stream-latency`。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
 | P2-rag-duration-p90（2026-11-24 に計算の元を、2026-12-03 に鳴る条件を変更。未デプロイ） | 同期の回答の遅い状態が続いている: 5 分ごとの p90 が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上。質問の 1 行（`rag_request` の `latencyMs`。200 と 500 以上）から計算する。1 件の遅い質問では鳴らない | 保存クエリ `rag-request-latency`（アラームと同じ行を遅い順に出す）、Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock / KB の遅延が続いている。実際に 504 になった時は `P1-rag-api-5xx` が鳴る。続くなら代替モデル切替（§7）を検討 |
@@ -142,7 +142,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ### 5.2 回答が返らない・遅い
 
-> 最終検証: 2026-12-03 — 監視テンプレートと、共有 dev の 30 日の実測（`rag_request` 行・アラームの履歴）を照合（§1.1）。1〜8 は 2026-11-24 の 14 日の照合のまま。アラームの変更は未デプロイ
+> 最終検証: 2026-12-03 — 監視テンプレートと、共有 dev の 30 日の実測（`rag_request` 行・アラームの履歴）を照合（§1.1）。1〜8 は 2026-11-24 の 14 日の照合のまま。10 は監視テンプレートと共有 dev の `rag-stream-dev` の 30 日のログで照合。アラームの変更は未デプロイ
 
 1. `P1-rag-api-5xx`（実際に失敗した）と、`P2-rag-duration-p90`（遅い状態が続いている）の状態
 2. Bedrock メトリクス `InvocationLatency`（正常時 平均 9〜12 秒、Sonnet 5）
@@ -153,6 +153,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 7. アラームが数えた行そのものは、保存クエリ `EleKnowledge/<環境>/rag-request-latency` で見る（条件はアラームのフィルターと同じ: `rag_request` 行・経路 `/rag/query`・200 と 500 以上）。`rag-slow-requests` は Lambda の実行時間（見出し生成の実行も出る）、`slow-requests` は API Gateway の時間で、どちらもアラームとは別の数字
 8. このアラームに入らないもの: 関数が制限時間で切れて `rag_request` 行を出せなかった実行。利用者には 504 が返り、`P1-rag-api-5xx` と Lambda の `Errors` で分かる
 9. 2026-12-03 の見直し: p90 は「5 分ごとの p90 が 20 秒超の 5 分が、直近 1 時間に 3 つ以上」で鳴らす。25 秒超えのアラーム（4. で P2 にしたもの）は外した。30 日の再現で、今までの形は p90 が 30 回・25 秒超えが 24 回鳴り、どれも間が空いた後の 1 問目のような 1 件の遅い質問だった。新しい条件は 2 回で、遅い質問が 1 時間に 3 件以上続いた 2 回（11/23 午前・12/03 午前）を両方捕まえる。根拠の表は §1.1
+10. ストリーミング回答（`rag-stream`）の `P2-rag-stream-duration-p90` も、同じ考え方で `rag_request` 行の `latencyMs` から作る数字（`EleKnowledge/<環境>/Rag` の `StreamLatencyMs`）を見る。数えるのは通常モード（`mode=normal`）だけで、法令のストリームは数えない（§5.9.1）
 
 ### 5.3 回答が空・変
 1. `/admin/failures` に not_found が増えていないか（KB 側の変化）
@@ -211,17 +212,29 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 > 最終検証: 2026-11-24 — 監視テンプレートと `lambda/rag/rag-function/app.py`（`handle_stream_request`）・`telemetry.py` の照合。未デプロイで、実環境での発報は未確認（3. の p90 の鳴り方だけ 2026-12-03 に監視テンプレートと共有 dev の 30 日のアラームの履歴で照合）
 
 - 意味: 通常モードの回答を届いた順に出す経路（`POST /rag/query/stream`、関数 `rag-stream-<env>`）の検知。応答が始まった後の失敗は API Gateway では 200 に見えるので、5XX のアラームには乗らない。設計は [ストリーミングの設計](design-2026-11-20-rag-streaming.md) 6.4
-- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 5 つとメトリクスフィルタ 2 つを作る。空のままなら作らない
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 5 つ・メトリクスフィルタ 4 つ・保存クエリ 1 つ（`rag-stream-latency`）を作る。空のままなら作らない
 - 入れる前に: ロググループ `/aws/lambda/rag-stream-<env>` が要る（関数を 1 回呼べばできる）。無いとスタックの更新が失敗する
 - 数える元: `rag-stream` の `rag_request` 行（`streamed: true`・`statusCode`・`latencyMs`・`firstDeltaMs`）と、Lambda の標準の `Duration`・`Errors`。質問文・回答は行に出ない
 - 最初の確認（上から順に）:
   1. `P1-rag-stream-answer-lost`: `rag_request` 行で `streamed` が true・`statusCode` が 500 以上の行を探し、同じ `requestId` のエラー行で原因（Bedrock・KB・DynamoDB）を見る。回答は保存されていないので、利用者には質問の送り直しを案内する
   2. `P1-rag-stream-errors`: 関数が制限時間（`RagStreamLambdaTimeout`、既定 120 秒）で切れたか、起動に失敗したか。`REPORT` 行の `Duration` と `Status: timeout` を見る
-  3. `P1-rag-stream-duration-max` / `P2-rag-stream-duration-p90`: §5.2 と同じく Bedrock の `InvocationLatency` を見る。p90 の 2 つは、5 分ごとの p90 が超えた 5 分が直近 1 時間に 3 つ以上で鳴る（2026-12-03。1 件の遅い回答では鳴らない。§1.1）
+  3. `P1-rag-stream-duration-max` / `P2-rag-stream-duration-p90`: §5.2 と同じく Bedrock の `InvocationLatency` を見る。p90 の 2 つは、5 分ごとの p90 が超えた 5 分が直近 1 時間に 3 つ以上で鳴る（2026-12-03。1 件の遅い回答では鳴らない。§1.1）。`P2-rag-stream-duration-p90` が数えた行は、保存クエリ `EleKnowledge/<環境>/rag-stream-latency` で遅い順に見る（通常モードだけ。§5.9.1）
   4. `P2-rag-stream-first-text-p90`: `firstDeltaMs` が大きい行の検索トレースで、KB 検索の時間（`latencyMs`）を見る
 - 止めるとき: 画面は `NEXT_PUBLIC_RAG_STREAMING` を外して配信し直すと同期の回答に戻る。サーバーは `RagStreamingEnabled=false` で経路ごと消える（画面は経路が無いと分かると同期でやり直す）
 - 見えないもの: 途中で通信が切れて、画面が履歴から読み直して出せた回答の件数は、サーバーからは分からない（200 で正常に見える）
 - しきい値は 30 問の実測から決めた初期値。オンにして 2 週間の実績で見直す
+
+#### 5.9.1 全文の p90 は通常モードだけを数える（2026-12-03）
+
+> 最終検証: 2026-12-03 — 監視テンプレートと `telemetry.py`（`request_mode_of`）・`app.py`（`handle_stream_request`）の照合、フィルターの条件を CloudWatch Logs の `TestMetricFilter`（読み取りだけ）で合成の行に当てて確認、共有 dev の `rag-stream-dev` の 30 日のログで件数を確認（`rag_request` 行は 1 件・`mode=normal`）。未デプロイで、実環境での値の入り方・発報は未確認
+
+- なぜ: 法令チャットもストリームで返すようになる（設計 10 章 L10）。Lambda の `Duration` は関数の時間で `mode` で分けられず、法令の回答（生成だけで 15〜23 秒）が混ざると、通常モード用の 20 秒の p90 が鳴り続ける
+- 数え方: `rag-stream` の `rag_request` 行のうち、`streamed` が true・200 か 500 以上・`latencyMs` が 0 以上の行を、`mode` で分けて数字にする（名前空間は同期と同じ `EleKnowledge/<環境>/Rag`）
+  - `mode=normal` → `StreamLatencyMs`。`P2-rag-stream-duration-p90` はこれを見る
+  - `mode=law` → `StreamLawLatencyMs`。**アラームは置かず、数字だけためる**。2 週間の実績を見てから値を決める
+  - `mode` の無い行は、どちらにも入らない（`!=` では数えない）。今のサーバーは `rag_request` 行に必ず `normal` か `law` を出す（`law` 以外の値・本文を読めない時は `normal`）。この前提が変わる時はフィルターも見直す
+- モードで分けないもの: `P1-rag-stream-duration-max`（関数の最大時間。制限時間の手前の検知なので法令も含めて見る）・`P1-rag-stream-errors`・`P1-rag-stream-answer-lost`・`P2-rag-stream-first-text-p90`
+- 法令の時間を見る時: 保存クエリ `rag-stream-latency` の `mode = "normal"` を `mode = "law"` に替えて流す
 
 ## 6. データ保全と保持期間
 
