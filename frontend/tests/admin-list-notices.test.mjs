@@ -35,7 +35,7 @@ test('打ち切りの詳しい説明は API の note を使い、incomplete の�
 });
 
 test('画面の固定の文は前置きだけ（どこが欠けるかは API の note に任せる）', () => {
-  assert.equal(INCOMPLETE_LEAD, '読み取り行数の上限に達したため、一覧は不完全です。');
+  assert.equal(INCOMPLETE_LEAD, '読み取り行数の上限に達したため、読み残しがある可能性があります。');
   // 1 日だけで上限を超える時に事実と合わない案内を、画面に固定で持たない
   assert.ok(!PAGE.includes('期間を短くすると全部を表示できます'));
   assert.ok(!PAGE.includes('欠けているのは期間の古い側です'));
