@@ -6,6 +6,7 @@ export type ChatPageMessageKey =
   | 'openNotFound'
   | 'deleteFailed'
   | 'deleteNetwork'
+  | 'deleteSignedOut'
   | 'deleteConfirm'
   | 'noticesFailed'
   | 'copyFailed'

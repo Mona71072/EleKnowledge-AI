@@ -157,7 +157,7 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       pendingResearchRequestRef: { current: null },
       setError: (value) => { if (value) errors.push(value); },
       setLoading() {}, setIsLoadingSessions() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {},
-      setMessages() {}, setInput() {}, textareaRef: { current: null },
+      setMessages() {}, setInput() {}, textareaRef: { current: null }, currentSessionRef: { current: null },
       ragMode: 'normal', answerMode, researchModeAvailable: true,
       RESEARCH_MODE_SETTING: 'beta', loading: false, researchIsRunning: false,
       userId: 'synthetic-user', readOnlySession: false, input: answerMode === 'normal' && expected === CHAT_SEND_ERROR_MESSAGES.tooLong ? 'あ'.repeat(2001) : '質問',
@@ -231,7 +231,8 @@ test('送信の前: 字数の上限を超えた質問は送らずに案内し、
   }
 });
 
-test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち始めた文があれば上書きしない）', async () => {
+test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち始めた文があれば上書きしない。会話を切り替えていたら戻さない）', async () => {
+  for (const switched of [false, true]) {
   for (const [answerMode, err] of [
     ['normal', httpError(504, { message: 'Endpoint request timed out' })],
     ['normal', Object.assign(new axios.AxiosError('Network Error', 'ERR_NETWORK'), { request: {} })],
@@ -250,14 +251,17 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
+      currentSessionRef: { current: switched ? 'another-session' : null },
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
-    assert.equal(input, '盤の据付の基準は？', `${answerMode} ${err.response?.status ?? 'network'}`);
+    // 応答を待つ間に別の会話へ切り替えていたら、古い送信の質問を今の入力欄へ戻さない
+    assert.equal(input, switched ? '' : '盤の据付の基準は？', `${answerMode} ${err.response?.status ?? 'network'} switched=${switched}`);
+  }
   }
   // 戻す処理は、入力欄が空の時だけ質問を入れる
-  const restore = /setInput\(\(current\) => current \|\| input\)/u;
+  const restore = /if \(currentSessionRef\.current === currentSession\) setInput\(\(current\) => current \|\| input\)/u;
   assert.match(chatAst.getFullText(), restore);
 });
 

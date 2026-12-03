@@ -33,6 +33,8 @@ export const CHAT_PAGE_MESSAGES = Object.freeze({
   openNotFound: 'この会話は見つかりませんでした。削除された可能性があります。ページを再読み込みして、会話の一覧を確かめてください。',
   deleteFailed: `${LOAD_ACTIONS.delete.what}。${LOAD_ACTIONS.delete.next}`,
   deleteNetwork: `通信できなかったため、${LOAD_ACTIONS.delete.what}。${LOAD_ACTIONS.delete.networkNext}`,
+  // 削除の 401 は、ログイン画面へは送らない（その場で案内する）
+  deleteSignedOut: `ログインの状態を確かめられなかったため、${LOAD_ACTIONS.delete.what}。ページを再読み込みしてください。ログイン画面が出たら、ログインし直してください。`,
   deleteConfirm: 'この会話を削除しますか？',
   // チャットの上の帯（障害・メンテナンスの案内）が読めない時。チャットは使えるので、止めずに知らせるだけにする
   noticesFailed: 'お知らせ（障害やメンテナンスの案内）を読み込めませんでした。チャットはこのまま使えます。案内を確かめる時は、少し待ってからページを再読み込みしてください。',
@@ -63,7 +65,8 @@ function isNetworkFailure(err) {
 }
 
 /**
- * 会話の一覧・会話を開く・削除の失敗から、利用者に出す文を返す（401 は呼ぶ側でログイン画面へ送る）。
+ * 会話の一覧・会話を開く・削除の失敗から、利用者に出す文を返す（一覧と開くの 401 は、呼ぶ側でログイン画面へ送る。
+ * 削除の 401 は送らず、ここの文を出す）。
  * サーバーの英語（`Session not found`・`An unexpected error occurred`）や状態コードは出さない。
  * @param {'list' | 'open' | 'delete'} action
  * @param {unknown} err
@@ -72,7 +75,10 @@ function isNetworkFailure(err) {
 export function chatLoadErrorMessage(action, err) {
   const e = /** @type {any} */ (err);
   if (action === 'list') return isNetworkFailure(e) ? CHAT_PAGE_MESSAGES.listNetwork : CHAT_PAGE_MESSAGES.listFailed;
-  if (action === 'delete') return isNetworkFailure(e) ? CHAT_PAGE_MESSAGES.deleteNetwork : CHAT_PAGE_MESSAGES.deleteFailed;
+  if (action === 'delete') {
+    if (isNetworkFailure(e)) return CHAT_PAGE_MESSAGES.deleteNetwork;
+    return e?.response?.status === 401 ? CHAT_PAGE_MESSAGES.deleteSignedOut : CHAT_PAGE_MESSAGES.deleteFailed;
+  }
   if (isNetworkFailure(e)) return CHAT_PAGE_MESSAGES.openNetwork;
   return e?.response?.status === 404 ? CHAT_PAGE_MESSAGES.openNotFound : CHAT_PAGE_MESSAGES.openFailed;
 }

@@ -37,7 +37,8 @@ test('会話の一覧・開く・削除の失敗: 状態コードやサーバー
   assert.equal(chatLoadErrorMessage('delete', httpError(500, {})), CHAT_PAGE_MESSAGES.deleteFailed);
   assert.equal(chatLoadErrorMessage('delete', networkError()), CHAT_PAGE_MESSAGES.deleteNetwork);
   for (const text of [...Object.values(CHAT_PAGE_MESSAGES), ...Object.values(RESEARCH_STATUS_MESSAGES)]) assertUserFacing(text);
-  for (const key of ['listFailed', 'listNetwork', 'openFailed', 'openNetwork', 'openNotFound', 'deleteFailed', 'deleteNetwork', 'noticesFailed', 'copyFailed']) {
+  assert.equal(chatLoadErrorMessage('delete', httpError(401, { message: 'Unauthorized' })), CHAT_PAGE_MESSAGES.deleteSignedOut);
+  for (const key of ['listFailed', 'listNetwork', 'openFailed', 'openNetwork', 'openNotFound', 'deleteFailed', 'deleteNetwork', 'deleteSignedOut', 'noticesFailed', 'copyFailed']) {
     assert.match(CHAT_PAGE_MESSAGES[key], /ください。$/u, key);
   }
 });
@@ -97,7 +98,7 @@ test('チャット画面: 会話の一覧の失敗は固定の文を出し、左
   assert.deepEqual(ok.events.loadFailed, [false]);
 });
 
-test('チャット画面: 会話を開く・削除の失敗は固定の文、削除の 401 はログインの扱いに回す', async () => {
+test('チャット画面: 会話を開く・削除の失敗は固定の文、削除の 401 はログイン画面へ送らずその場で案内する', async () => {
   const open = chatContext({ axios: { get: async () => { throw httpError(404, { error: 'NotFound', message: 'Session not found' }); } } });
   await compile(findVariable('fetchSessionMessages'), open.context)('synthetic-session', 'normal');
   assert.deepEqual(open.events.errors, [CHAT_PAGE_MESSAGES.openNotFound]);
@@ -106,14 +107,15 @@ test('チャット画面: 会話を開く・削除の失敗は固定の文、削
   await compile(findVariable('handleDeleteSession'), del.context)('synthetic-session');
   assert.deepEqual(del.events.errors, [CHAT_PAGE_MESSAGES.deleteNetwork]);
 
+  // 削除と評価の送信は、認証切れでログイン画面へ移る対象の外（docs/api/common.md）。401 でも移らず、次の手を案内する
   let handled = 0;
   const unauthorized = chatContext({
     axios: { delete: async () => { throw httpError(401, { message: 'Unauthorized' }); } },
     handleAuthenticationError: () => { handled += 1; return true; },
   });
   await compile(findVariable('handleDeleteSession'), unauthorized.context)('synthetic-session');
-  assert.equal(handled, 1);
-  assert.deepEqual(unauthorized.events.errors, []);
+  assert.equal(handled, 0);
+  assert.deepEqual(unauthorized.events.errors, [CHAT_PAGE_MESSAGES.deleteSignedOut]);
 
   // 確かめの文も「会話」の語にそろえる
   let asked = '';
