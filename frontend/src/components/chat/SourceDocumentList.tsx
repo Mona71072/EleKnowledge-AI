@@ -21,6 +21,28 @@ export interface SourceDocumentItem {
     effectiveDate: string;
     sourceUrl: string;
   };
+  /** 法令の出典だけ: 回答の作成に条文の全文を使ったか（full）、検索で当たった部分だけか（partial） */
+  referenceCoverage?: string;
+  referenceCoverageReason?: string;
+}
+
+/**
+ * 法令の出典の行に添える「全文／一部」の印（設計 2026-11-20 rag-streaming 10.3）。
+ * 回答の作成に使った条文の範囲であり、法令全体の網羅や法的な正しさの認定ではない（docs/api/legal-chat.md）。
+ * 法令でない資料と、値の無い・知らない値の出典には何も出さない。
+ */
+export function lawCoverageNote(doc: Pick<SourceDocumentItem, 'lawCitation' | 'referenceCoverage'>) {
+  if (!doc.lawCitation) return null;
+  if (doc.referenceCoverage === 'full') {
+    return { label: '条文の全文を参照', title: '回答の作成に、この条文の全文を使いました' };
+  }
+  if (doc.referenceCoverage === 'partial') {
+    return {
+      label: '条文の一部を参照',
+      title: '回答の作成に使ったのは、この条文のうち検索で当たった部分だけです。全文は e-Gov で確認してください',
+    };
+  }
+  return null;
 }
 
 interface SourceDocumentListProps {
@@ -66,6 +88,7 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
     // 同じ資料の複数ページが検索で当たることがあるので、ページごとに開けるようにする（行全体は 1 つのリンクにしない）
     const row = (doc: SourceDocumentItem, key: string) => {
       const pages = doc.lawCitation ? [] : doc.pages ?? (typeof doc.pageNumber === 'number' ? [doc.pageNumber] : []);
+      const coverage = lawCoverageNote(doc);
       return (
         <div
           key={key}
@@ -88,6 +111,9 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
             <span className="whitespace-nowrap text-xs text-ds-sub">施行 {doc.lawCitation.effectiveDate}</span>
           ) : primaryCategory(doc.category) ? (
             <span className="whitespace-nowrap text-xs text-ds-sub">{primaryCategory(doc.category)}</span>
+          ) : null}
+          {coverage ? (
+            <span className="whitespace-nowrap text-xs text-ds-sub" title={coverage.title}>{coverage.label}</span>
           ) : null}
           {pages.map((page) => (
             <a
@@ -132,6 +158,7 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
 
   const legacyRow = (doc: SourceDocumentItem, key: string) => {
     const badge = relevanceBadge(doc.relevance, false);
+    const coverage = lawCoverageNote(doc);
     return (
       <a
         key={key}
@@ -144,6 +171,9 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
         <span className="truncate flex-1">{sourceDocumentLabel(doc)}</span>
         {doc.lawCitation && (
           <span className="shrink-0 text-[11px] text-gray-500">施行 {doc.lawCitation.effectiveDate}</span>
+        )}
+        {coverage && (
+          <span className="shrink-0 text-[11px] text-gray-500" title={coverage.title}>{coverage.label}</span>
         )}
         {badge && <span className="text-gray-500 text-xs bg-gray-100 px-2 py-0.5 rounded-full">{badge}</span>}
       </a>

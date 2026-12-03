@@ -50,6 +50,10 @@ export interface Message {
       provisionReference?: string;
       sourceUrl: string;
     };
+    /** 法令の出典だけ: 回答の作成に条文の全文を使ったか（full）、一部だけか（partial）。画面は SourceDocumentList の印で出す */
+    referenceCoverage?: string;
+    /** 診断用の理由（complete・time_budget など）。画面には出さない */
+    referenceCoverageReason?: string;
   }>;
   feedback?: 'good' | 'bad' | null;
   /** 新規: wrong_doc | unresolved | bad_answer | other。wrong_page は旧データ表示用 */
