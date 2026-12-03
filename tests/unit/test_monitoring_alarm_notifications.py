@@ -49,6 +49,24 @@ def test_p1_notifies_recovery_and_p2_does_not(alarms):
             assert "OKActions" not in props, name
 
 
+# 別のスタックのアラームにも同じ決まり（P2 は復旧を通知しない）を当てる。
+# security-waf の P1（waf-blocked-requests-P1）は名前の形と通知先（WAF 用のトピック）が違うので、
+# ここでは P2 の決まりだけを確かめる
+OTHER_TEMPLATES_WITH_ALARMS = ("security-waf-template.yaml",)
+
+
+@pytest.mark.parametrize("template", OTHER_TEMPLATES_WITH_ALARMS)
+def test_p2_in_other_stacks_does_not_notify_recovery(template):
+    from test_iam_function_permissions import _template
+    resources = _template(template)["Resources"]
+    other = {name: body["Properties"] for name, body in resources.items() if body["Type"] == "AWS::CloudWatch::Alarm"}
+    p2 = {name: props for name, props in other.items() if "-P2-" in _name(props)}
+    assert p2, template  # 集め方が壊れて「対象 0 件で通る」ことを防ぐ
+    for name, props in p2.items():
+        assert props.get("AlarmActions"), name
+        assert "OKActions" not in props, name
+
+
 def test_p90_alarms_do_not_fire_on_one_slow_request(alarms):
     p90 = {name: props for name, props in alarms.items() if props.get("ExtendedStatistic") == "p90"}
     assert set(p90) == {"RagDurationP90Alarm", "RagStreamDurationP90Alarm", "RagStreamFirstTextP90Alarm"}
