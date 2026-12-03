@@ -294,7 +294,9 @@ Parameters:
     Description: RAG Lambda function timeout (seconds)
 
   # 同期の回答の生成の期限（受付からの秒）。既定 0 = 期限なし（読み取りの期限 25 秒のまま。時間切れはやり直さず 503）。
-  # 0 以外を指定した時だけ、生成の呼び出しがその時刻までに必ず戻る（間に合わなければ 503 GenerationTimeout）。
+  # 0 以外を指定した時だけ、生成の呼び出しがその時刻までに戻るように読み取りの期限を短くする（間に合わなければ
+  # 503 GenerationTimeout）。読み取りの期限は応答を待つ 1 回ごとの上限なので、応答が分かれて届くと過ぎることがある。
+  # 受付からの秒で、検索などの前処理を含む。小さい値では生成を呼べず 503 になる（実用は 26〜28.5）。
   # 範囲は app.py の GENERATION_DEADLINE_MIN_SECONDS / MAX_SECONDS と同じ（下限 = 接続 2 + 余裕 0.5 + 読み取り 1、
   # 上限 = API Gateway の 29 秒 - 503 を返す余裕 0.5）。Number の MinValue / MaxValue では「0 または 3.5〜28.5」の
   # 穴のある範囲を表せないため、String の AllowedPattern で配備の時点で拒む（範囲外を通すと関数の起動が止まる）
