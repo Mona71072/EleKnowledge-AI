@@ -1,0 +1,113 @@
+/**
+ * チャットの送信（POST /rag/query・じっくり調べるの受付）が失敗した時に、
+ * 利用者へ出す文を決める。
+ *
+ * API Gateway の既定の本文（`Endpoint request timed out`・`Too Many Requests`・
+ * `Forbidden`・`Internal server error`）、axios の `Network Error`、rag の英語の
+ * 検証文（`Query must be at most 2000 characters` など）を画面にそのまま出さないため、
+ * 状態コードとサーバーの `error` の名前から日本語の固定の文に切り替える。
+ *
+ * サーバーが利用者向けに日本語で書いた文は、決めた `error` の名前の時だけそのまま出す。
+ * 名前だけで通すと、同じ名前で英語や内部の文を返す API（chat-management の 500 など）が
+ * 混ざるため、本文に日本語が含まれ、URL を含まないことも確かめる。
+ */
+
+/** rag の質問の上限（lambda/rag/rag-function/app.py の RAG_QUERY_MAX_LENGTH）。Python の len と同じく文字（コードポイント）で数える */
+export const CHAT_QUERY_MAX_LENGTH = 2000;
+
+/**
+ * サーバーが利用者向けの日本語の文を返す `error` の名前。
+ * - InternalServerError: rag の 500（telemetry.GENERIC_500_MESSAGE）
+ * - TooManyRequests: WAF の利用者ごとの 429（security-waf-template.yaml の独自の本文）
+ * - FeatureUnavailable: 先輩チャット・法令モードが使えない時の 403
+ * - SessionModeMismatch・SenpaiConversationMismatch: 会話の種類が合わない時の 409
+ * - KnowledgeUnavailable: ノウハウ検索の準備ができていない時の 503
+ * - GenerationTimeout: 回答の作成の時間切れの 503（やり直さない直しで追加される予定）
+ */
+export const SERVER_MESSAGE_ERROR_NAMES = Object.freeze([
+  'InternalServerError',
+  'TooManyRequests',
+  'FeatureUnavailable',
+  'SessionModeMismatch',
+  'SenpaiConversationMismatch',
+  'KnowledgeUnavailable',
+  'GenerationTimeout',
+]);
+
+/** 利用者に出す固定の文。何が起きたかと、次に何をすればよいかを 1 つの帯で読めるようにする */
+export const CHAT_SEND_ERROR_MESSAGES = Object.freeze({
+  network: '通信できなかったため、質問を送れませんでした。ネットワークの接続を確かめてから、もう一度送ってください。',
+  tooLong: `質問が長すぎるため、送れませんでした。質問は ${CHAT_QUERY_MAX_LENGTH.toLocaleString('en-US')} 文字以内に短くして、もう一度送ってください。`,
+  badRequest: '質問を受け付けられませんでした。ページを再読み込みしてから、もう一度送ってください。',
+  forbidden: 'アクセスが許可されなかったため、質問を送れませんでした。社内のネットワークから接続しているかを確かめてください。続く場合は管理者にお問い合わせください。',
+  sessionNotFound: 'この会話が見つからないため、続けて質問できませんでした。「新規チャット」から質問してください。',
+  rateLimited: '利用が集中しているため、受け付けられませんでした。1 分ほど待ってから、もう一度送ってください。',
+  serverError: 'サーバーで問題が起きたため、回答を作れませんでした。少し待ってから、もう一度送ってください。',
+  unavailable: 'サービスが一時的に使えない状態です。少し待ってから、もう一度送ってください。',
+  timeout: '回答の作成に時間がかかり、画面で受け取れませんでした。少し待ってからこの会話を開き直すと、回答が表示される場合があります。表示されなければ、もう一度送ってください。',
+  unknown: '質問を送れませんでした。少し待ってから、もう一度送ってください。続く場合は、ページを再読み込みしてください。',
+});
+
+const SERVER_MESSAGE_NAMES = new Set(SERVER_MESSAGE_ERROR_NAMES);
+const JAPANESE_TEXT = /[぀-ヿ㐀-鿿]/u;
+const URL_LIKE = /(?:https?|s3):\/\/|www\./iu;
+const SERVER_MESSAGE_MAX_LENGTH = 200;
+
+/**
+ * 決めた名前で、日本語の、URL を含まない短い文の時だけ返す。それ以外は null。
+ * @param {unknown} data
+ * @returns {string | null}
+ */
+function trustedServerMessage(data) {
+  if (!data || typeof data !== 'object') return null;
+  const { error, message } = /** @type {{ error?: unknown, message?: unknown }} */ (data);
+  if (typeof error !== 'string' || !SERVER_MESSAGE_NAMES.has(error)) return null;
+  if (typeof message !== 'string') return null;
+  const text = message.trim();
+  if (!text || text.length > SERVER_MESSAGE_MAX_LENGTH) return null;
+  if (!JAPANESE_TEXT.test(text) || URL_LIKE.test(text)) return null;
+  return text;
+}
+
+/**
+ * 応答が届かなかった（通信の失敗）か。
+ * axios は応答が無い失敗に `request` を付け、`code` に ERR_NETWORK などを入れる。
+ * Amplify の通信の失敗は名前が NetworkError になる。
+ * @param {any} err
+ */
+function isNetworkFailure(err) {
+  if (!err || typeof err !== 'object') return false;
+  if (err.name === 'NetworkError') return true;
+  if (err.isAxiosError !== true || err.response) return false;
+  return true;
+}
+
+/**
+ * 送信の失敗から、利用者に出す文を返す。
+ * @param {unknown} err axios の失敗、または送信の途中で投げられた値
+ * @param {{ query?: string | null }} [options] 送った質問（字数の上限を超えたかの判定だけに使う）
+ * @returns {string}
+ */
+export function chatSendErrorMessage(err, options = {}) {
+  const e = /** @type {any} */ (err);
+  const status = e && typeof e === 'object' ? e.response?.status : undefined;
+  if (typeof status !== 'number') {
+    return isNetworkFailure(e) ? CHAT_SEND_ERROR_MESSAGES.network : CHAT_SEND_ERROR_MESSAGES.unknown;
+  }
+
+  const serverMessage = trustedServerMessage(e.response?.data);
+  if (serverMessage) return serverMessage;
+
+  if (status === 400) {
+    const query = typeof options.query === 'string' ? options.query : '';
+    return [...query].length > CHAT_QUERY_MAX_LENGTH ? CHAT_SEND_ERROR_MESSAGES.tooLong : CHAT_SEND_ERROR_MESSAGES.badRequest;
+  }
+  if (status === 403) return CHAT_SEND_ERROR_MESSAGES.forbidden;
+  if (status === 404) return CHAT_SEND_ERROR_MESSAGES.sessionNotFound;
+  if (status === 429) return CHAT_SEND_ERROR_MESSAGES.rateLimited;
+  if (status === 503) return CHAT_SEND_ERROR_MESSAGES.unavailable;
+  if (status === 504) return CHAT_SEND_ERROR_MESSAGES.timeout;
+  if (status >= 500) return CHAT_SEND_ERROR_MESSAGES.serverError;
+  if (status >= 400) return CHAT_SEND_ERROR_MESSAGES.badRequest;
+  return CHAT_SEND_ERROR_MESSAGES.unknown;
+}

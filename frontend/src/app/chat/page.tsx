@@ -14,6 +14,7 @@ import { ChatResearchStatus } from '@/components/chat/ChatResearchStatus';
 import { ChatErrorBar } from '@/components/chat/ChatErrorBar';
 import { ChatComposer } from '@/components/chat/ChatComposer';
 import { buildLoginPath, LOGIN_REASON_EXPIRED } from '@/lib/login-redirect.mjs';
+import { chatSendErrorMessage } from '@/lib/chat-send-error.mjs';
 import { isSignedOutError, PAGE_LOAD_FAILED_MESSAGE } from '@/lib/signed-out-error.mjs';
 import {
   documentRequestDraft,
@@ -689,7 +690,7 @@ export default function ChatPage() {
       } else if (answerMode === 'research' && researchError === 'ResearchUnavailable') {
         setError('じっくり調査の受付に失敗しました。少し待ってから同じ質問を再送してください');
       } else {
-        setError(`エラーが発生しました: ${err.response?.data?.message || err.message || 'Unknown error'}`);
+        setError(chatSendErrorMessage(err, { query: input })); // サーバー・Gateway の英語の文は出さない
       }
       // ユーザーメッセージは残す
     } finally {
