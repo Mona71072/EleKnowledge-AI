@@ -51,17 +51,17 @@ def test_admin_list_days_uses_jst_dates_and_retention():
     today = date(2026, 9, 30)
     days = mod.admin_list_days("2026-09-23", "2026-09-23", today=today)
     assert days == [date(2026, 9, 23)]
-    # 期間なし = 保存期間（TTL 60 日）: 今日〜60 日前の 61 日、新しい順
+    # 期間なし = 保存期間（TTL 60 日）＋削除待ちの余裕 7 日: 今日〜67 日前の 68 日、新しい順
     days = mod.admin_list_days(None, None, today=today)
-    assert mod.CHATLOG_RETENTION_DAYS == 60
-    assert len(days) == 61 and days[0] == today and days[-1] == today - timedelta(days=60)
+    assert mod.CHATLOG_RETENTION_DAYS == 60 and mod.CHATLOG_TTL_DELETE_GRACE_DAYS == 7
+    assert len(days) == 68 and days[0] == today and days[-1] == today - timedelta(days=67)
     # 片方だけ: since だけ = since〜今日 / until だけ = 保存期間の端〜until
     assert mod.admin_list_days("2026-09-28", None, today=today) == [date(2026, 9, 30), date(2026, 9, 29), date(2026, 9, 28)]
     days = mod.admin_list_days(None, "2026-09-01", today=today)
-    assert days[0] == date(2026, 9, 1) and days[-1] == today - timedelta(days=60)
-    # 保存期間より古い日・今日より先の日は読まない
+    assert days[0] == date(2026, 9, 1) and days[-1] == today - timedelta(days=67)
+    # 明示した端も、保存期間＋余裕より古い日・今日より先の日は読まない
     days = mod.admin_list_days("2020-01-01", "2030-01-01", today=today)
-    assert days[0] == today and len(days) == 61
+    assert days[0] == today and len(days) == 68
     assert mod.admin_list_days("2026-09-24", "2026-09-23", today=today) == []
     with pytest.raises(ValueError):
         mod.admin_list_days("2026/09/23", None, today=today)
@@ -135,8 +135,9 @@ def test_failures_without_period_reads_retention_window_and_no_scan():
     fake = _query_capture(mod)
     out = mod.list_failure_messages(kind="all")
     days = fake.days_read()
-    assert len(days) == 61 and days[0] == "2026-09-30" and days[-1] == "2026-08-01"
-    assert len(fake.calls) == 61 * 10
+    assert len(days) == 68 and days[0] == "2026-09-30" and days[-1] == "2026-07-25"
+    assert len(fake.calls) == 68 * 10
+    assert "読んでいません" not in out["note"]
     assert out["incomplete"] is False and out["scannedCount"] == 0
     table.scan.assert_not_called()
 
@@ -151,8 +152,8 @@ def test_failures_since_only_reads_until_today():
 def test_failures_until_only_reads_back_to_retention_end():
     mod, _ = load_app()
     fake = _query_capture(mod)
-    mod.list_failure_messages(kind="all", until="2026-08-02")
-    assert fake.days_read() == ["2026-08-02", "2026-08-01"]
+    mod.list_failure_messages(kind="all", until="2026-07-26")
+    assert fake.days_read() == ["2026-07-26", "2026-07-25"]
 
 
 def test_failures_merge_shards_and_days_newest_first_with_paging():
@@ -203,9 +204,19 @@ def test_failures_marks_exact_limit_as_not_truncated():
     assert out["truncated"] is False
 
 
-def test_failures_stop_at_read_limit_and_report_incomplete_oldest_side():
+def test_note_for_stop_between_days_and_in_the_middle_of_a_day():
+    """日の境目で止めた時は「古い日の分」、日の途中なら「その日は途中まで・順不同」と書き分ける。
+    （実際の Query で境目ちょうどに止まるかは、空のシャードを読む順に左右されるため注記だけを確かめる）"""
+    mod, _ = load_app()
+    between = mod._admin_list_note({"incomplete": True, "oldestDayRead": "2026-09-29", "partialDay": None})
+    assert "2026-09-29 より前の日は読んでいません（欠けるのは古い日の分です）" in between
+    middle = mod._admin_list_note({"incomplete": True, "oldestDayRead": "2026-09-30", "partialDay": "2026-09-29"})
+    assert "2026-09-29 は途中までしか読んでおらず" in middle and "古い日の分です" not in middle
+    assert "読んでいません" not in mod._admin_list_note({"incomplete": False})
+
+
+def test_failures_stop_at_read_limit_in_the_middle_of_a_day():
     mod, table = load_app()
-    table.query.return_value = {"Items": []}
     mod.ADMIN_LIST_MAX_READ_ROWS = 5
     install(mod, [
         {"sessionId": "s1", "messageId": f"m{day}-{i}", "role": "assistant",
@@ -213,11 +224,67 @@ def test_failures_stop_at_read_limit_and_report_incomplete_oldest_side():
         for day in (28, 29, 30) for i in range(3)
     ])
     out = mod.list_failure_messages(kind="bad", since="2026-09-28")
-    # 9/30（3 行）→ 9/29（計 6 行で上限超え）まで読み、9/28 は読まない
+    # 9/30 の 3 行 + 9/29 の 2 行で枠が尽きる。9/29 は途中、9/28 は読まない
     assert out["incomplete"] is True
-    assert out["scannedCount"] == 6
-    assert {f["timestamp"][:10] for f in out["failures"]} == {"2026-09-30", "2026-09-29"}
-    assert "2026-09-29 より前の日は読んでいません" in out["note"]
+    assert out["scannedCount"] == 5
+    assert "2026-09-29 は途中までしか読んでおらず" in out["note"]
+    assert "古い順とは限りません" in out["note"]
+    assert "古い日の分です" not in out["note"]
+
+
+def test_failures_single_day_over_read_limit_stops_within_the_day():
+    """Codex の再現: 1 日に 2,600 行あっても 2,500 行で止め、incomplete=true を返す。"""
+    mod, table = load_app()
+    install(mod, [
+        {"sessionId": "s1", "messageId": f"m{i}", "role": "assistant",
+         "timestamp": f"2026-09-30T{i // 3600:02d}:{i // 60 % 60:02d}:{i % 60:02d}Z", "feedback": "bad"}
+        for i in range(2600)
+    ])
+    out = mod.list_failure_messages(kind="bad", limit=1, since="2026-09-30", until="2026-09-30")
+    assert out["scannedCount"] == mod.ADMIN_LIST_MAX_READ_ROWS == 2500
+    assert out["incomplete"] is True
+    assert "2026-09-30 は途中までしか読んでおらず" in out["note"]
+
+
+def test_read_budget_never_exceeds_limit_across_threads():
+    mod, _ = load_app()
+    mod.ADMIN_LIST_MAX_READ_ROWS = 250
+    fake = install(mod, [
+        {"sessionId": "s1", "messageId": f"m{i}", "role": "assistant",
+         "timestamp": f"2026-09-30T00:{i // 60 % 60:02d}:{i % 60:02d}Z", "feedback": "bad"}
+        for i in range(1000)
+    ])
+    out = mod.list_failure_messages(kind="bad", since="2026-09-30", until="2026-09-30")
+    assert out["scannedCount"] == 250 and out["incomplete"] is True
+    assert all(call["Limit"] <= mod.ADMIN_LIST_QUERY_PAGE_ROWS for call in fake.calls)
+
+
+def test_failures_explicit_old_since_is_clipped_and_reported():
+    """明示した since が保存期間＋余裕より古い時: 区切って読み、注記に読んだ期間を出す。余裕の範囲の行は読める。"""
+    mod, _ = load_app()
+    fake = install(mod, [
+        # 今日 9/30 の 67 日前 = 7/25（保存期間 60 日を過ぎた削除待ちの行）
+        {"sessionId": "s1", "messageId": "grace", "role": "assistant", "timestamp": "2026-07-25T03:00:00Z", "feedback": "bad"},
+    ])
+    out = mod.list_failure_messages(kind="bad", since="2020-01-01", until="2026-07-25")
+    assert [f["messageId"] for f in out["failures"]] == ["grace"]
+    assert fake.days_read() == ["2026-07-25"]
+    assert "2026-07-25 より前は" in out["note"] and "読んだ期間: 2026-07-25〜2026-07-25" in out["note"]
+
+
+def test_failures_explicit_period_entirely_before_floor_reports_not_read():
+    mod, _ = load_app()
+    fake = install(mod)
+    out = mod.list_failure_messages(kind="bad", since="2026-07-01", until="2026-07-02")
+    assert out["count"] == 0 and fake.calls == []
+    assert "2026-07-25 より前は" in out["note"] and "読んだ期間" not in out["note"]
+
+
+def test_failures_within_window_has_no_clipping_note():
+    mod, _ = load_app()
+    install(mod)
+    out = mod.list_failure_messages(kind="bad", since="2026-09-01", until="2026-09-30")
+    assert "より前は" not in out["note"]
 
 
 def test_chat_management_has_no_scan_call():
@@ -317,7 +384,7 @@ def test_wishes_read_to_retention_end_when_few():
     fake = install(mod, [_wish(1, 0)])
     out = mod.list_product_wishes(limit=50)
     assert out["count"] == 1 and out["incomplete"] is False
-    assert len(fake.days_read()) == 61
+    assert len(fake.days_read()) == 68
 
 
 def test_wishes_stop_at_read_limit_and_report_incomplete():
@@ -325,8 +392,8 @@ def test_wishes_stop_at_read_limit_and_report_incomplete():
     mod.ADMIN_LIST_MAX_READ_ROWS = 2
     install(mod, [_wish(day, i) for day in (30, 29) for i in range(3)])
     out = mod.list_product_wishes(limit=50)
-    assert out["incomplete"] is True and out["count"] == 3
-    assert "2026-09-30 より前の日は読んでいません" in out["note"]
+    assert out["incomplete"] is True and out["count"] == 2 and out["scannedCount"] == 2
+    assert "2026-09-30 は途中までしか読んでおらず" in out["note"]
 
 
 def test_template_chat_role_has_no_scan():

@@ -42,7 +42,10 @@ class FakeChatlogsGsiClient:
         pk = _DES.deserialize(kwargs['ExpressionAttributeValues'][':pk'])
         rows = self.partitions.get(pk, [])
         start = int((kwargs.get('ExclusiveStartKey') or {}).get('i', {}).get('N', 0))
-        end = len(rows) if not self.page_size else min(len(rows), start + self.page_size)
+        page = self.page_size or len(rows)
+        if kwargs.get('Limit'):
+            page = min(page, kwargs['Limit'])   # Limit は読む（評価する）行数の上限
+        end = min(len(rows), start + page)
         resp = {'Items': rows[start:end], 'ScannedCount': end - start, 'Count': end - start}
         if end < len(rows):
             resp['LastEvaluatedKey'] = {'i': {'N': str(end)}}
