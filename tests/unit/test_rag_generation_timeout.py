@@ -1,4 +1,8 @@
-"""同期の回答の生成: 読み取りの時間切れでやり直さない・再試行は残り時間の中だけ（2026-12-03）。"""
+"""同期の回答の生成: 読み取りの時間切れでやり直さない（2026-12-03）。
+
+既定は期限なし（読み取りの期限 25 秒のまま・残り時間で打ち切らない）。GENERATION_DEADLINE_SECONDS を
+指定した時だけ、生成の呼び出しが期限までに必ず戻り、再試行も残り時間の中だけにする。
+"""
 import json
 import time
 
@@ -75,38 +79,49 @@ def _prepare_generation(rag_app, monkeypatch):
 
 
 # ------------------------------------------------------------------ 読み取りの時間切れ
+def _deadline(seconds):
+    return None if seconds is None else time.monotonic() + seconds
+
+
+@pytest.mark.parametrize("deadline_seconds", [None, 20])
 @pytest.mark.parametrize("mode, kb_results", [
     ("normal", {"retrievalResults": []}),
     ("law", {"retrievalResults": [], "_lawSelectedResults": []}),
 ])
-def test_read_timeout_is_not_retried_in_normal_and_law(rag_app, monkeypatch, gen, capsys, mode, kb_results):
+def test_read_timeout_is_not_retried_in_normal_and_law(rag_app, monkeypatch, gen, capsys, mode, kb_results,
+                                                       deadline_seconds):
     _prepare_generation(rag_app, monkeypatch)
     gen["client"] = _Client([_read_timeout(), None])
     with pytest.raises(rag_app.GenerationTimeoutError):
         rag_app.generate_response_with_claude(
             QUESTION, kb_results, mode=mode, search_query=QUESTION,
-            generation_deadline=time.monotonic() + 20,
+            generation_deadline=_deadline(deadline_seconds),
         )
     assert gen["client"].calls == 1 and gen["sleeps"] == []
     output = capsys.readouterr().out
     line = next(l for l in _json_lines(output) if l["event"] == "generation_timeout")
     assert line["call"] == "answer" and line["retried"] is False and line["cause"] == "read_timeout"
     assert line["attempt"] == 1 and isinstance(line["elapsedMs"], int)
+    assert line["deadlineSet"] is (deadline_seconds is not None)
+    if deadline_seconds is None:
+        assert line["readTimeoutSeconds"] == rag_app.SYNC_GENERATION_READ_TIMEOUT_SECONDS == 25
     assert QUESTION not in output
 
 
-def test_knowhow_answer_read_timeout_is_not_retried(rag_app, gen):
+@pytest.mark.parametrize("deadline_seconds", [None, 20])
+def test_knowhow_answer_read_timeout_is_not_retried(rag_app, gen, deadline_seconds):
     gen["client"] = _Client([_read_timeout(), None])
     with pytest.raises(rag_app.GenerationTimeoutError):
         rag_app._generate_knowhow_text("system", [{"role": "user", "content": QUESTION}],
-                                       generation_deadline=time.monotonic() + 20)
-    assert gen["client"].calls == 1
+                                       generation_deadline=_deadline(deadline_seconds))
+    assert gen["client"].calls == 1 and gen["sleeps"] == []
 
 
-def test_model_timeout_exception_is_treated_as_timeout(rag_app, gen):
+@pytest.mark.parametrize("deadline_seconds", [None, 20])
+def test_model_timeout_exception_is_treated_as_timeout(rag_app, gen, deadline_seconds):
     gen["client"] = _Client([_client_error("ModelTimeoutException", 408), None])
     with pytest.raises(rag_app.GenerationTimeoutError):
-        rag_app.invoke_generation_within_deadline(time.monotonic() + 20, "m", "s", [])
+        rag_app.invoke_generation_within_deadline(_deadline(deadline_seconds), "m", "s", [])
     assert gen["client"].calls == 1
 
 
@@ -177,6 +192,23 @@ def test_log_lines_omit_request_id_when_the_caller_has_none(rag_app, gen, capsys
         rag_app.invoke_generation_within_deadline(time.monotonic() + 20, "m", "s", [])
     line = _json_lines(capsys.readouterr().out)[-1]
     assert "requestId" not in line and line["readTimeoutSeconds"] == 17
+
+
+def test_without_deadline_retryable_failures_are_retried_up_to_the_attempt_limit(rag_app, gen, capsys):
+    """期限なし（既定）: 従来の SDK の再試行から時間切れだけを外した形。残り時間では止めず、回数で止める。"""
+    assert rag_app.SYNC_GENERATION_MAX_ATTEMPTS == 5  # Config の max_attempts 4 + 最初の 1 回（従来と同じ）
+    gen["client"] = _Client([_client_error("ThrottlingException", 429)] * 4 + [None])
+    text, _usage, _stop = rag_app.invoke_generation_within_deadline(
+        None, rag_app.BEDROCK_MODEL_ID, "s", [{"role": "user", "content": "q"}])
+    assert text == "本文" and gen["client"].calls == 5 and len(gen["sleeps"]) == 4
+    assert gen["timeouts"] == [25] * 5
+    lines = _json_lines(capsys.readouterr().out)
+    assert [l["event"] for l in lines] == ["generation_retry"] * 4
+
+    gen["client"] = _Client([_client_error("ThrottlingException", 429)] * 6)
+    with pytest.raises(ClientError):
+        rag_app.invoke_generation_within_deadline(None, "m", "s", [])
+    assert gen["client"].calls == 5
 
 
 def test_retries_stop_at_the_attempt_limit(rag_app, monkeypatch, gen):
@@ -282,6 +314,101 @@ def test_handler_law_returns_timeout_response_without_saving(rag_app, monkeypatc
     assert saved == []
 
 
+def _normal_pipeline(rag_app, monkeypatch, saved, retrieve=None):
+    _common_pipeline(rag_app, monkeypatch, saved)
+    # 署名付き URL の作成は認証情報を探して数秒かかることがあり、時計の計算を乱すので素通しにする
+    monkeypatch.setattr(rag_app, "presign_source_uri", lambda _client, uri: uri)
+    monkeypatch.setattr(rag_app, "needs_clarify", lambda *a: (False, []))
+    monkeypatch.setattr(rag_app, "maybe_rewrite_search_query",
+                        lambda q, *a, **k: (q, {"enabled": False, "status": "skipped"}) if k.get("return_trace") else q)
+
+    def retrieve_results(*_a, **_k):
+        if retrieve:
+            retrieve()
+        return {"retrievalResults": [{
+            "score": 0.9, "content": {"text": "KBの合成根拠"},
+            "metadata": {"x-amz-bedrock-kb-source-uri": "s3://kb/doc.pdf"},
+        }]}
+
+    monkeypatch.setattr(rag_app, "retrieve_for_normal_query", retrieve_results)
+
+
+class _ShiftedTime:
+    """app.py の時計だけを進める（time.monotonic / perf_counter / time）。ほかは本物の time に任せる。"""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def advance(self, seconds):
+        self.offset += seconds
+
+    def monotonic(self):
+        return time.monotonic() + self.offset
+
+    def perf_counter(self):
+        return time.perf_counter() + self.offset
+
+    def time(self):
+        return time.time() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def test_default_has_no_deadline_and_success_after_26_seconds_is_still_success(rag_app, monkeypatch, gen):
+    """既定（期限なし）: 生成の前に受付から 27 秒使っても、読み取りの期限は 25 秒のまま、モデルを呼び、
+    返った生成は成功として保存・応答する（29 秒を過ぎた分は API Gateway が 504 を返し、
+    画面が保存された回答を読み直す。PR #255）。"""
+    assert rag_app.GENERATION_DEADLINE_SECONDS is None
+    saved = []
+    clock = _ShiftedTime()
+    monkeypatch.setattr(rag_app, "time", clock)
+    # 応答予算（26 秒）も、期限つきの上限（28.5 秒）から接続と余裕を引いた所も超える
+    _normal_pipeline(rag_app, monkeypatch, saved, retrieve=lambda: clock.advance(27))
+    gen["client"] = _Client([None])
+    response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
+    assert response["statusCode"] == 200
+    assert json.loads(response["body"])["content"].endswith("本文")
+    assert gen["client"].calls == 1 and gen["timeouts"] == [25]
+    assert "本文" in json.dumps(saved, ensure_ascii=False, default=str)
+
+
+def test_default_read_timeout_after_slow_retrieval_is_a_single_call(rag_app, monkeypatch, gen, capsys):
+    """既定（期限なし）: 残り時間が無くても打ち切らずに呼び、時間切れなら 1 回だけで 503（保存しない）。"""
+    saved = []
+    clock = _ShiftedTime()
+    monkeypatch.setattr(rag_app, "time", clock)
+    _normal_pipeline(rag_app, monkeypatch, saved, retrieve=lambda: clock.advance(27))
+    gen["client"] = _Client([_read_timeout(), None])
+    response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
+    _assert_timeout_response(rag_app, response, capsys.readouterr().out, gen)
+    assert gen["timeouts"] == [25] and saved == []
+
+
+def test_explicit_deadline_keeps_the_bounded_behavior_in_the_handler(rag_app, monkeypatch, gen, capsys):
+    """期限を明示した時: 生成の前に期限を使い切れば、モデルを呼ばずに 503（従来の期限つきの動き）。"""
+    saved = []
+    clock = _ShiftedTime()
+    monkeypatch.setattr(rag_app, "time", clock)
+    monkeypatch.setattr(rag_app, "GENERATION_DEADLINE_SECONDS", 26.0)
+    _normal_pipeline(rag_app, monkeypatch, saved, retrieve=lambda: clock.advance(27))
+    gen["client"] = _Client([None])
+    response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
+    output = capsys.readouterr().out
+    assert response["statusCode"] == 503 and gen["client"].calls == 0 and saved == []
+    line = next(l for l in _json_lines(output) if l["event"] == "generation_timeout")
+    assert line["cause"] == "no_time_left" and line["deadlineSet"] is True
+
+    # 残りがある時は、読み取りの期限が残りに合わせて短くなる（26 - 10 - 接続 2 - 余裕 0.5 → 最大 13 秒。
+    # テストの実行そのものにかかる時間の分だけ、さらに短くなりうる）
+    clock2 = _ShiftedTime()
+    monkeypatch.setattr(rag_app, "time", clock2)
+    _normal_pipeline(rag_app, monkeypatch, saved, retrieve=lambda: clock2.advance(10))
+    gen["client"] = _Client([None])
+    response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
+    assert response["statusCode"] == 200 and len(gen["timeouts"]) == 1 and 1 <= gen["timeouts"][0] <= 13
+
+
 def test_handler_passes_the_generation_deadline_to_generation(rag_app, monkeypatch, gen):
     seen = {}
     saved = []
@@ -301,12 +428,17 @@ def test_handler_passes_the_generation_deadline_to_generation(rag_app, monkeypat
         return "回答"
 
     monkeypatch.setattr(rag_app, "generate_response_with_claude", generate)
-    before = time.monotonic()
+    # 既定は期限なし
     response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
     assert response["statusCode"] == 200
+    assert seen["deadline"] is None
+
+    # 期限を明示した時は、受付からその秒数の時刻を渡す
+    monkeypatch.setattr(rag_app, "GENERATION_DEADLINE_SECONDS", rag_app.RESPONSE_TIME_BUDGET_SECONDS)
+    before = time.monotonic()
+    rag_app.lambda_handler(_event({"query": QUESTION}), None)
     assert before < seen["deadline"] <= time.monotonic() + rag_app.RESPONSE_TIME_BUDGET_SECONDS
 
-    # 生成の期限だけを別の設定で変えられる（既定は応答予算と同じ）
     monkeypatch.setattr(rag_app, "GENERATION_DEADLINE_SECONDS", rag_app.RESPONSE_TIME_BUDGET_SECONDS + 2)
     before = time.monotonic()
     rag_app.lambda_handler(_event({"query": QUESTION}), None)
@@ -314,25 +446,33 @@ def test_handler_passes_the_generation_deadline_to_generation(rag_app, monkeypat
     assert seen["deadline"] <= time.monotonic() + rag_app.RESPONSE_TIME_BUDGET_SECONDS + 2
 
 
-def test_generation_deadline_defaults_to_the_response_budget(load_rag_module, monkeypatch):
+@pytest.mark.parametrize("label, value", [
+    ("unset", None), ("empty", ""), ("blank", " "), ("zero", "0"), ("zero_float", "0.0"),
+])
+def test_generation_deadline_defaults_to_none(load_rag_module, monkeypatch, label, value):
+    """未設定・空・0 は期限なし。応答予算（RESPONSE_TIME_BUDGET_SECONDS）からは引き継がない。"""
     from unittest.mock import patch
-    monkeypatch.delenv("GENERATION_DEADLINE_SECONDS", raising=False)
+    if value is None:
+        monkeypatch.delenv("GENERATION_DEADLINE_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("GENERATION_DEADLINE_SECONDS", value)
     monkeypatch.setenv("RESPONSE_TIME_BUDGET_SECONDS", "24")
     with patch("boto3.client"), patch("boto3.resource"):
-        mod = load_rag_module("rag_app_generation_deadline_default", "app.py")
-    assert mod.GENERATION_DEADLINE_SECONDS == 24
+        mod = load_rag_module(f"rag_app_generation_deadline_default_{label}", "app.py")
+    assert mod.GENERATION_DEADLINE_SECONDS is None
 
 
 @pytest.mark.parametrize("value, accepted", [
     ("3.49", False), ("3.5", True),      # 下限 = 接続 2 + 余裕 0.5 + 読み取り 1
     ("28.5", True), ("28.51", False),    # 上限 = 29 - 503 を返す余裕 0.5
-    ("29", False), ("0.5", False),
+    ("29", False), ("0.5", False), ("1", False), ("-1", False), ("26", True),
+    ("abc", False), ("nan", False),
 ])
 def test_generation_deadline_bounds(load_rag_module, monkeypatch, value, accepted):
     import sys
     from unittest.mock import patch
     monkeypatch.setenv("GENERATION_DEADLINE_SECONDS", value)
-    name = f"rag_app_generation_deadline_{value.replace('.', '_')}"
+    name = f"rag_app_generation_deadline_{value.replace('.', '_').replace('-', 'm')}"
     try:
         with patch("boto3.client"), patch("boto3.resource"):
             if accepted:

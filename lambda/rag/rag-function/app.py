@@ -262,38 +262,52 @@ bedrock_runtime = boto3.client(
 # 同期の回答（POST /rag/query）の生成だけは、上のクライアントを使わない（2026-12-03）。
 # botocore の standard / adaptive の再試行は、読み取りの時間切れ（ReadTimeoutError は HTTPClientError）
 # も同じ生成をやり直す対象にし、設定では外せない（boto3 の Retries ガイド・botocore retries/standard.py）。
-# 25 秒の時間切れのあとにやり直すと 29 秒の API Gateway を必ず超えて 504 になり、Lambda は動き続ける
-# （PR #270 の実測で 48〜136 秒）。そこで SDK の再試行を切り、残り時間に合わせた読み取りの期限で呼び、
-# 再試行は invoke_generation_within_deadline が残り時間を見て判断する。
+# 25 秒の時間切れのあとにやり直すと、Lambda は同じ生成を最初から繰り返して動き続ける
+# （PR #270 の実測で 48〜136 秒）。そこで SDK の再試行を切り、時間切れではやり直さず、
+# スロットリング等の再試行は invoke_generation_within_deadline が判断する。
 SYNC_GENERATION_READ_TIMEOUT_SECONDS = int(os.environ.get('BEDROCK_READ_TIMEOUT', '25'))
 SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS = 2
 # Config の max_attempts は最初の 1 回を含まない（boto3 Retries ガイド）。従来と同じ回数にそろえる。
 SYNC_GENERATION_MAX_ATTEMPTS = 1 + int(os.environ.get('BEDROCK_MAX_ATTEMPTS', '4'))
-# スロットリング等のあとにやり直すのは、待った後の残りがこの秒数以上ある時だけ。通常の生成は
-# 10〜20 秒かかり、これより少ないと、やり直しても期限で切れて費用だけかかる（PR #270 と同じ考え方）。
+# 期限つき（下の GENERATION_DEADLINE_SECONDS を指定した時）だけ: スロットリング等のあとにやり直すのは、
+# 待った後の期限までの残りがこの秒数以上ある時だけ。通常の生成は 10〜20 秒かかり、これより少ないと、
+# やり直しても期限で切れて費用だけかかる（PR #270 と同じ考え方）。期限なし（既定）では使わない。
 GENERATION_RETRY_MIN_REMAINING_SECONDS = float(
     os.environ.get('GENERATION_RETRY_MIN_REMAINING_SECONDS', '10')
 )
-# 生成の呼び出しが必ず戻る時刻（受付からの秒。成功でも時間切れでも）。読み取りの期限は、ここまでの残りから
-# 接続の期限（SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS）と戻ってからの余裕を引いて決めるので、接続に上限
-# いっぱいかかっても、この時刻を超えて戻らない。
+# 生成の期限（受付からの秒）。既定は「期限なし」（2026-12-03 itai 決定）。
+# - 期限なし（未設定・空・0）: 読み取りの期限は BEDROCK_READ_TIMEOUT（25 秒）のまま。残り時間で短くせず、
+#   残りが少なくてもモデルを呼ぶ。生成が 25 秒以内に返れば、受付から 29 秒を過ぎていても成功として保存する
+#   （利用者には API Gateway の 504 が返るが、画面が保存された回答を読み直す。PR #255）。
+#   期限で打ち切ると、今は成功している遅い回答がエラーになる（共有 dev の 11/19 以降の 66 件で、29 秒の 504 は
+#   7 件なのに、期限 26 秒では 25〜26 件、28.5 秒でも 16〜18 件が間に合わない）。
+# - 期限つき（3.5〜28.5 の値）: 生成の呼び出しが必ず戻る時刻（成功でも時間切れでも）。読み取りの期限は、
+#   ここまでの残りから接続の期限（SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS）と戻ってからの余裕を引いて決める
+#   ので、接続に上限いっぱいかかっても、この時刻を超えて戻らない。時間切れの 503 を 29 秒の前に返したい時に使う。
 # 戻ってから 503 を組み立てて返すまでの余裕（例外の処理・ログ 2 行・JSON。実測ではミリ秒単位）。
 GENERATION_RETURN_MARGIN_SECONDS = 0.5
-# 既定は応答予算（RESPONSE_TIME_BUDGET_SECONDS、既定 26 秒）と同じで、成功の時の保存・応答と、受付前の時間
-# （コールドスタート等。started_at には入らない）を API Gateway の 29 秒までに残す。
-# 26〜29 秒で終わっていた回答（2026-12-03 時点の共有 dev の直近 30 日で 171 件中 13 件）を通すかは itai が決めるため、
-# 値は変えずに変えられる形にだけしておく。
 # 上限: 時間切れの 503 も 29 秒までに返すため、29 秒から 503 を返す余裕を引いた値まで。
 GENERATION_DEADLINE_MAX_SECONDS = 29 - GENERATION_RETURN_MARGIN_SECONDS
 # 下限: 接続の期限・戻ってからの余裕・読み取り 1 秒（読み取りの期限は整数秒）を取れなければ、生成を一度も
 # 呼べず、生成が要る質問がすべて 503 になる。
 GENERATION_DEADLINE_MIN_SECONDS = SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS + GENERATION_RETURN_MARGIN_SECONDS + 1
-GENERATION_DEADLINE_SECONDS = float(os.environ.get(
-    'GENERATION_DEADLINE_SECONDS', os.environ.get('RESPONSE_TIME_BUDGET_SECONDS', '26')))
-if not GENERATION_DEADLINE_MIN_SECONDS <= GENERATION_DEADLINE_SECONDS <= GENERATION_DEADLINE_MAX_SECONDS:
-    raise ValueError(
-        f'GENERATION_DEADLINE_SECONDS must be between {GENERATION_DEADLINE_MIN_SECONDS} '
-        f'and {GENERATION_DEADLINE_MAX_SECONDS}')
+
+
+def _parse_generation_deadline(raw) -> float | None:
+    """GENERATION_DEADLINE_SECONDS を読む。未設定・空・0 は期限なし（None）。範囲外は起動時に止める。"""
+    if raw is None or not str(raw).strip():
+        return None
+    value = float(raw)
+    if value == 0:
+        return None
+    if not GENERATION_DEADLINE_MIN_SECONDS <= value <= GENERATION_DEADLINE_MAX_SECONDS:
+        raise ValueError(
+            f'GENERATION_DEADLINE_SECONDS must be 0 (no deadline) or between '
+            f'{GENERATION_DEADLINE_MIN_SECONDS} and {GENERATION_DEADLINE_MAX_SECONDS}')
+    return value
+
+
+GENERATION_DEADLINE_SECONDS = _parse_generation_deadline(os.environ.get('GENERATION_DEADLINE_SECONDS'))
 
 
 @functools.lru_cache(maxsize=None)
@@ -353,7 +367,7 @@ def _get_query_rewrite_client():
 
 
 class GenerationTimeoutError(Exception):
-    """同期の生成が応答の期限までに終わらなかった。やり直さずに利用者へ返す。"""
+    """同期の生成が読み取りの期限（期限つきの時は生成の期限）までに終わらなかった。やり直さずに利用者へ返す。"""
 
 
 # 504 は画面（PR #255）が「API Gateway で切れたので保存された回答を読み直す」合図に使う。
@@ -411,10 +425,12 @@ def invoke_generation_within_deadline(deadline, model_id: str, system_prompt: st
                                       invoke=None, request_id: str = None, **kwargs) -> tuple:
     """同期の回答の生成。読み取りの時間切れではやり直さず GenerationTimeoutError を出す。
 
-    deadline（time.monotonic() 基準）は、この呼び出しが必ず戻る時刻。読み取りの期限は、残りから接続の期限と
-    戻ってからの余裕を引いた整数秒（上限は BEDROCK_READ_TIMEOUT）。
-    スロットリング・一時的な 5xx・接続の失敗は、待った後の残りが GENERATION_RETRY_MIN_REMAINING_SECONDS
-    以上ある時だけやり直す。deadline が None なら読み取りの期限は BEDROCK_READ_TIMEOUT。
+    deadline が None（既定の「期限なし」）: 読み取りの期限は BEDROCK_READ_TIMEOUT のまま。スロットリング・
+    一時的な 5xx・接続の失敗は、従来の SDK の再試行と同じく回数（SYNC_GENERATION_MAX_ATTEMPTS）の中で
+    やり直す（時間切れのやり直しだけを外した形）。
+    deadline（time.monotonic() 基準）を渡した時: この呼び出しが必ず戻る時刻。読み取りの期限は、残りから
+    接続の期限と戻ってからの余裕を引いた整数秒（上限は BEDROCK_READ_TIMEOUT）。やり直すのは、待った後の
+    残りが GENERATION_RETRY_MIN_REMAINING_SECONDS 以上ある時だけ。
     invoke は invoke_generation と同じ形の生成関数（API の引用の経路などを同じ規則で呼ぶため）。
     request_id は API Gateway のリクエスト ID（ログの行に付ける。生成には渡さない）。
     """
@@ -437,8 +453,8 @@ def invoke_generation_within_deadline(deadline, model_id: str, system_prompt: st
                       - GENERATION_RETURN_MARGIN_SECONDS)
             read_timeout = min(read_timeout, int(usable))
         if read_timeout < 1:
-            log('generation_timeout', call_name, attempt, started,
-                cause='no_time_left', retried=False, readTimeoutSeconds=None)
+            log('generation_timeout', call_name, attempt, started, cause='no_time_left',
+                retried=False, readTimeoutSeconds=None, deadlineSet=deadline is not None)
             raise GenerationTimeoutError('no time left for generation')
         try:
             return invoke(_sync_generation_client(read_timeout), model_id, system_prompt, messages,
@@ -449,7 +465,7 @@ def invoke_generation_within_deadline(deadline, model_id: str, system_prompt: st
                 log(
                     'generation_timeout', call_name, attempt, started, retried=False,
                     cause='model_timeout' if isinstance(error, ClientError) else 'read_timeout',
-                    readTimeoutSeconds=read_timeout,
+                    readTimeoutSeconds=read_timeout, deadlineSet=deadline is not None,
                 )
                 raise GenerationTimeoutError('generation timed out') from error
             if kind is None or attempt >= SYNC_GENERATION_MAX_ATTEMPTS:
@@ -3131,9 +3147,12 @@ def handle_rag_request(event, context, started_at):
 
     # 見出し生成は非同期であり、通常応答はBedrock見出し生成を待たない。
     request_deadline = time.monotonic() + RESPONSE_TIME_BUDGET_SECONDS
-    # 回答の生成の期限（受付から GENERATION_DEADLINE_SECONDS）。名前を request_deadline と分けるのは、
-    # 他の経路（API の引用など）が request_deadline を自分の判定に使っており、引数が重ならないようにするため。
-    generation_deadline = request_deadline + (GENERATION_DEADLINE_SECONDS - RESPONSE_TIME_BUDGET_SECONDS)
+    # 回答の生成の期限（受付から GENERATION_DEADLINE_SECONDS）。既定は期限なし（None）。名前を request_deadline と
+    # 分けるのは、他の経路（API の引用など）が request_deadline を自分の判定に使っており、引数が重ならないようにするため。
+    generation_deadline = (
+        None if GENERATION_DEADLINE_SECONDS is None
+        else request_deadline + (GENERATION_DEADLINE_SECONDS - RESPONSE_TIME_BUDGET_SECONDS)
+    )
 
     # CORS headers
     headers = {
@@ -3820,8 +3839,9 @@ def handle_rag_request(event, context, started_at):
         return telemetry.error_response(headers, e, started_at, event)
 
     except GenerationTimeoutError as e:
-        # 生成が期限までに終わらなかった。API Gateway の 504 より前に、やり直しを促す本文で返す
-        # （ClientError ではないので、ClientError の節の後でよい）
+        # 生成が読み取りの期限（期限つきの時は生成の期限）までに終わらなかった。やり直しを促す本文で返し、
+        # 回答は保存しない。29 秒より前なら利用者に届く。期限なしで 29 秒を過ぎた時は、利用者には API Gateway の
+        # 504 が先に返っている（ClientError ではないので、ClientError の節の後でよい）
         return telemetry.error_response(headers, e, started_at, event, **GENERATION_TIMEOUT_RESPONSE)
 
     except Exception as e:  # noqa: BLE001
