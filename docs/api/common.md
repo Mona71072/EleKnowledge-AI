@@ -13,8 +13,11 @@ related-code: lambda/, infrastructure/
 ### バックエンドエラー分類
 
 **1. システムエラー (500系)**
+
+> 最終検証: 2026-12-03 — Bedrock の生成のやり直しの行だけを、rag の app.py と単体テスト（tests/unit/test_rag_generation_timeout.py）と照合（未デプロイ。マージ・SAM デプロイ後に有効）。ほかの行は未検証
+
 - Lambda実行エラー → CloudWatch Logs記録
-- Bedrock API障害 → 3回リトライ（指数バックオフ: 1s, 2s, 4s）
+- Bedrock の生成（rag の同期の回答）→ スロットリング・一時的な 5xx・接続の失敗は、最初を含め 5 回までやり直す（待ち時間は 1 秒または 50 ミリ秒を基準に倍々、ランダムな幅つき）。読み取りの時間切れはやり直さず 503 `GenerationTimeout`（詳細は [rag.md](rag.md) の「生成の時間切れは 503」）
 - DynamoDB接続エラー → SDK自動リトライ
 
 **2. ビジネスエラー (400系)**
