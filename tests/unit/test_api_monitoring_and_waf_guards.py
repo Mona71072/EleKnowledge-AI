@@ -12,11 +12,13 @@
       AWS/ApiGateway の 5XXError を見る P1 のアラームがある。ApiName は監視テンプレートのパラメータ
       `<API の論理 ID>Name` を参照し、その既定値は API の名前（Environment=dev）と同じ
     - API ごとに WAF の関連付け（AWS::WAFv2::WebACLAssociation）があり、ResourceArn がその API の
-      環境名のステージを指す（同じテンプレートなら `${<論理 ID>}`、security-waf なら `${<論理 ID>Id}`）
+      環境名のステージを指す。`${X}` は置き換えの対応表と参照先まで解決し、同じテンプレートの API リソースか、
+      security-waf の形のパラメータ `<論理 ID>Id` を指していること
     - 意図して付けない API は、下の許可リストに理由を書いて外す
-    - 応答を流して返す経路（ResponseTransferMode: RESPONSE_STREAM）があるなら、応答が始まった後の失敗
-      （API Gateway では 200 に見える）を拾うアラームがある
+    - 応答を流して返す関数（ResponseTransferMode: RESPONSE_STREAM）ごとに、その関数の失敗を拾う P1 のアラームがある
+      （応答が始まった後の失敗は API Gateway では 200 に見え、5XX のアラームに乗らない）
 """
+import copy
 from pathlib import Path
 
 import pytest
@@ -34,7 +36,7 @@ NO_WAF_ALLOWED = {}
 
 
 class _CfnLoader(yaml.SafeLoader):
-    """!Ref・!Sub などの CloudFormation のタグを、中身のまま読む（!Ref X は {Ref: X}）。"""
+    """!Ref・!Sub などの CloudFormation のタグを、中身のまま読む（!Ref X は {Ref: X}、!Sub は {Fn::Sub: ...}）。"""
 
 
 def _construct_cfn_tag(loader, suffix, node):
@@ -46,7 +48,9 @@ def _construct_cfn_tag(loader, suffix, node):
             return {"Fn::Sub": value}
         return value
     if isinstance(node, yaml.SequenceNode):
-        return loader.construct_sequence(node, deep=True)
+        value = loader.construct_sequence(node, deep=True)
+        # !Sub [文字列, {置き換えの対応表}] も Fn::Sub の形にそろえる
+        return {"Fn::Sub": value} if suffix == "Sub" else value
     return loader.construct_mapping(node, deep=True)
 
 
@@ -72,14 +76,20 @@ def _resources(doc, *types):
             if isinstance(res, dict) and res.get("Type") in types}
 
 
-def _sub_text(value):
-    """!Sub の文字列（短い形・リストの形）か、ただの文字列を返す。それ以外は None。"""
+def _sub_parts(value):
+    """Fn::Sub の (文字列, 置き換えの対応表) を返す。ただの文字列は対応表なし。Fn::Sub でなければ (None, {})。"""
     if isinstance(value, str):
-        return value
+        return value, {}
     if isinstance(value, dict) and "Fn::Sub" in value:
         sub = value["Fn::Sub"]
-        return sub[0] if isinstance(sub, list) else sub
-    return None
+        if isinstance(sub, list):
+            return sub[0], (sub[1] if len(sub) > 1 and isinstance(sub[1], dict) else {})
+        return sub, {}
+    return None, {}
+
+
+def _sub_text(value):
+    return _sub_parts(value)[0]
 
 
 APIS = [(rel, name) for rel, doc in TEMPLATES.items() for name in _resources(doc, *API_TYPES)]
@@ -106,19 +116,41 @@ def _monitoring_5xx_alarms():
     return found
 
 
-def _waf_targets(docs=None):
-    """全テンプレートの WAF の関連付けが指す `${...}` の名前と、ステージの部分の組。"""
+def _waf_targets(templates=None):
+    """WAF の関連付けが指す API と、ステージの部分の一覧。
+
+    `${X}` を、置き換えの対応表と参照先まで解決する:
+    - 同じテンプレートの API リソース X → ("api", テンプレートの識別, X)
+    - 同じテンプレートのパラメータ `<論理 ID>Id`（security-waf の形） → ("param", None, <論理 ID>)
+    - それ以外（別の値への置き換え・決まった文字列など） → ("unknown", None, 中身)
+    """
     targets = []
-    for doc in (TEMPLATES.values() if docs is None else docs):
+    for rel, doc in (TEMPLATES if templates is None else templates).items():
+        apis = set(_resources(doc, *API_TYPES))
+        params = set(doc.get("Parameters") or {})
         for res in _resources(doc, "AWS::WAFv2::WebACLAssociation").values():
-            arn = _sub_text((res.get("Properties") or {}).get("ResourceArn")) or ""
+            text, mapping = _sub_parts((res.get("Properties") or {}).get("ResourceArn"))
             marker = "::/restapis/${"
-            if marker not in arn:
+            if not text or marker not in text:
                 continue
-            rest = arn.split(marker, 1)[1]
-            ref, _, tail = rest.partition("}")
-            targets.append((ref, tail))
+            var, _, tail = text.split(marker, 1)[1].partition("}")
+            if var in mapping:
+                value = mapping[var]
+                if not (isinstance(value, dict) and set(value) == {"Ref"}):
+                    targets.append((("unknown", None, repr(value)), tail))
+                    continue
+                var = value["Ref"]
+            if var in apis:
+                targets.append((("api", rel, var), tail))
+            elif var in params and var.endswith("Id"):
+                targets.append((("param", None, var[:-2]), tail))
+            else:
+                targets.append((("unknown", None, var), tail))
     return targets
+
+
+def _waf_hits(rel, name, targets):
+    return [tail for target, tail in targets if target in (("api", rel, name), ("param", None, name))]
 
 
 def test_known_apis_are_collected():
@@ -166,8 +198,7 @@ def test_every_api_has_a_p1_5xx_alarm(rel, name):
 def test_every_api_stage_is_associated_with_waf(rel, name):
     if (Path(rel).name, name) in NO_WAF_ALLOWED:
         pytest.skip(NO_WAF_ALLOWED[(Path(rel).name, name)])
-    targets = _waf_targets()
-    hits = [tail for ref, tail in targets if ref in (name, f"{name}Id")]
+    hits = _waf_hits(rel, name, _waf_targets())
     assert hits, (
         f"{rel} の {name} に WAF の関連付けがありません。security-waf-template.yaml に {name}Id のパラメータと "
         "AWS::WAFv2::WebACLAssociation を足すか、同じテンプレートに関連付けを書いてください（IP 制限が効きません）。"
@@ -177,32 +208,137 @@ def test_every_api_stage_is_associated_with_waf(rel, name):
     assert all(tail == "/stages/${Environment}" for tail in hits), hits
 
 
-def test_streaming_routes_have_an_alarm_for_failures_after_the_response_started():
-    """応答を流す経路は、始まった後の失敗が 200 に見えて 5XX のアラームに乗らない。"""
-    streaming = []
-    for rel, doc in TEMPLATES.items():
-        for name, res in _resources(doc, "AWS::Serverless::Function").items():
-            for event in ((res.get("Properties") or {}).get("Events") or {}).values():
-                if isinstance(event, dict) and (event.get("Properties") or {}).get("ResponseTransferMode") == "RESPONSE_STREAM":
-                    streaming.append(f"{Path(rel).name}:{name}")
-    if not streaming:
-        pytest.skip("応答を流す経路は無い")
-    monitoring = TEMPLATES[MONITORING]["Resources"]
-    for required in ("RagStreamAnswerLostAlarm", "RagStreamErrorsAlarm"):
-        assert required in monitoring, (streaming, required)
+def test_every_waf_association_points_to_a_known_api():
+    """置き換えで別の値を指していたり、決まった文字列だったりする関連付けが無い。"""
+    unknown = [target for target, _ in _waf_targets() if target[0] == "unknown"]
+    assert unknown == []
 
 
-def test_waf_target_parser_reads_both_forms():
-    doc = yaml.load("""
+WAF_SAMPLE = """
+Parameters:
+  RagApiId: {Type: String}
+  ChatApiId: {Type: String}
 Resources:
+  ResearchApi:
+    Type: AWS::Serverless::Api
+  OtherApi:
+    Type: AWS::Serverless::Api
   A:
     Type: AWS::WAFv2::WebACLAssociation
     Properties:
-      ResourceArn: !Sub arn:aws:apigateway:${AWS::Region}::/restapis/${RagApiId}/stages/${Environment}
+      ResourceArn: RAG_ARN
   B:
     Type: AWS::WAFv2::WebACLAssociation
     Properties:
-      ResourceArn: !Sub arn:aws:apigateway:${AWS::Region}::/restapis/${ResearchApi}/stages/${Environment}
-""", Loader=_CfnLoader)
-    assert sorted(_waf_targets([doc])) == [("RagApiId", "/stages/${Environment}"),
-                                           ("ResearchApi", "/stages/${Environment}")]
+      ResourceArn: RESEARCH_ARN
+"""
+RAG_ARN = "!Sub arn:aws:apigateway:${AWS::Region}::/restapis/${RagApiId}/stages/${Environment}"
+RESEARCH_ARN = "!Sub arn:aws:apigateway:${AWS::Region}::/restapis/${ResearchApi}/stages/${Environment}"
+
+
+def _waf_sample(rag_arn=RAG_ARN, research_arn=RESEARCH_ARN):
+    text = WAF_SAMPLE.replace("RAG_ARN", rag_arn).replace("RESEARCH_ARN", research_arn)
+    return _waf_targets({"t": yaml.load(text, Loader=_CfnLoader)})
+
+
+def test_waf_target_parser_reads_both_forms():
+    targets = _waf_sample()
+    assert _waf_hits("t", "RagApi", targets) == ["/stages/${Environment}"]
+    assert _waf_hits("t", "ResearchApi", targets) == ["/stages/${Environment}"]
+    assert _waf_hits("t", "OtherApi", targets) == []
+
+
+SUB_LIST = "arn:aws:apigateway:${AWS::Region}::/restapis/${RagApiId}/stages/${Environment}"
+
+
+@pytest.mark.parametrize("rag_arn", [
+    # 置き換えの対応表で、変数の名前は RagApiId のまま別の API の ID を指している（短い形・長い形）
+    f"!Sub ['{SUB_LIST}', {{RagApiId: !Ref ChatApiId}}]",
+    f"{{'Fn::Sub': ['{SUB_LIST}', {{RagApiId: !Ref ChatApiId}}]}}",
+    # 対応表で、決まった文字列に置き換えている
+    f"!Sub ['{SUB_LIST}', {{RagApiId: abc123}}]",
+])
+def test_waf_guard_resolves_the_substitution_map(rag_arn):
+    targets = _waf_sample(rag_arn=rag_arn)
+    assert _waf_hits("t", "RagApi", targets) == []
+    # 別の API（ChatApi）を指す関連付けとして解決されるか、解決できない値として残る
+    assert _waf_hits("t", "ChatApi", targets) or any(t[0] == "unknown" for t, _ in targets)
+
+
+def test_waf_guard_resolves_a_map_to_another_api_in_the_same_template():
+    research = ("!Sub ['arn:aws:apigateway:${AWS::Region}::/restapis/${ResearchApi}/stages/${Environment}', "
+                "{ResearchApi: !Ref OtherApi}]")
+    targets = _waf_sample(research_arn=research)
+    assert _waf_hits("t", "ResearchApi", targets) == []
+    assert _waf_hits("t", "OtherApi", targets) == ["/stages/${Environment}"]
+
+
+def _streaming_functions(templates):
+    """応答を流す経路（ResponseTransferMode: RESPONSE_STREAM）を持つ関数の (テンプレート, 論理 ID)。"""
+    found = []
+    for rel, doc in templates.items():
+        for name, res in _resources(doc, "AWS::Serverless::Function").items():
+            for event in ((res.get("Properties") or {}).get("Events") or {}).values():
+                props = event.get("Properties") if isinstance(event, dict) else None
+                if (props or {}).get("ResponseTransferMode") == "RESPONSE_STREAM":
+                    found.append((rel, name))
+                    break
+    return found
+
+
+def _stream_failure_guards(monitoring, function):
+    """監視テンプレートに、その関数の失敗を拾う守りがあるかを調べ、足りないものの一覧を返す。
+
+    関数の名前は監視テンプレートのパラメータ `<論理 ID>Name` で受け取る（RagStreamFunction → RagStreamFunctionName）。
+    - Lambda の Errors を、その関数名で見る P1 のアラーム（制限時間で切れた・起動に失敗した）
+    - その関数のロググループから 500 以上の行を数えるメトリクスのフィルターと、それを見る P1 のアラーム
+      （応答が始まった後の失敗。API Gateway では 200 に見える）
+    """
+    param = f"{function}Name"
+    if param not in (monitoring.get("Parameters") or {}):
+        return [f"パラメータ {param}"]
+    alarms = [a["Properties"] for a in _resources(monitoring, "AWS::CloudWatch::Alarm").values()]
+    p1 = [a for a in alarms if "-P1-" in (_sub_text(a.get("AlarmName")) or "")]
+    missing = []
+    errors = [a for a in p1
+              if (a.get("Namespace"), a.get("MetricName")) == ("AWS/Lambda", "Errors")
+              and {"Name": "FunctionName", "Value": {"Ref": param}} in (a.get("Dimensions") or [])]
+    if not errors:
+        missing.append(f"{param} の Lambda Errors を見る P1 のアラーム")
+    metrics = set()
+    for flt in _resources(monitoring, "AWS::Logs::MetricFilter").values():
+        props = flt["Properties"]
+        if _sub_text(props.get("LogGroupName")) != f"/aws/lambda/${{{param}}}":
+            continue
+        if "statusCode >= 500" not in (props.get("FilterPattern") or ""):
+            continue
+        for item in props.get("MetricTransformations") or []:
+            metrics.add((_sub_text(item.get("MetricNamespace")), item.get("MetricName")))
+    lost = [a for a in p1 if (_sub_text(a.get("Namespace")), a.get("MetricName")) in metrics]
+    if not lost:
+        missing.append(f"/aws/lambda/${{{param}}} の 500 以上の行を数えるフィルターと、それを見る P1 のアラーム")
+    return missing
+
+
+def test_streaming_functions_have_alarms_for_their_own_failures():
+    """応答を流す関数ごとに、その関数の失敗を拾うアラームがある。"""
+    streaming = _streaming_functions(TEMPLATES)
+    assert ("infrastructure/sam/phase2-template.yaml", "RagStreamFunction") in streaming
+    monitoring = TEMPLATES[MONITORING]
+    for rel, function in streaming:
+        missing = _stream_failure_guards(monitoring, function)
+        assert not missing, f"{rel} の {function}: {MONITORING} に足りないもの: {missing}"
+
+
+def test_stream_guard_fails_for_a_new_streaming_function():
+    """応答を流す関数を新しく足し、監視を足していない入力では落ちる。"""
+    phase2 = copy.deepcopy(TEMPLATES["infrastructure/sam/phase2-template.yaml"])
+    phase2["Resources"]["LawStreamFunction"] = copy.deepcopy(phase2["Resources"]["RagStreamFunction"])
+    assert ("phase2", "LawStreamFunction") in _streaming_functions({"phase2": phase2})
+    assert _stream_failure_guards(TEMPLATES[MONITORING], "LawStreamFunction")
+    # 名前のパラメータだけ足しても、その関数を見るアラームが無ければ落ちる
+    monitoring = copy.deepcopy(TEMPLATES[MONITORING])
+    monitoring["Parameters"]["LawStreamFunctionName"] = {"Type": "String", "Default": ""}
+    assert len(_stream_failure_guards(monitoring, "LawStreamFunction")) == 2
+    # 既存の関数は通る
+    assert _stream_failure_guards(TEMPLATES[MONITORING], "RagStreamFunction") == []
