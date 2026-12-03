@@ -103,9 +103,25 @@ export class DocumentAuthRequiredError extends Error {
   }
 }
 
+/** 403 の時に出す文。原因（WAF の IP 制限・API の許可）は画面からは確実に分からないため決めつけない */
+export const DOCUMENT_FORBIDDEN_MESSAGE =
+  'この資料を開くことが許可されませんでした。社内のネットワークから接続しているかを確かめてください。続く場合は管理者にお問い合わせください。';
+
+/**
+ * 403（アクセスが許可されない）。ログインし直しても直らないため、ログイン画面へは送らない。
+ * GET /rag/document の Lambda は 403 を返さない（未ログインは 401）ので、403 は API Gateway の
+ * 前段（WAF の IP 許可・リソースポリシーの IP 許可）から来る。
+ */
+export class DocumentForbiddenError extends Error {
+  constructor() {
+    super(DOCUMENT_FORBIDDEN_MESSAGE);
+    this.name = 'DocumentForbiddenError';
+  }
+}
+
 /**
  * `s3://` URI を、実際に開ける短命の署名付き URL に解決する。
- * 未ログインなら DocumentAuthRequiredError を投げる。
+ * 未ログイン・認証切れ（401）なら DocumentAuthRequiredError、403 なら DocumentForbiddenError を投げる。
  */
 export async function resolveDocumentUrl(sourceUri: string, ctx?: DocumentOpenContext): Promise<string> {
   const token = await getIdToken();
@@ -118,7 +134,8 @@ export async function resolveDocumentUrl(sourceUri: string, ctx?: DocumentOpenCo
     headers: authHeaders(token),
   });
 
-  if (res.status === 401 || res.status === 403) throw new DocumentAuthRequiredError();
+  if (res.status === 401) throw new DocumentAuthRequiredError();
+  if (res.status === 403) throw new DocumentForbiddenError();
   if (!res.ok) {
     let message = `文書を開けませんでした (${res.status})`;
     try {
