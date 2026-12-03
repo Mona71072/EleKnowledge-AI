@@ -80,9 +80,8 @@ export default function ChatPage() {
     userMessageId: string;
   } | null>(null);
   const [currentSession, setCurrentSession] = useState<string | null>(null);
-  // 送信の応答を待つ間に会話を切り替えたかを、失敗の時に確かめるために持つ（古い送信の質問を別の会話の入力欄へ戻さない）
-  const currentSessionRef = useRef(currentSession);
-  useEffect(() => { currentSessionRef.current = currentSession; }, [currentSession]);
+  // 会話を開く・新規チャットのたびに進める番号。送信の応答を待つ間に切り替えたかを、失敗の時に確かめる（古い送信の質問を別の会話の入力欄へ戻さない）
+  const viewEpochRef = useRef(0);
   // admin が失敗一覧から他ユーザーのセッションを開いたとき true（閲覧のみ・送信不可）
   const [readOnlySession, setReadOnlySession] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -475,6 +474,7 @@ export default function ChatPage() {
   };
 
   const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode) => {
+    viewEpochRef.current += 1;
     try {
       researchPollerRef.current?.stopAll();
       pendingResearchRequestRef.current = null;
@@ -522,6 +522,7 @@ export default function ChatPage() {
     if (!input.trim() || loading || researchIsRunning || !userId || readOnlySession) return;
 
     const trimmedQuery = input.trim();
+    const viewEpoch = viewEpochRef.current;
     // 字数の上限を超えた質問は送らずに案内する（入力欄の質問は消さない）。じっくり調べるの受付は上限が別
     if (!(answerMode === 'research' && researchModeAvailable) && isChatQueryTooLong(input)) { setError(CHAT_SEND_ERROR_MESSAGES.tooLong); return; }
     if (answerMode === 'research' && researchModeAvailable) {
@@ -706,13 +707,14 @@ export default function ChatPage() {
       }
       // ユーザーメッセージは残す。打った質問も入力欄に戻す（その間に打ち始めた文があれば上書きしない）。
       // 待つ間に別の会話へ切り替えていたら戻さない（別の会話の質問として送られてしまうため）
-      if (currentSessionRef.current === currentSession) setInput((current) => current || input);
+      if (viewEpochRef.current === viewEpoch) setInput((current) => current || input);
     } finally {
       setLoading(false);
     }
   };
 
   const handleNewSession = () => {
+    viewEpochRef.current += 1;
     researchPollerRef.current?.stopAll();
     setResearchJob(null);
     setResearchRateLimited(false);

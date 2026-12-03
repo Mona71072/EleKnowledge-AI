@@ -77,7 +77,8 @@ export function chatLoadErrorMessage(action, err) {
   if (action === 'list') return isNetworkFailure(e) ? CHAT_PAGE_MESSAGES.listNetwork : CHAT_PAGE_MESSAGES.listFailed;
   if (action === 'delete') {
     if (isNetworkFailure(e)) return CHAT_PAGE_MESSAGES.deleteNetwork;
-    return e?.response?.status === 401 ? CHAT_PAGE_MESSAGES.deleteSignedOut : CHAT_PAGE_MESSAGES.deleteFailed;
+    // API の 401 と、送る前にトークンを取れなかった時（画面が status: 401 の失敗を投げる）の両方
+    return (e?.response?.status ?? e?.status) === 401 ? CHAT_PAGE_MESSAGES.deleteSignedOut : CHAT_PAGE_MESSAGES.deleteFailed;
   }
   if (isNetworkFailure(e)) return CHAT_PAGE_MESSAGES.openNetwork;
   return e?.response?.status === 404 ? CHAT_PAGE_MESSAGES.openNotFound : CHAT_PAGE_MESSAGES.openFailed;

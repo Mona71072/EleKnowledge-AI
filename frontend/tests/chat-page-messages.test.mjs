@@ -38,6 +38,8 @@ test('会話の一覧・開く・削除の失敗: 状態コードやサーバー
   assert.equal(chatLoadErrorMessage('delete', networkError()), CHAT_PAGE_MESSAGES.deleteNetwork);
   for (const text of [...Object.values(CHAT_PAGE_MESSAGES), ...Object.values(RESEARCH_STATUS_MESSAGES)]) assertUserFacing(text);
   assert.equal(chatLoadErrorMessage('delete', httpError(401, { message: 'Unauthorized' })), CHAT_PAGE_MESSAGES.deleteSignedOut);
+  // 送る前にトークンを取れなかった時（getAuthToken が status: 401 の失敗を投げる）も同じ案内
+  assert.equal(chatLoadErrorMessage('delete', Object.assign(new Error('Authentication required'), { status: 401 })), CHAT_PAGE_MESSAGES.deleteSignedOut);
   for (const key of ['listFailed', 'listNetwork', 'openFailed', 'openNetwork', 'openNotFound', 'deleteFailed', 'deleteNetwork', 'deleteSignedOut', 'noticesFailed', 'copyFailed']) {
     assert.match(CHAT_PAGE_MESSAGES[key], /ください。$/u, key);
   }
@@ -80,7 +82,7 @@ function chatContext(overrides) {
     ragMode: 'normal', CHAT_API_URL: 'https://chat.invalid', sessions: [], currentSession: null,
     navigator: { clipboard: { writeText: async () => { throw new Error('NotAllowedError'); } } },
     setCopiedMessageId() {}, setTimeout,
-    CHAT_PAGE_MESSAGES, chatLoadErrorMessage,
+    CHAT_PAGE_MESSAGES, chatLoadErrorMessage, viewEpochRef: { current: 0 },
     ...overrides,
   };
   return { context, events };

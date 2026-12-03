@@ -157,7 +157,7 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       pendingResearchRequestRef: { current: null },
       setError: (value) => { if (value) errors.push(value); },
       setLoading() {}, setIsLoadingSessions() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {},
-      setMessages() {}, setInput() {}, textareaRef: { current: null }, currentSessionRef: { current: null },
+      setMessages() {}, setInput() {}, textareaRef: { current: null }, viewEpochRef: { current: 0 },
       ragMode: 'normal', answerMode, researchModeAvailable: true,
       RESEARCH_MODE_SETTING: 'beta', loading: false, researchIsRunning: false,
       userId: 'synthetic-user', readOnlySession: false, input: answerMode === 'normal' && expected === CHAT_SEND_ERROR_MESSAGES.tooLong ? 'あ'.repeat(2001) : '質問',
@@ -239,8 +239,10 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
     ['research', httpError(429, { error: 'DailyLimitExceeded' })],
   ]) {
     let input = '';
+    // 応答を待つ間に、別の会話を開く・新規チャットを押す（画面は番号を進める）
+    const viewEpochRef = { current: 0 };
     const context = {
-      Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { throw err; }, get: async () => ({ data: {} }) },
+      Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { if (switched) viewEpochRef.current += 1; throw err; }, get: async () => ({ data: {} }) },
       crypto: { randomUUID: () => 'synthetic-request' }, console: { error() {} }, document: { visibilityState: 'visible' },
       researchPollerRef: { current: { stopAll() {} } }, pendingResearchRequestRef: { current: null },
       setError() {}, setInput: (value) => { input = typeof value === 'function' ? value(input) : value; },
@@ -251,7 +253,7 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
-      currentSessionRef: { current: switched ? 'another-session' : null },
+      viewEpochRef,
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
@@ -261,7 +263,7 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
   }
   }
   // 戻す処理は、入力欄が空の時だけ質問を入れる
-  const restore = /if \(currentSessionRef\.current === currentSession\) setInput\(\(current\) => current \|\| input\)/u;
+  const restore = /if \(viewEpochRef\.current === viewEpoch\) setInput\(\(current\) => current \|\| input\)/u;
   assert.match(chatAst.getFullText(), restore);
 });
 
