@@ -35,13 +35,32 @@ def test_model_filter_expands_ui_group_to_listcontains(rag):
     assert f["andAll"]
     model_clause = next(c for c in f["andAll"] if "orAll" in c)
     values = model_clause["orAll"]
-    assert values == [
+    assert values[:5] == [
         {"listContains": {"key": "model_type", "value": "AXIEZ"}},
         {"listContains": {"key": "model_type", "value": "AXIEZ(KE-WF・KE-HF)"}},
         {"listContains": {"key": "model_type", "value": "駅舎エレ"}},
         {"listContains": {"key": "model_type", "value": "*"}},
         {"listContains": {"key": "model_type", "value": "general"}},
     ]
+    assert _part_clause_values(values[5:]) == set(rag.PART_OR_TOOL_MODEL_TYPES)
+
+
+def _part_clause_values(clauses):
+    return {c["listContains"]["value"] for c in clauses}
+
+
+def test_model_filter_includes_part_or_tool_values_as_common(rag):
+    """部位・道具の名前が入る資料は機種指定の orAll に5値とも入る（問い4 暫定）。"""
+    expected = {
+        "レールブラケット", "ボルトナット・アンカーボルト", "その他上部作業床",
+        "LINKs上部作業床", "治工具",
+    }
+    assert set(rag.PART_OR_TOOL_MODEL_TYPES) == expected
+    f = rag.build_kb_filter({"modelType": "NEXCUBE"})
+    model_clause = next(c for c in f["andAll"] if "orAll" in c)
+    assert _part_clause_values(model_clause["orAll"]) >= expected
+    # 機種未指定の検索は従来どおり model_type 句を持たない
+    assert "orAll" not in rag.build_kb_filter({}) and "andAll" not in rag.build_kb_filter({})
 
 
 def test_model_filter_has_no_stringcontains_or_empty_equals(rag):
@@ -58,11 +77,12 @@ def test_model_filter_single_target_ui_items(rag):
     """単一機種の UI 項目（例 AXIEZ-LINKs）は自身 + 共通の3句。"""
     f = rag.build_kb_filter({"modelType": "AXIEZ-LINKs"})
     model_clause = next(c for c in f["andAll"] if "orAll" in c)
-    assert model_clause["orAll"] == [
+    assert model_clause["orAll"][:3] == [
         {"listContains": {"key": "model_type", "value": "AXIEZ-LINKs"}},
         {"listContains": {"key": "model_type", "value": "*"}},
         {"listContains": {"key": "model_type", "value": "general"}},
     ]
+    assert _part_clause_values(model_clause["orAll"][3:]) == set(rag.PART_OR_TOOL_MODEL_TYPES)
 
 
 def test_model_filter_unknown_value_falls_back_to_itself(rag):
@@ -72,7 +92,7 @@ def test_model_filter_unknown_value_falls_back_to_itself(rag):
     assert model_clause["orAll"][0] == {
         "listContains": {"key": "model_type", "value": "NEXIEZ-MR"}
     }
-    assert len(model_clause["orAll"]) == 3
+    assert len(model_clause["orAll"]) == 3 + len(rag.PART_OR_TOOL_MODEL_TYPES)
 
 
 def test_all_search_applies_allowed_category_filter(rag):
@@ -198,6 +218,22 @@ def test_in_service_scope_element_based(rag):
 def test_handled_model_types_are_the_27_measured_values(rag):
     assert len(rag.HANDLED_MODEL_TYPES) == 27
     assert "NEXIEZ-MRL Version 2" not in rag.HANDLED_MODEL_TYPES
+
+
+def test_part_or_tool_values_are_handled_model_types(rag):
+    """部位・道具の5値は取扱機種スコープに含まれる（同期: 機種指定の共通扱いの前提）。"""
+    assert rag.PART_OR_TOOL_MODEL_TYPES <= rag.HANDLED_MODEL_TYPES
+
+
+def test_part_or_tool_values_match_any_model_filter(rag):
+    """部位・道具の名前が入る資料は、機種を指定しても対象（PR #259 問い4 暫定）。"""
+    assert rag.model_type_matches({"model_type": ["レールブラケット"]}, "NEXCUBE")
+    assert rag.model_type_matches({"model_type": ["レールブラケット"]}, "AXIEZ")
+    assert rag.model_type_matches({"model_type": ["S2-GAW", "治工具"]}, "NEXCUBE")
+    assert rag.model_type_matches({"model_type": ["*"]}, "NEXCUBE")
+    # 機種固有の値は従来どおり不一致
+    assert not rag.model_type_matches({"model_type": ["AXIEZ"]}, "NEXCUBE")
+    assert not rag.model_type_matches({"model_type": "AXIEZ-LINKs"}, "AXIEZ")
 
 
 def test_ui_model_filter_keys_are_the_six_chat_items(rag):

@@ -357,6 +357,18 @@ HANDLED_MODEL_TYPES = frozenset({
     '駅舎エレ',
 })
 
+# 機種の欄（metadata model_type）に機種ではなく部位・道具の名前が入っている資料の値。
+# 画面の機種で絞り込むとどの機種でも出てこないため、機種指定時は全機種共通（* / general）
+# と同じく常に対象に含める（機種未指定の検索の挙動は変えない。値は HANDLED_MODEL_TYPES に含まれる）。
+# 根拠: PR #259 問い4（mona 2026-12-03 判断）。影響: 据付基準 42+3 件、据付ノート 6 件
+#       （#259 3章、目録と新 KB で計数）。
+# 暫定処置。恒久対策は KB メタデータの修正（一覧がまとまってから一括依頼）。
+# 語彙ファイル（applicability-vocabulary.json）には部位・道具を表す属性が無いため、ここに置く。
+PART_OR_TOOL_MODEL_TYPES = frozenset({
+    'レールブラケット', 'ボルトナット・アンカーボルト', 'その他上部作業床',
+    'LINKs上部作業床', '治工具',
+})
+
 # UI の機種絞り込み項目 → 対象 model_type（要素完全一致）。
 # 選択時は展開された各機種の listContains を orAll で検索前フィルタに掛ける。
 # UI項目別の実測母数（AXIEZ 1,137 / AXIEZ-LINKs 913 / NEXCUBE 485 /
@@ -853,6 +865,10 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
                 {KB_PROFILE.model_type_filter_operator: {
                     'key': KB_PROFILE.model_type_key, 'value': 'general'
                 }},
+                # 部位・道具の名前が入る資料は機種指定時も共通扱い（PART_OR_TOOL_MODEL_TYPES）
+                *[{KB_PROFILE.model_type_filter_operator: {
+                    'key': KB_PROFILE.model_type_key, 'value': t
+                }} for t in sorted(PART_OR_TOOL_MODEL_TYPES)],
             ]
         })
 
@@ -901,8 +917,12 @@ def model_type_matches(metadata: dict, model_type: str) -> bool:
     raw = metadata.get(KB_PROFILE.model_type_key)
     if _is_common_model_type(raw):
         return True
+    elements = _model_type_elements(raw)
+    # 部位・道具の名前が入る資料は機種指定時も常に対象（PART_OR_TOOL_MODEL_TYPES）
+    if any(e in PART_OR_TOOL_MODEL_TYPES for e in elements):
+        return True
     targets = set(UI_MODEL_FILTERS.get(model_type, (model_type,)))
-    return any(e in targets for e in _model_type_elements(raw))
+    return any(e in targets for e in elements)
 
 
 def in_service_scope(metadata: dict) -> bool:

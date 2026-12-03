@@ -72,6 +72,10 @@ def test_default_profile_and_retrieve_request_are_unchanged(rag_app, monkeypatch
                                 {"listContains": {"key": "model_type", "value": "駅舎エレ"}},
                                 {"listContains": {"key": "model_type", "value": "*"}},
                                 {"listContains": {"key": "model_type", "value": "general"}},
+                                *[
+                                    {"listContains": {"key": "model_type", "value": t}}
+                                    for t in sorted(rag_app.PART_OR_TOOL_MODEL_TYPES)
+                                ],
                             ]
                         },
                     ]
