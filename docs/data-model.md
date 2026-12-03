@@ -29,6 +29,7 @@ related-code: infrastructure/, lambda/rag/, lambda/chat/, lambda/metrics/, lambd
 
 ### eleknowledge-chatlogs テーブル（ホットウィンドウ）
 
+> 最終検証: 2026-12-03 — 失敗・要望一覧の読み方（日別 GSI の Query）を chat-management の実装と照合（未配備）
 > 最終検証: 2026-11-12 — `retrievalTrace` を PR #209 の実装（RAG の保存処理・chat-management の除外）と照合（未デプロイ）
 > 最終検証: 2026-10-14 — シャード数変更時の制約をバックフィルの未設定行だけを更新する条件と照合。既存実データの移行は未実施。
 > 最終検証: 2026-10-10 — 日別集計キー `metricDay` / `metricDayShard` と GSI `metricDayShard-timestamp-index` を SAM テンプレート・書込み側・集計 Lambda のコードと照合（AWS 未実査。未デプロイ。移行手順は [ops-runbook.md](./ops-runbook.md) §8.1）
@@ -88,7 +89,7 @@ related-code: infrastructure/, lambda/rag/, lambda/chat/, lambda/metrics/, lambd
 - どちらの GSI も射影は ALL のため、`retrievalTrace` も GSI に複製される。会話一覧（`userId-timestamp-index`）は ProjectionExpression で一覧に使う属性だけを読む（読み取り容量は減らない）。
 
 
-失敗一覧（`GET /chat/admin/failures`）は失敗専用 GSI を持たず Scan + Filter（試用初期向け）。詳細は [`docs/api/chat.md`](./api/chat.md)。
+失敗一覧（`GET /chat/admin/failures`）と要望一覧（`GET /chat/admin/suggestions`）は、日別 GSI（`metricDayShard-timestamp-index`）を日ごとに全シャード Query + Filter する（Scan は使わない）。詳細は [`docs/api/chat.md`](./api/chat.md)。
 
 `role=product_wish`（利用者の「こうなってほしい」。`sessionId = wish-{sub}`）の行にも `triage` が付く。
 
