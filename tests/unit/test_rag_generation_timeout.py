@@ -124,10 +124,11 @@ def test_read_timeout_follows_the_remaining_time(rag_app, gen):
 def test_no_time_left_does_not_call_the_model(rag_app, gen, capsys):
     gen["client"] = _Client([None])
     with pytest.raises(rag_app.GenerationTimeoutError):
-        rag_app.invoke_generation_within_deadline(time.monotonic() + 0.5, "m", "s", [])
+        rag_app.invoke_generation_within_deadline(time.monotonic() + 0.5, "m", "s", [], request_id="req-1")
     assert gen["client"].calls == 0
     line = _json_lines(capsys.readouterr().out)[-1]
     assert line["event"] == "generation_timeout" and line["cause"] == "no_time_left"
+    assert line["requestId"] == "req-1" and line["readTimeoutSeconds"] is None
 
 
 # ------------------------------------------------------------------ 再試行は残り時間の中だけ
@@ -140,9 +141,11 @@ def test_no_time_left_does_not_call_the_model(rag_app, gen, capsys):
 def test_retryable_failure_is_retried_when_time_remains(rag_app, gen, capsys, error):
     gen["client"] = _Client([error, None])
     text, _usage, _stop = rag_app.invoke_generation_within_deadline(
-        time.monotonic() + 25, rag_app.BEDROCK_MODEL_ID, "s", [{"role": "user", "content": "q"}])
+        time.monotonic() + 25, rag_app.BEDROCK_MODEL_ID, "s", [{"role": "user", "content": "q"}],
+        request_id="req-2")
     assert text == "本文" and gen["client"].calls == 2 and len(gen["sleeps"]) == 1
     retry_line = next(l for l in _json_lines(capsys.readouterr().out) if l["event"] == "generation_retry")
+    assert retry_line["requestId"] == "req-2"
     # 成功したやり直しで P1-rag-error-lines（Error / Exception を含む行）を鳴らさない
     raw = json.dumps(retry_line)
     assert all(word not in raw for word in ("Error", "error", "Exception", "exception", "Throttling"))
@@ -159,10 +162,20 @@ def test_retry_is_skipped_when_it_would_not_fit(rag_app, gen, capsys):
     gen["client"] = _Client([_client_error("ThrottlingException", 429), None])
     remaining = rag_app.GENERATION_RETRY_MIN_REMAINING_SECONDS - 1
     with pytest.raises(ClientError):
-        rag_app.invoke_generation_within_deadline(time.monotonic() + remaining, "m", "s", [])
+        rag_app.invoke_generation_within_deadline(time.monotonic() + remaining, "m", "s", [],
+                                                  request_id="req-3")
     assert gen["client"].calls == 1 and gen["sleeps"] == []
     line = _json_lines(capsys.readouterr().out)[-1]
     assert line["event"] == "generation_retry_skipped" and line["reason"] == "throttle"
+    assert line["requestId"] == "req-3"
+
+
+def test_log_lines_omit_request_id_when_the_caller_has_none(rag_app, gen, capsys):
+    gen["client"] = _Client([_read_timeout()])
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app.invoke_generation_within_deadline(time.monotonic() + 20, "m", "s", [])
+    line = _json_lines(capsys.readouterr().out)[-1]
+    assert "requestId" not in line and line["readTimeoutSeconds"] == 19
 
 
 def test_retries_stop_at_the_attempt_limit(rag_app, monkeypatch, gen):
@@ -222,6 +235,8 @@ def _assert_timeout_response(rag_app, response, output, gen):
     lines = _json_lines(output)
     err = next(l for l in lines if l["event"] == "rag_error")
     assert err["statusCode"] == 503 and err["stage"] == "generate"
+    timeout_line = next(l for l in lines if l["event"] == "generation_timeout")
+    assert timeout_line["requestId"] == err["requestId"] == "req-timeout"
     assert err["errorCode"] == "GenerationTimeoutError"
     req = next(l for l in lines if l["event"] == "rag_request")
     assert req["statusCode"] == 503
@@ -287,3 +302,10 @@ def test_handler_passes_the_request_deadline_to_generation(rag_app, monkeypatch,
     response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
     assert response["statusCode"] == 200
     assert before < seen["deadline"] <= time.monotonic() + rag_app.RESPONSE_TIME_BUDGET_SECONDS
+
+
+def test_frontend_shows_the_same_timeout_message(rag_app):
+    """先輩チャットの画面（knowledge-research.mjs）はサーバーの本文を出さず、同じ文面の定数を出す。"""
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "knowledge-research.mjs").read_text(encoding="utf-8")
+    assert f"GENERATION_TIMEOUT_MESSAGE = '{rag_app.GENERATION_TIMEOUT_RESPONSE['message']}'" in source
