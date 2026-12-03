@@ -293,15 +293,17 @@ Parameters:
     MaxValue: 900
     Description: RAG Lambda function timeout (seconds)
 
-  # 同期の回答の生成の呼び出しが必ず戻る時刻（受付からの秒）。間に合わなければ 503 GenerationTimeout。
+  # 同期の回答の生成の期限（受付からの秒）。既定 0 = 期限なし（読み取りの期限 25 秒のまま。時間切れはやり直さず 503）。
+  # 0 以外を指定した時だけ、生成の呼び出しがその時刻までに必ず戻る（間に合わなければ 503 GenerationTimeout）。
   # 範囲は app.py の GENERATION_DEADLINE_MIN_SECONDS / MAX_SECONDS と同じ（下限 = 接続 2 + 余裕 0.5 + 読み取り 1、
-  # 上限 = API Gateway の 29 秒 - 503 を返す余裕 0.5）。既定 26 は従来の応答予算と同じ
+  # 上限 = API Gateway の 29 秒 - 503 を返す余裕 0.5）。Number の MinValue / MaxValue では「0 または 3.5〜28.5」の
+  # 穴のある範囲を表せないため、String の AllowedPattern で配備の時点で拒む（範囲外を通すと関数の起動が止まる）
   GenerationDeadlineSeconds:
-    Type: Number
-    Default: 26
-    MinValue: 3.5
-    MaxValue: 28.5
-    Description: Seconds from request start by which the synchronous answer generation call must return
+    Type: String
+    Default: '0'
+    AllowedPattern: '^(0(\.0+)?|3\.[5-9][0-9]*|([4-9]|1[0-9]|2[0-7])(\.[0-9]+)?|28(\.([0-4][0-9]*|50*))?)$'
+    ConstraintDescription: must be 0 (no deadline) or a number from 3.5 to 28.5
+    Description: Seconds from request start by which the synchronous answer generation call must return (0 = no deadline)
   
   RagLambdaMemory:
     Type: Number
