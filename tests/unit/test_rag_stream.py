@@ -8,6 +8,7 @@ Bedrock・DynamoDB は呼ばない（検索・生成・保存を差し替える�
 """
 import http.client
 import json
+import uuid
 import threading
 from decimal import Decimal
 from http.server import ThreadingHTTPServer
@@ -290,6 +291,22 @@ def _law_event(groups=None, **body):
     if groups is not None:
         event['requestContext']['authorizer']['claims']['cognito:groups'] = groups
     return event
+
+
+def test_senpai_tagged_law_request_is_rejected_even_inside_the_law_audience(rag_app, monkeypatch, handler_env):
+    """先輩チャットの識別子が付いた法令の要求（includeKnowhow なし）も先輩チャットの要求。法令の対象でも断る。"""
+    calls = []
+    _law(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'all')
+    monkeypatch.setattr(rag_app, 'ENVIRONMENT', 'dev')
+    monkeypatch.setattr(rag_app, 'query_law_knowledge_base',
+                        lambda *args, **kwargs: pytest.fail('law KB must not be searched'))
+    event = _law_event(groups='admin', senpaiConversationId=str(uuid.uuid4()), senpaiTurnId=str(uuid.uuid4()))
+    sink = Collector()
+    response = rag_app.handle_rag_request(event, None, 1.0, progress=sink)
+    assert response['statusCode'] == 400
+    assert json.loads(response['body'])['message'] == 'Streaming supports the normal and law modes only'
+    assert sink.events == [] and calls == [] and handler_env == []
 
 
 def _rag_request_lines(capsys):

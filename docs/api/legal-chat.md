@@ -88,15 +88,20 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 
 - 法令のストリームを使えるのは、通常モードの対象（`RagStreamingAudience`／`NEXT_PUBLIC_RAG_STREAMING`）と法令の対象の**両方**に入る利用者だけ。`RagStreamingEnabled=false` の環境には経路そのものが無い。
 - 管理者かどうかは、検証済みの ID トークンのグループ（`cognito:groups`）だけで決める。要求の本文の値は見ない。
-- 先輩チャット（`includeKnowhow: true`）は対象にしない。**400** `ValidationError`（`Streaming supports the normal and law modes only`）。
+- 先輩チャット（`includeKnowhow: true`、または `senpaiConversationId`・`senpaiTurnId` が付いた要求）は対象にしない。**400** `ValidationError`（`Streaming supports the normal and law modes only`）。法令の対象に入っている利用者でも同じ。
 
 **断る順と応答**（どれもストリームを始めずに、普通の JSON で返す）
 
-1. 入力の誤り（400 `ValidationError`）
+1〜6 は同期の `POST /rag/query` と同じ順で、変えていない。2 つ以上に当たる要求には、先に当たったものを返す（例: 法令機能が無効な環境に、質問が空の法令の要求を送ると、400 ではなく 4 の 403 になる）。
+
+1. 本文が JSON のオブジェクトでない（400 `ValidationError`）
 2. 認証（401）
-3. 法令機能が無効（**403** `FeatureUnavailable`「法令モードは利用できません」）。`POST /rag/query` と同じ条件・同じ応答。同期へ送り直しても同じ結果なので、**送り直さない**
-4. 会話の所有・モードの不一致（404 `NotFound`・409 `SessionModeMismatch`）
-5. 法令の対象の外（**403**。下の JSON）。検索・生成・保存・途中経過の前に返すので、呼び出し側は同じ質問を `POST /rag/query` へ 1 回だけ送ってよい
+3. モード・先輩チャットの指定の誤り（400 `ValidationError`）
+4. 法令機能が無効（**403** `FeatureUnavailable`「法令モードは利用できません」）。`POST /rag/query` と同じ条件・同じ応答。同期へ送り直しても同じ結果なので、**送り直さない**
+5. 質問・絞り込みの誤り（400 `ValidationError`）
+6. 会話の所有・モードの不一致（404 `NotFound`・409 `SessionModeMismatch`）
+7. 先輩チャットの要求（400 `ValidationError`。上のとおり）
+8. 法令の対象の外（**403**。下の JSON）。検索・生成・保存・途中経過の前に返すので、呼び出し側は同じ質問を `POST /rag/query` へ 1 回だけ送ってよい
 
 ```json
 { "error": "Forbidden", "code": "StreamingNotAllowed", "message": "Streaming is not available for this user" }

@@ -3376,9 +3376,10 @@ def handle_rag_request(event, context, started_at, progress=None):
                     }, ensure_ascii=False),
                 }
 
-        if progress is not None and include_knowhow:
+        if progress is not None and (include_knowhow or senpai_tagged):
             # 設計 S8・10.4 L1: 先輩チャットはストリーミングの対象にしない。同期の POST /rag/query を使う
-            # （途中経過を出す前に断るので、通常の 400 になる）
+            # （途中経過を出す前に断るので、通常の 400 になる）。先輩チャットの識別子が付いた法令モードの要求
+            # （includeKnowhow なし）も先輩チャットの要求なので、法令の対象に入っていても断る
             return validation_error('Streaming supports the normal and law modes only')
         if progress is not None and mode == 'law' and not law_streaming_allowed_for(event):
             # 設計 10.4 L2・L3: 法令モードは法令だけの対象設定で決める（既定は誰も対象にしない）。
