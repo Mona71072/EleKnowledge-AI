@@ -139,6 +139,10 @@ KNOWHOW_INDEX_KEY = os.environ.get('KNOWHOW_INDEX_KEY', '').strip()
 ADMIN_GROUP_NAME = os.environ.get('ADMIN_GROUP_NAME', 'admin').strip() or 'admin'
 # POST /rag/query/stream を使える人。'all' のときだけ全員、それ以外の値（未設定を含む）は管理者だけ。
 RAG_STREAMING_AUDIENCE = os.environ.get('RAG_STREAMING_AUDIENCE', 'admin').strip().lower()
+# 法令モード（mode: law）のストリーミングを使える人（設計 10.4 L2）。'all' は全員、'admin' は管理者だけ、
+# それ以外の値（未設定・'off' を含む）は誰も使えない（同期の POST /rag/query を使う）。
+# 上の RAG_STREAMING_AUDIENCE の対象であることも要る（両方の対象に入る人だけが使える）。
+RAG_STREAMING_LAW_AUDIENCE = os.environ.get('RAG_STREAMING_LAW_AUDIENCE', 'off').strip().lower()
 STREAMING_NOT_ALLOWED_CODE = 'StreamingNotAllowed'
 LAW_DATA_BUCKET_NAME = os.environ.get('LAW_DATA_BUCKET_NAME', '').strip()
 LAW_DATA_BUCKET_OWNER = os.environ.get('LAW_DATA_BUCKET_OWNER', '').strip()
@@ -3038,6 +3042,34 @@ def streaming_allowed_for(event) -> bool:
     return RAG_STREAMING_AUDIENCE == 'all' or is_admin_caller(event)
 
 
+def law_streaming_allowed_for(event) -> bool:
+    """法令モードのストリーミングの対象か（設計 10.4 L2）。既定（未設定・'off'）は誰も対象にしない。
+
+    SECURITY: 管理者かどうかは検証済みのクレーム（Cognito のグループ）だけで決める。要求の本文の値は見ない。
+    """
+    if RAG_STREAMING_LAW_AUDIENCE == 'all':
+        return True
+    if RAG_STREAMING_LAW_AUDIENCE == 'admin':
+        return is_admin_caller(event)
+    return False
+
+
+def streaming_not_allowed_response(headers) -> dict:
+    """ストリーミングの対象の外（403 StreamingNotAllowed）。検索・生成・保存・途中経過の前に返す。
+
+    code を見た画面は、同期の POST /rag/query で 1 回だけやり直してよい（処理していないので二重にならない）。
+    """
+    return {
+        'statusCode': 403,
+        'headers': headers,
+        'body': json.dumps({
+            'error': 'Forbidden',
+            'code': STREAMING_NOT_ALLOWED_CODE,
+            'message': 'Streaming is not available for this user',
+        }),
+    }
+
+
 def handle_stream_request(event, context, progress):
     """POST /rag/query/stream の本体（stream_app が呼ぶ）。処理は同期と同じ handle_rag_request。
 
@@ -3048,20 +3080,13 @@ def handle_stream_request(event, context, progress):
     if not streaming_allowed_for(event):
         # SECURITY: 画面のフラグは防御にならない（ログイン済みなら経路を直接呼べる）。対象の外は
         # 検索も生成も保存もせずに断る。code を見た画面は、同期の経路でやり直してよい。
-        response = {
-            'statusCode': 403,
-            'headers': {
-                'Content-Type': 'application/json',
-                'Access-Control-Allow-Origin': '*',
-                'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-                'Access-Control-Allow-Methods': 'POST,OPTIONS',
-            },
-            'body': json.dumps({
-                'error': 'Forbidden',
-                'code': STREAMING_NOT_ALLOWED_CODE,
-                'message': 'Streaming is not available for this user',
-            }),
-        }
+        # 法令モードの対象（RAG_STREAMING_LAW_AUDIENCE）は、本文を読んだ後に handle_rag_request が見る。
+        response = streaming_not_allowed_response({
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+            'Access-Control-Allow-Methods': 'POST,OPTIONS',
+        })
     else:
         response = handle_rag_request(event, context, started_at, progress=progress)
     telemetry.log_request(event, response, started_at, extra={
@@ -3351,10 +3376,15 @@ def handle_rag_request(event, context, started_at, progress=None):
                     }, ensure_ascii=False),
                 }
 
-        if progress is not None and (mode == 'law' or include_knowhow):
-            # 設計 S8: ストリーミングは通常チャットの通常モードだけ。法令モード・先輩チャットは
-            # 同期の POST /rag/query を使う（途中経過を出す前に断るので、通常の 400 になる）
-            return validation_error('Streaming supports the normal mode only')
+        if progress is not None and include_knowhow:
+            # 設計 S8・10.4 L1: 先輩チャットはストリーミングの対象にしない。同期の POST /rag/query を使う
+            # （途中経過を出す前に断るので、通常の 400 になる）
+            return validation_error('Streaming supports the normal and law modes only')
+        if progress is not None and mode == 'law' and not law_streaming_allowed_for(event):
+            # 設計 10.4 L2・L3: 法令モードは法令だけの対象設定で決める（既定は誰も対象にしない）。
+            # 入力の検査・法令機能の有無（403 FeatureUnavailable）・会話の所有とモード（404・409）の後、
+            # 検索・生成・保存と途中経過の前に断る。画面は同期の POST /rag/query で 1 回だけやり直す。
+            return streaming_not_allowed_response(headers)
         if progress is not None:
             # 入力の検査と所有者の確認が済んだ。検索より前に、受け付けたことを知らせる
             progress.emit('stage', {'key': 'accepted', 'sessionId': session_id})
@@ -3716,7 +3746,10 @@ def handle_rag_request(event, context, started_at, progress=None):
         ) or []
         notice_prefix = answer_notices(model_from_question, mode, filters, page_candidates)
         # 途中経過の口があれば、資料の一覧を先に出してから本文の続きを出す
-        # （法令・先輩チャットは入口で断っているので、ここへ来るのは通常モードだけ）
+        # （先輩チャットは入口で断っているので、ここへ来るのは通常モードと法令モード）。
+        # 法令モードは条文の全文補完（prepare_law_references）の後なので、sourceDocuments に
+        # lawCitation・referenceCoverage・referenceCoverageReason が入り、同期の done と同じ値になる（設計 10.4 L4）。
+        # count は生成に渡す条文の件数（_lawSelectedResults）。法令には冒頭の注記が無いので notice_prefix は空。
         early_citations = None
         if progress is not None:
             early_citations = extract_citations(kb_results, mode, rank_key=RERANK_RANK_KEY)
