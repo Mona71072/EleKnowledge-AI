@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { ErrorMessage } from '@/components/ui/ErrorMessage';
-import { resolveDocumentUrl, DocumentAuthRequiredError } from '@/lib/documents';
+import { resolveDocumentUrl, DocumentAuthRequiredError, DOCUMENT_ERROR_MESSAGES } from '@/lib/documents';
 import { buildLoginPath } from '@/lib/login-redirect.mjs';
 
 /**
@@ -27,7 +27,7 @@ function DocContent() {
     const ctx = { sessionId: searchParams.get('s'), messageId: searchParams.get('m') };
     const ctxQuery = ctx.sessionId && ctx.messageId ? `&s=${encodeURIComponent(ctx.sessionId)}&m=${encodeURIComponent(ctx.messageId)}` : '';
     if (!uri) {
-      setError('文書が指定されていません。');
+      setError(DOCUMENT_ERROR_MESSAGES.missingUri);
       return;
     }
 
@@ -65,6 +65,12 @@ function DocContent() {
           <>
             <h1 className="text-xl font-bold text-gray-900 mb-4">文書を開けませんでした</h1>
             <ErrorMessage message={error} variant="error" className="mb-6 text-left" />
+            {/* 案内の「もう一度開いてください」をこの画面から行えるようにする（開き直しても変わらない失敗では出さない） */}
+            {!([DOCUMENT_ERROR_MESSAGES.missingUri, DOCUMENT_ERROR_MESSAGES.invalidUri, DOCUMENT_ERROR_MESSAGES.config] as string[]).includes(error) && (
+              <Button type="button" variant="secondary" size="md" onClick={() => window.location.reload()} className="w-full mb-3">
+                もう一度開く
+              </Button>
+            )}
             <Button
               type="button"
               variant="primary"

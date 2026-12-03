@@ -41,3 +41,23 @@ export function isSignedOutError(err) {
   const name = err && typeof err === 'object' ? /** @type {{ name?: unknown }} */ (err).name : undefined;
   return typeof name === 'string' && NAMES.has(name);
 }
+
+/**
+ * Amplify の fetchAuthSession を呼び、結果を 3 つに分ける。
+ * - ok: 呼べた（トークンが無いかどうかは呼ぶ側が見る）
+ * - signedOut: ログインが無い・切れた（ログイン画面へ送ってよい）
+ * - failed: それ以外（通信の失敗など）。ログイン画面へは送らず、その場で案内する
+ *
+ * 以前の getIdToken・getUserInfo は、通信の失敗でも null を返していたため、資料を開く画面や
+ * 管理画面のガードが「ログインしていない」と見なしてログイン画面へ送り、サインアウトさせていた。
+ * @template T
+ * @param {() => Promise<T>} fetchSession
+ * @returns {Promise<{ status: 'ok', session: T } | { status: 'signedOut' } | { status: 'failed' }>}
+ */
+export async function readAuthSession(fetchSession) {
+  try {
+    return { status: 'ok', session: await fetchSession() };
+  } catch (err) {
+    return isSignedOutError(err) ? { status: 'signedOut' } : { status: 'failed' };
+  }
+}

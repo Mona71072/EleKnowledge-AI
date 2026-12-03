@@ -1,4 +1,4 @@
-import { getIdToken, authHeaders } from './auth-helpers';
+import { readIdToken, authHeaders } from './auth-helpers';
 
 /**
  * どの回答の引用から文書を開いたか（到達ファネル「資料を開いた」の計測に使う）。
@@ -112,6 +112,31 @@ export const DOCUMENT_NETWORK_MESSAGE =
   '通信できなかったため、資料を開けませんでした。ネットワークの接続と、社内のネットワークから接続しているかを確かめてから、もう一度開いてください。';
 
 /**
+ * 403・401 以外の失敗で出す文。サーバーの本文（`参照できない文書です`・`文書の取得に失敗しました`）や
+ * API Gateway の英語（`Endpoint request timed out`・`Too Many Requests`）は出さず、状態コードと
+ * `error` の名前で決める。どれも「何が起きたか」と「次に何をすればよいか」を 1 つの文で読めるようにする。
+ */
+export const DOCUMENT_ERROR_MESSAGES = Object.freeze({
+  // GET /rag/document の 400（InvalidDocumentUri）。資料の場所が許可された範囲に無い・形が正しくない
+  invalidUri: 'この資料の場所が正しくないため、開けませんでした。チャットに戻り、回答の中の資料のリンクからもう一度開いてください。',
+  missingUri: 'どの資料を開くかが指定されていないため、開けませんでした。チャットに戻り、回答の中の資料のリンクから開いてください。',
+  rateLimited: '利用が集中しているため、資料を開けませんでした。1 分ほど待ってから、もう一度開いてください。',
+  timeout: '資料の準備に時間がかかりすぎたため、開けませんでした。少し待ってから、もう一度開いてください。',
+  serverError: 'サーバーで問題が起きたため、資料を開けませんでした。少し待ってから、もう一度開いてください。',
+  config: '資料を開くための設定が見つからないため、開けませんでした。管理者にお問い合わせください。',
+  unknown: '資料を開けませんでした。少し待ってから、もう一度開いてください。続く場合は、チャットに戻って資料のリンクから開き直してください。',
+});
+
+/** 状態コードとサーバーの `error` の名前から、資料を開けなかった時の文を決める（401・403 は別の扱い） */
+export function documentErrorMessage(status: number, errorName?: unknown): string {
+  if (status === 400 && errorName === 'InvalidDocumentUri') return DOCUMENT_ERROR_MESSAGES.invalidUri;
+  if (status === 429) return DOCUMENT_ERROR_MESSAGES.rateLimited;
+  if (status === 504) return DOCUMENT_ERROR_MESSAGES.timeout;
+  if (status >= 500) return DOCUMENT_ERROR_MESSAGES.serverError;
+  return DOCUMENT_ERROR_MESSAGES.unknown;
+}
+
+/**
  * 403（アクセスが許可されない）。ログインし直しても直らないため、ログイン画面へは送らない。
  * GET /rag/document の Lambda は 403 を返さない（未ログインは 401）ので、403 は API Gateway の
  * 前段（WAF の IP 許可・リソースポリシーの IP 許可）から来る。
@@ -128,11 +153,15 @@ export class DocumentForbiddenError extends Error {
  * 未ログイン・認証切れ（401）なら DocumentAuthRequiredError、403 なら DocumentForbiddenError を投げる。
  */
 export async function resolveDocumentUrl(sourceUri: string, ctx?: DocumentOpenContext): Promise<string> {
-  const token = await getIdToken();
-  if (!token) throw new DocumentAuthRequiredError();
+  // ログインの状態を確かめる通信が失敗した時は、ログインが無いとは限らない。ログイン画面へ送ると
+  // サインアウトさせるため、通信の失敗として案内する
+  const tokenResult = await readIdToken();
+  if (tokenResult.status === 'failed') throw new Error(DOCUMENT_NETWORK_MESSAGE);
+  if (tokenResult.status === 'signedOut') throw new DocumentAuthRequiredError();
+  const token = tokenResult.token;
 
   const base = process.env.NEXT_PUBLIC_RAG_API_URL || '';
-  if (!base) throw new Error('API設定が見つかりません');
+  if (!base) throw new Error(DOCUMENT_ERROR_MESSAGES.config);
 
   let res: Response;
   try {
@@ -148,17 +177,21 @@ export async function resolveDocumentUrl(sourceUri: string, ctx?: DocumentOpenCo
   if (res.status === 401) throw new DocumentAuthRequiredError();
   if (res.status === 403) throw new DocumentForbiddenError();
   if (!res.ok) {
-    let message = `文書を開けませんでした (${res.status})`;
+    let errorName: unknown;
     try {
-      const data = await res.json();
-      message = data.message || data.error || message;
+      errorName = (await res.json())?.error;
     } catch {
-      /* レスポンスが JSON でない場合は既定のメッセージを使う */
+      /* レスポンスが JSON でない場合（API Gateway の既定の応答など）は状態コードだけで決める */
     }
-    throw new Error(message);
+    throw new Error(documentErrorMessage(res.status, errorName));
   }
 
-  const data = await res.json();
-  if (!data.url) throw new Error('文書のURLを取得できませんでした');
-  return data.url as string;
+  let data: { url?: unknown } | null = null;
+  try {
+    data = await res.json();
+  } catch {
+    /* 応答が壊れている時は、下の「URL が無い」と同じ扱いにする */
+  }
+  if (!data || typeof data.url !== 'string' || !data.url) throw new Error(DOCUMENT_ERROR_MESSAGES.serverError);
+  return data.url;
 }

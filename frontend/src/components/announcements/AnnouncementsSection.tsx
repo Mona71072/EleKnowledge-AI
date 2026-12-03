@@ -123,7 +123,7 @@ export function AnnouncementsSection({
             ))}
           </div>
         ) : error ? (
-          <div className="p-6 text-sm text-red-700">お知らせを読み込めませんでした：{error}</div>
+          <div className="p-6 text-sm text-red-700">{error}</div>
         ) : items.length === 0 ? (
           <div className="p-8 text-center text-sm text-gray-500">
             <div aria-hidden className="text-2xl mb-2">🕊️</div>
