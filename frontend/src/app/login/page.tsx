@@ -8,12 +8,16 @@ import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
 import { ErrorMessage } from '@/components/ui/ErrorMessage';
 import { Card } from '@/components/ui/Card';
+import { Notice } from '@/components/ui/Notice';
 import { safeNextPath } from '@/lib/safe-next-path.mjs';
+import { LOGIN_EXPIRED_NOTICE, LOGIN_REASON_EXPIRED, parseLoginReason } from '@/lib/login-redirect.mjs';
 
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = safeNextPath(searchParams.get('next'));
+  // 認証切れで移ってきた時だけ案内を出す（決めた値以外は無視し、URL の文字列は画面に出さない）
+  const sessionExpired = parseLoginReason(searchParams.get('reason')) === LOGIN_REASON_EXPIRED;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -152,6 +156,11 @@ function LoginContent() {
           
           <Card variant="elevated" padding="lg">
             <form className="space-y-6" onSubmit={handleSubmit}>
+          {sessionExpired && (
+            <Notice tone="caution" role="status" data-testid="login-expired-notice">
+              {LOGIN_EXPIRED_NOTICE}
+            </Notice>
+          )}
           {error && (
             <ErrorMessage 
               message={error} 

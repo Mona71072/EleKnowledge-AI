@@ -7,6 +7,9 @@ import axios from 'axios';
 import { createJobPoller } from '../src/lib/research-polling.mjs';
 import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
 import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
+import { buildLoginPath, LOGIN_REASON_EXPIRED } from '../src/lib/login-redirect.mjs';
+
+const EXPIRED_LOGIN_PATH = '/login?next=%2Fchat&reason=expired';
 
 const source = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -45,7 +48,7 @@ function setup() {
     RESEARCH_MODE_SETTING: 'beta', loading: false, researchIsRunning: false,
     userId: 'synthetic-user', readOnlySession: false, input: 'synthetic question',
     currentSession: null, isLawMode: false, selectedCategories: [], selectedModel: '',
-    researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, sortMessagesByTime,
+    researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, sortMessagesByTime, buildLoginPath, LOGIN_REASON_EXPIRED,
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
   };
@@ -63,7 +66,7 @@ test('401 stops polling and redirects once; other failures do not redirect', () 
   const error = Object.assign(new Error('Authentication required'), { status: 401 });
   assert.equal(context.handleAuthenticationError(error), true);
   assert.equal(context.handleAuthenticationError({ isAxiosError: true, response: { status: 401 } }), true);
-  assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+  assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
   assert.match(events.errors[0], /もう一度ログイン/u);
   assert.equal(events.stopped, 2);
 });
@@ -98,7 +101,7 @@ for (const name of ['handleSendMessage', 'fetchSessions', 'fetchSessionMessages'
       };
       if (missingToken) context.fetchAuthSession = async () => ({});
       await compile(findVariable(name), context)('synthetic-session');
-      assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+      assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
       assert.equal(events.requests, missingToken ? 0 : 1);
     }
     }
@@ -135,5 +138,5 @@ test('progress 401 stops the real poller without rescheduling or reporting give-
   timers.delete(tickId);
   await tick();
   assert.equal(timers.size, 0);
-  assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+  assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
 });

@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { ErrorMessage } from '@/components/ui/ErrorMessage';
 import { resolveDocumentUrl, DocumentAuthRequiredError } from '@/lib/documents';
+import { buildLoginPath } from '@/lib/login-redirect.mjs';
 
 /**
  * 引用文書の中継ページ。
@@ -44,7 +45,7 @@ function DocContent() {
         if (err instanceof DocumentAuthRequiredError) {
           setNeedsLogin(true);
           const back = `/doc?uri=${encodeURIComponent(uri)}${ctxQuery}${window.location.hash}`;
-          router.replace(`/login?next=${encodeURIComponent(back)}`);
+          router.replace(buildLoginPath(back));
           return;
         }
         console.error('Document resolve error:', err);

@@ -13,6 +13,7 @@ import { ChatMessageBubble, ChatTypingIndicator } from '@/components/chat/ChatMe
 import { ChatResearchStatus } from '@/components/chat/ChatResearchStatus';
 import { ChatErrorBar } from '@/components/chat/ChatErrorBar';
 import { ChatComposer } from '@/components/chat/ChatComposer';
+import { buildLoginPath, LOGIN_REASON_EXPIRED } from '@/lib/login-redirect.mjs';
 import {
   documentRequestDraft,
   isAnswerFirstEnabled,
@@ -138,7 +139,6 @@ export default function ChatPage() {
   const CHAT_API_URL = process.env.NEXT_PUBLIC_CHAT_API_URL || '';
 
 
-  // 認可トークン取得関数
   const handleAuthenticationError = (err: unknown): boolean => {
     const status = axios.isAxiosError(err)
       ? err.response?.status
@@ -150,7 +150,7 @@ export default function ChatPage() {
     setError('ログインの有効期限が切れました。もう一度ログインしてください。');
     if (!loginRedirectedRef.current) {
       loginRedirectedRef.current = true;
-      router.replace('/login?next=%2Fchat');
+      router.replace(buildLoginPath('/chat', LOGIN_REASON_EXPIRED));
     }
     return true;
   };
