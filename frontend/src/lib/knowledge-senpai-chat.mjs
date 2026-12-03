@@ -194,6 +194,18 @@ function validateRestore(input) {
  * With `researchSource`, a sent question runs one research job (steps, then one unified answer)
  * instead of the two lanes.
  */
+/**
+ * 続けて質問できない相談か（履歴が途中まで・機能オフの環境の調査相談・最後の質問でどの検索も成功せず、
+ * やり直せる失敗も無い）。やり直せる失敗（retryable。回答の作成の時間切れなど、サーバーが何も保存して
+ * いない失敗）は「止まった」に数えない。
+ */
+export function isContinuationPaused(snapshot, researchEnabled) {
+  const latestTurn = snapshot.turns.at(-1);
+  return snapshot.complete === false || (!researchEnabled && Boolean(latestTurn?.research))
+    || (!snapshot.running && Boolean(latestTurn) && !latestTurn.research
+      && [latestTurn.normal, latestTurn.law].every((lane) => lane.status !== 'success' && lane.retryable !== true));
+}
+
 export function createSenpaiChat({
   querySource, synthesisSource, researchSource, onChange = () => {}, createId = defaultCreateId, now = Date.now,
   modes = MODES,
@@ -272,7 +284,7 @@ export function createSenpaiChat({
       const cancelled = run.controller.signal.aborted || error?.code === 'cancelled';
       if (!cancelled && error instanceof KnowledgeResearchError && error.retryable) {
         // サーバーが何も保存していない失敗（回答の作成の時間切れ）。会話を止めず、次の送信で再び呼ぶ。
-        updateLane(run, mode, makeLane('error', error.message));
+        updateLane(run, mode, { ...makeLane('error', error.message), retryable: true });
         return;
       }
       const message = error instanceof KnowledgeResearchError
