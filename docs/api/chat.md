@@ -140,7 +140,7 @@ related-code: lambda/chat/, frontend/src/app/chat/, frontend/src/app/admin/failu
 | `traceSummary` | 検索トレースの要約（トレース本体は返さない）。トレースが無い行（配備前の回答など）は `null`。`mergedCount`＝重複を統合し機種スコープ外を除いた後の候補数（採用＋閾値未満＋上限超過）、`selectedCount`＝AI に渡した根拠の数、`excludedByModelScope`＝機種スコープで除外した数、`topScore`＝検索スコアの最大値、`inputTokens` / `outputTokens`＝生成のトークン数、`latencyMs`＝`{ retrieve: 検索の合計, generate: 生成, total: 全体 }`（ミリ秒） |
 | `hints` | 機械的な手がかり（判断ではない）。機種スコープ除外 / 上位スコアが弱い（仮 0.45）/ 資料は開かれた / 言い換え後に評価なし / カテゴリ過絞り / 聞き返し後 |
 
-`count` は返却件数、`matchedCount` は今回読んだ範囲の一致件数（`limit` 適用前）です。`truncated` は一致件数が `limit` を超えたこと、`scannedCount` は読んだ行数（絞り込み前）、`incomplete` は読み取り行数の上限（2,500 行）に達したため、読み残しがあるかもしれないことを示します（ちょうど上限で読み終えた時も、最後まで読めたことを確かめられなければ `true`）。新しい日から読むため、日の境目で止まった時に欠けるのは古い日の分です。日の途中で止まった時は、その日の一部（欠ける行は古い順とは限らない）とそれより前の日が欠け、`note` にその日を出します。`incomplete=true` の場合、`matchedCount` は全件数としては扱えません。
+`count` は返却件数、`matchedCount` は今回読んだ範囲の一致件数（`limit` 適用前）です。`truncated` は一致件数が `limit` を超えたこと、`scannedCount` は読んだ行数（絞り込み前）、`incomplete` は読み取り行数の上限（2,500 行）に達したため、読み残しがあるかもしれないことを示します（ちょうど上限で読み終えた時も、最後まで読めたことを確かめられなければ `true`）。新しい日から読むため、読み残しがある場合に欠けるのは、日の境目で止まった時は古い日の分、日の途中で止まった時はその日の一部（欠ける行は古い順とは限らない）とそれより前の日です。どちらで止まったかは `note` に出します。`incomplete=true` の場合、`matchedCount` は全件数としては扱えません。
 
 実装メモ: chatlogs の日別 GSI（`metricDayShard-timestamp-index`）を、期間の日ごとに全シャード Query + Filter する（Scan は使わない。issue #130）。読むのは今日から「保存期間（TTL 60 日）＋削除待ちの余裕 7 日」前までで、`since` / `until` の無い端はここで区切る。明示した端もこれより前は読まず（大昔の日付で Query が数千回になるのを防ぐ）、区切った時は `note` に区切った日と実際に読んだ期間を出す。余裕の 7 日は、DynamoDB が期限切れの行を「通常は数日以内に」消すとだけ書いているため。`queryFilters` は RAG Lambda が assistant 行に保存する（2026-07-29〜）。
 
