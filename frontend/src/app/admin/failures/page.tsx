@@ -32,6 +32,7 @@ import {
   isUnresolved,
 } from '@/lib/improvement-proposals';
 import { isThisWeekJst, periodRange } from '@/lib/failures-period.mjs';
+import { INCOMPLETE_LEAD, incompleteDetails, showWishesEmptyMessage } from '@/lib/admin-list-notices.mjs';
 import { buildChatSessionHref } from '@/lib/chat-session-link.mjs';
 import { failureTruncationNotices, isReformulatedFailure } from '@/lib/failures-selection.mjs';
 
@@ -123,6 +124,9 @@ export default function AdminFailuresPage() {
   const [wishesError, setWishesError] = useState<string | null>(null);
   const [scannedCount, setScannedCount] = useState(0);
   const [incomplete, setIncomplete] = useState(false);
+  const [incompleteNotes, setIncompleteNotes] = useState<string[]>([]);
+  const [wishesIncomplete, setWishesIncomplete] = useState(false);
+  const [wishesNote, setWishesNote] = useState<string | null>(null);
   const [truncationNotices, setTruncationNotices] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -157,19 +161,25 @@ export default function AdminFailuresPage() {
       setNote(failRes.note || null);
       setScannedCount(failRes.scannedCount || 0);
       setIncomplete(Boolean(failRes.incomplete || refRes.incomplete));
+      setIncompleteNotes(incompleteDetails([failRes, refRes]));
       setTruncationNotices(failureTruncationNotices(failRes, refRes));
       setDrafts({});
       try {
         const wishRes = await getAdminSuggestions(30);
         setWishes(wishRes.wishes || []);
+        setWishesIncomplete(Boolean(wishRes.incomplete));
+        setWishesNote(wishRes.note || null);
       } catch (wishErr) {
         setWishes([]);
+        setWishesIncomplete(false);
+        setWishesNote(null);
         setWishesError((wishErr as Error).message || '要望一覧の取得に失敗しました');
       }
     } catch (e) {
       setError((e as Error).message);
       setAllItems([]);
       setIncomplete(false);
+      setIncompleteNotes([]);
       setTruncationNotices([]);
     } finally {
       setLoading(false);
@@ -556,7 +566,8 @@ export default function AdminFailuresPage() {
 
       {incomplete && (
         <div className="mb-4 rounded border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-900">
-          読み取り行数の上限に達したため、一覧は不完全です。新しい日から読むので、欠けているのは期間の古い側です。期間を短くすると全部を表示できます。
+          {INCOMPLETE_LEAD}
+          {incompleteNotes.map((detail) => <p key={detail} className="mt-1 text-xs">{detail}</p>)}
         </div>
       )}
 
@@ -740,13 +751,21 @@ export default function AdminFailuresPage() {
         <h3 className="text-sm font-bold text-violet-950 mb-2">
           こうなってほしい（利用者の文字）<span className="ml-2 text-xs font-normal text-gray-500">未読 {work.wishesUnread}</span>
         </h3>
+        {!wishesError && wishesIncomplete && (
+          <div className="mb-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+            <p className="font-medium">{INCOMPLETE_LEAD}</p>
+            {wishesNote && <p className="mt-1 text-amber-900/80">{wishesNote}</p>}
+          </div>
+        )}
         {wishesError ? (
           <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
             <p className="font-medium">要望一覧を取得できませんでした</p>
             <p className="mt-1 text-amber-900/80">{wishesError}</p>
           </div>
         ) : wishes.length === 0 ? (
-          <p className="text-xs text-gray-600">まだ投稿はありません。チャット画面右上の「こうなってほしい」から届きます。</p>
+          showWishesEmptyMessage({ count: wishes.length, incomplete: wishesIncomplete, error: wishesError }) ? (
+            <p className="text-xs text-gray-600">まだ投稿はありません。チャット画面右上の「こうなってほしい」から届きます。</p>
+          ) : null
         ) : (
           <ul className="space-y-2 max-h-72 overflow-y-auto">
             {wishes.map((w) => {
