@@ -3799,13 +3799,14 @@ def handle_rag_request(event, context, started_at):
             }, ensure_ascii=False)
         }
         
-    except GenerationTimeoutError as e:
-        # 生成が期限までに終わらなかった。API Gateway の 504 より前に、やり直しを促す本文で返す
-        return telemetry.error_response(headers, e, started_at, event, **GENERATION_TIMEOUT_RESPONSE)
-
     except ClientError as e:
         # 段階（retrieve / generate / save）とエラーコードを構造化行に残し、利用者には一般化した本文だけを返す
         return telemetry.error_response(headers, e, started_at, event)
+
+    except GenerationTimeoutError as e:
+        # 生成が期限までに終わらなかった。API Gateway の 504 より前に、やり直しを促す本文で返す
+        # （ClientError ではないので、ClientError の節の後でよい）
+        return telemetry.error_response(headers, e, started_at, event, **GENERATION_TIMEOUT_RESPONSE)
 
     except Exception as e:  # noqa: BLE001
         return telemetry.error_response(headers, e, started_at, event)
