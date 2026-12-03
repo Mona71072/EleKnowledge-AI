@@ -292,6 +292,16 @@ Parameters:
     MinValue: 60
     MaxValue: 900
     Description: RAG Lambda function timeout (seconds)
+
+  # 同期の回答の生成の呼び出しが必ず戻る時刻（受付からの秒）。間に合わなければ 503 GenerationTimeout。
+  # 範囲は app.py の GENERATION_DEADLINE_MIN_SECONDS / MAX_SECONDS と同じ（下限 = 接続 2 + 余裕 0.5 + 読み取り 1、
+  # 上限 = API Gateway の 29 秒 - 503 を返す余裕 0.5）。既定 26 は従来の応答予算と同じ
+  GenerationDeadlineSeconds:
+    Type: Number
+    Default: 26
+    MinValue: 3.5
+    MaxValue: 28.5
+    Description: Seconds from request start by which the synchronous answer generation call must return
   
   RagLambdaMemory:
     Type: Number
@@ -760,6 +770,7 @@ Resources:
           LAW_DATA_BUCKET_OWNER: !If [LawFullTextDevEnabled, !Ref AWS::AccountId, '']
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           BEDROCK_REQUEST_STYLE: !Ref BedrockRequestStyle
+          GENERATION_DEADLINE_SECONDS: !Ref GenerationDeadlineSeconds
           # 履歴一覧の見出し生成。既定は BEDROCK_MODEL_ID と同じモデル（追加の IAM 不要）
           SESSION_TITLE_LLM: !Ref SessionTitleLlm
           RAG_SEARCH_TYPE: !Ref RagSearchType

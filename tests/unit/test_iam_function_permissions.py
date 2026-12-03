@@ -347,3 +347,25 @@ def test_glossary_read_is_limited_to_configured_object_and_current_account():
         "StringEquals": {"aws:ResourceAccount": "AWS::AccountId"}
     }
     assert "SSE-S3" in template["Parameters"]["GlossaryBucket"]["Description"]
+
+
+def test_rag_generation_deadline_is_a_bounded_parameter_matching_the_app():
+    """生成の期限は環境ごとに指定でき、範囲は app.py の検査と同じ。指定しなければ従来の 26 秒。"""
+    import ast
+
+    template = _template("phase2-template.yaml")
+    param = template["Parameters"]["GenerationDeadlineSeconds"]
+    assert param["Type"] == "Number" and float(param["Default"]) == 26
+    env = template["Resources"]["RagFunction"]["Properties"]["Environment"]["Variables"]
+    assert env["GENERATION_DEADLINE_SECONDS"] == "GenerationDeadlineSeconds"
+
+    source = (ROOT / "lambda" / "rag" / "rag-function" / "app.py").read_text(encoding="utf-8")
+    values = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in {"SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS", "GENERATION_RETURN_MARGIN_SECONDS",
+                        "GENERATION_DEADLINE_MAX_SECONDS", "GENERATION_DEADLINE_MIN_SECONDS"}:
+                values[name] = eval(compile(ast.Expression(node.value), "app.py", "eval"), {}, dict(values))
+    assert float(param["MinValue"]) == values["GENERATION_DEADLINE_MIN_SECONDS"]
+    assert float(param["MaxValue"]) == values["GENERATION_DEADLINE_MAX_SECONDS"]
