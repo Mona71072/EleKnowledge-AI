@@ -625,7 +625,8 @@ def test_monitoring_stream_alarms_exist_only_where_the_function_name_is_given():
     assert template['Conditions']['HasRagStream'] == [['RagStreamFunctionName', '']]
     resources = template['Resources']
     stream_resources = {name for name in resources if name.startswith('RagStream')}
-    assert stream_resources == set(STREAM_ALARMS) | {'RagStreamFirstTextFilter', 'RagStreamAnswerLostFilter'}
+    assert stream_resources == set(STREAM_ALARMS) | {'RagStreamFirstTextFilter', 'RagStreamAnswerLostFilter',
+                                                     'RagStreamLatencyFilter', 'RagStreamLawLatencyFilter'}
     for name in stream_resources:
         assert resources[name]['Condition'] == 'HasRagStream', name
     for name, suffix in STREAM_ALARMS.items():
@@ -658,9 +659,12 @@ def test_monitoring_stream_alarm_thresholds_follow_the_design():
     assert longest['Dimensions'] == dimensions and longest['Threshold'] == 'RagStreamDurationMaxThresholdMs'
     p90 = resources['RagStreamDurationP90Alarm']['Properties']
     # 1 件の遅い回答では鳴らさない: 5 分ごとの p90 が超えた 5 分が、直近 1 時間に 3 つ以上（2026-12-03）
-    assert (p90['MetricName'], p90['ExtendedStatistic'], p90['Period']) == ('Duration', 'p90', 300)
+    # 関数の Duration ではなく、通常モードの rag_request 行から作る数字を見る（設計 10 章 L10。法令の時間を混ぜない）
+    assert (p90['Namespace'], p90['MetricName'], p90['ExtendedStatistic'], p90['Period']) == (
+        '${ProjectName}/${Environment}/Rag', 'StreamLatencyMs', 'p90', 300)
     assert (p90['EvaluationPeriods'], p90['DatapointsToAlarm']) == (12, 3)
-    assert p90['Dimensions'] == dimensions and p90['Threshold'] == 'RagStreamDurationP90ThresholdMs'
+    assert p90['EvaluationWindow'] == {'WallClockWindow': {'Timezone': 'UTC'}}
+    assert 'Dimensions' not in p90 and p90['Threshold'] == 'RagStreamDurationP90ThresholdMs'
     errors = resources['RagStreamErrorsAlarm']['Properties']
     assert (errors['Namespace'], errors['MetricName'], errors['Statistic'], errors['Period'], errors['Threshold']) == (
         'AWS/Lambda', 'Errors', 'Sum', 300, 1)
@@ -701,6 +705,8 @@ def test_stream_request_line_has_the_fields_the_log_metrics_read(rag_app, monkey
     line = next(item for item in lines if item.get('event') == 'rag_request')
     assert line['streamed'] is True and line['statusCode'] == 200
     assert isinstance(line['firstDeltaMs'], int) and 'latencyMs' in line
+    # 時間の数字は mode で分ける。通常モードの行は必ず "normal"（無い行はどちらにも入らない）
+    assert line['mode'] == 'normal' and isinstance(line['latencyMs'], int)
 
 
 def test_amplify_turns_streaming_on_for_admins_only():
