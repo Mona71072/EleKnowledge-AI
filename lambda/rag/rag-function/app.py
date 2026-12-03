@@ -2213,8 +2213,8 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
 
         generation_started = time.perf_counter()
         assistant_message, usage, stop_reason = invoke_generation_within_deadline(
-            generation_deadline, BEDROCK_MODEL_ID, system_prompt, messages,
-            call_name='answer', request_id=request_id,
+            generation_deadline, BEDROCK_MODEL_ID, system_prompt, messages, request_id=request_id,
+            call_name='answer',
         )
         if not isinstance(assistant_message, str) or not assistant_message.strip():
             raise EmptyGenerationError('empty generation')
@@ -3710,11 +3710,11 @@ def handle_rag_request(event, context, started_at):
         ) or []
         generated = generate_response_with_claude(
             query, kb_results, chat_history, mode,
+            generation_deadline=generation_deadline,
+            request_id=telemetry.request_id_of(event),
             search_query=search_query,
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
-            generation_deadline=generation_deadline,
-            request_id=telemetry.request_id_of(event),
         )
         # 生成メタはトレース用の任意情報。本文だけが返る実装（テストの差し替え等）でも応答は続ける
         if isinstance(generated, tuple):
