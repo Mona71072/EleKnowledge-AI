@@ -1,4 +1,6 @@
 """EleKnowledge RAG Lambda: Knowledge Base 検索と Bedrock 生成。"""
+import functools
+import random
 import hashlib
 import json
 import os
@@ -14,6 +16,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from urllib.parse import urlparse
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import ConnectionClosedError, ConnectionError as BotoConnectionError
+from botocore.exceptions import ReadTimeoutError
 from botocore.config import Config
 from botocore.config import Config as BotoConfig
 try:
@@ -255,6 +259,37 @@ bedrock_runtime = boto3.client(
         connect_timeout=5,
     ),
 )
+# 同期の回答（POST /rag/query）の生成だけは、上のクライアントを使わない（2026-12-03）。
+# botocore の standard / adaptive の再試行は、読み取りの時間切れ（ReadTimeoutError は HTTPClientError）
+# も同じ生成をやり直す対象にし、設定では外せない（boto3 の Retries ガイド・botocore retries/standard.py）。
+# 25 秒の時間切れのあとにやり直すと 29 秒の API Gateway を必ず超えて 504 になり、Lambda は動き続ける
+# （PR #270 の実測で 48〜136 秒）。そこで SDK の再試行を切り、残り時間に合わせた読み取りの期限で呼び、
+# 再試行は invoke_generation_within_deadline が残り時間を見て判断する。
+SYNC_GENERATION_READ_TIMEOUT_SECONDS = int(os.environ.get('BEDROCK_READ_TIMEOUT', '25'))
+SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS = 2
+# Config の max_attempts は最初の 1 回を含まない（boto3 Retries ガイド）。従来と同じ回数にそろえる。
+SYNC_GENERATION_MAX_ATTEMPTS = 1 + int(os.environ.get('BEDROCK_MAX_ATTEMPTS', '4'))
+# スロットリング等のあとにやり直すのは、待った後の残りがこの秒数以上ある時だけ。通常の生成は
+# 10〜20 秒かかり、これより少ないと、やり直しても期限で切れて費用だけかかる（PR #270 と同じ考え方）。
+GENERATION_RETRY_MIN_REMAINING_SECONDS = float(
+    os.environ.get('GENERATION_RETRY_MIN_REMAINING_SECONDS', '10')
+)
+
+
+@functools.lru_cache(maxsize=None)
+def _sync_generation_client(read_timeout_seconds: int):
+    """同期の生成用のクライアント（読み取りの期限ごとに 1 つ。SDK の再試行なし）。"""
+    return boto3.client(
+        'bedrock-runtime',
+        region_name=AWS_REGION,
+        config=Config(
+            connect_timeout=SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS,
+            read_timeout=read_timeout_seconds,
+            retries={'total_max_attempts': 1},
+        ),
+    )
+
+
 bedrock_runtime_query_rewrite = None
 # 非同期の見出しタスク起動は回答を待たせない短いクライアントで行う。
 lambda_client = boto3.client('lambda', region_name=AWS_REGION,
@@ -1939,6 +1974,108 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
     }, stop_reason
 
 
+class GenerationTimeoutError(Exception):
+    """同期の生成が応答の期限までに終わらなかった。やり直さずに利用者へ返す。"""
+
+
+# 504 は画面（PR #255）が「API Gateway で切れたので保存された回答を読み直す」合図に使う。
+# この失敗では回答を保存しないので 503 にする（形は 500 と同じ error / message / requestId）。
+GENERATION_TIMEOUT_RESPONSE = {
+    'status_code': 503,
+    'error_name': 'GenerationTimeout',
+    'message': '回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。',
+    'stage': 'generate',
+}
+
+
+# 再試行の待ち時間の基準（boto3 の standard と同じ: スロットリング 1 秒・一時的な失敗 50 ミリ秒、上限 20 秒）
+GENERATION_RETRY_THROTTLE_BASE_SECONDS = 1.0
+GENERATION_RETRY_TRANSIENT_BASE_SECONDS = 0.05
+GENERATION_RETRY_MAX_BACKOFF_SECONDS = 20
+_GENERATION_THROTTLE_CODES = frozenset({
+    'Throttling', 'ThrottlingException', 'TooManyRequestsException', 'ServiceUnavailableException',
+})
+# モデル側の時間切れ（408）。botocore も再試行しない。読み取りの時間切れと同じ案内にする。
+_GENERATION_TIMEOUT_CODES = frozenset({'ModelTimeoutException'})
+
+
+def _generation_failure_kind(error) -> str | None:
+    """'timeout'（やり直さない）・'throttle' / 'transient'（残り時間があればやり直す）・None（やり直さない）。"""
+    if isinstance(error, ReadTimeoutError):
+        return 'timeout'
+    if isinstance(error, ClientError):
+        code = (error.response.get('Error') or {}).get('Code')
+        status = (error.response.get('ResponseMetadata') or {}).get('HTTPStatusCode')
+        if code in _GENERATION_TIMEOUT_CODES:
+            return 'timeout'
+        if code in _GENERATION_THROTTLE_CODES or status == 429:
+            return 'throttle'
+        return 'transient' if status in (500, 502, 503, 504) else None
+    if isinstance(error, (BotoConnectionError, ConnectionClosedError)):
+        return 'transient'
+    return None
+
+
+def _log_generation_attempt(event_name: str, call_name: str, attempt: int, started: float,
+                            **fields) -> None:
+    # 質問文・本文・userId は出さない。再試行の行は、成功したやり直しで P1-rag-error-lines が鳴らないよう
+    # Error / Exception の語を含めない（失敗を返す時は error_response の rag_error 行が鳴らす）。
+    print(json.dumps({
+        'event': event_name, 'call': call_name, 'attempt': attempt,
+        'elapsedMs': int((time.monotonic() - started) * 1000), **fields,
+    }, separators=(',', ':')))
+
+
+def invoke_generation_within_deadline(request_deadline, model_id: str, system_prompt: str,
+                                      messages: list, call_name: str = 'answer',
+                                      invoke=None, **kwargs) -> tuple:
+    """同期の回答の生成。読み取りの時間切れではやり直さず GenerationTimeoutError を出す。
+
+    request_deadline（time.monotonic() 基準）までの残りを読み取りの期限にする（上限は BEDROCK_READ_TIMEOUT）。
+    スロットリング・一時的な 5xx・接続の失敗は、待った後の残りが GENERATION_RETRY_MIN_REMAINING_SECONDS
+    以上ある時だけやり直す。request_deadline が None なら読み取りの期限は BEDROCK_READ_TIMEOUT。
+    invoke は invoke_generation と同じ形の生成関数（API の引用の経路などを同じ規則で呼ぶため）。
+    """
+    invoke = invoke or invoke_generation
+    started = time.monotonic()
+    attempt = 0
+    while True:
+        attempt += 1
+        read_timeout = SYNC_GENERATION_READ_TIMEOUT_SECONDS
+        if request_deadline is not None:
+            read_timeout = min(read_timeout, int(request_deadline - time.monotonic()))
+        if read_timeout < 1:
+            _log_generation_attempt('generation_timeout', call_name, attempt, started,
+                                    cause='no_time_left', retried=False)
+            raise GenerationTimeoutError('no time left for generation')
+        try:
+            return invoke(_sync_generation_client(read_timeout), model_id, system_prompt, messages,
+                          call_name=call_name, **kwargs)
+        except (ClientError, BotoCoreError) as error:
+            kind = _generation_failure_kind(error)
+            if kind == 'timeout':
+                _log_generation_attempt(
+                    'generation_timeout', call_name, attempt, started, retried=False,
+                    cause='model_timeout' if isinstance(error, ClientError) else 'read_timeout',
+                    readTimeoutSeconds=read_timeout,
+                )
+                raise GenerationTimeoutError('generation timed out') from error
+            if kind is None or attempt >= SYNC_GENERATION_MAX_ATTEMPTS:
+                raise
+            base = (GENERATION_RETRY_THROTTLE_BASE_SECONDS if kind == 'throttle'
+                    else GENERATION_RETRY_TRANSIENT_BASE_SECONDS)
+            delay = random.random() * min(GENERATION_RETRY_MAX_BACKOFF_SECONDS,
+                                          base * (2 ** (attempt - 1)))
+            if (request_deadline is not None and request_deadline - time.monotonic() - delay
+                    < GENERATION_RETRY_MIN_REMAINING_SECONDS):
+                _log_generation_attempt('generation_retry_skipped', call_name, attempt, started,
+                                        reason=kind)
+                raise
+            _log_generation_attempt('generation_retry', call_name, attempt, started,
+                                    reason=kind, delayMs=int(delay * 1000))
+            time.sleep(delay)
+
+
 def extract_response_text(response_body: dict) -> str:
     """content から最初の text ブロックを返す（thinking ブロックが先頭に来る場合に備える）。"""
     for block in response_body.get("content") or []:
@@ -1947,10 +2084,10 @@ def extract_response_text(response_body: dict) -> str:
     return ""
 
 
-def _generate_knowhow_text(system_prompt: str, messages: list) -> str:
+def _generate_knowhow_text(system_prompt: str, messages: list, request_deadline=None) -> str:
     """ノウハウ回答の生成。空・空白のみは成功として扱わない。"""
-    text = invoke_generation(
-        bedrock_runtime, BEDROCK_MODEL_ID, system_prompt, messages, call_name='knowhow_answer',
+    text = invoke_generation_within_deadline(
+        request_deadline, BEDROCK_MODEL_ID, system_prompt, messages, call_name='knowhow_answer',
     )[0]
     if not isinstance(text, str) or not text.strip():
         raise EmptyGenerationError('empty generation')
@@ -2017,9 +2154,11 @@ def has_knowhow_candidates(knowhow_results) -> bool:
 
 def generate_response_with_claude(query: str, kb_results: dict, chat_history: list = None,
                                   mode: str = "normal", search_query: str = None,
-                                  rank_key: str = None, return_meta: bool = False):
+                                  rank_key: str = None, return_meta: bool = False,
+                                  request_deadline: float = None):
     """
     設定された Bedrock モデルと Knowledge Base の検索結果から回答を生成する。
+    request_deadline（time.monotonic() 基準）までに終わらなければ、やり直さず GenerationTimeoutError。
 
     return_meta=True のときは (本文, 生成メタ) を返す（検索トレース用）。生成メタは
     promptVersion・modelId・requestStyle・thinking・トークン数・停止理由・時間を持つ。
@@ -2054,8 +2193,8 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
         )
 
         generation_started = time.perf_counter()
-        assistant_message, usage, stop_reason = invoke_generation(
-            bedrock_runtime, BEDROCK_MODEL_ID, system_prompt, messages,
+        assistant_message, usage, stop_reason = invoke_generation_within_deadline(
+            request_deadline, BEDROCK_MODEL_ID, system_prompt, messages,
             call_name='answer',
         )
         if not isinstance(assistant_message, str) or not assistant_message.strip():
@@ -3248,7 +3387,7 @@ def handle_rag_request(event, context, started_at):
         if knowhow_only:
             response_type, ai_response = knowhow_answer.answer(
                 query, knowhow_payload, chat_history,
-                _generate_knowhow_text,
+                functools.partial(_generate_knowhow_text, request_deadline=request_deadline),
             )
             if model_from_question:
                 ai_response = question_model.notice(model_from_question) + '\n' + ai_response
@@ -3551,6 +3690,7 @@ def handle_rag_request(event, context, started_at):
             search_query=search_query,
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
+            request_deadline=request_deadline,
         )
         # 生成メタはトレース用の任意情報。本文だけが返る実装（テストの差し替え等）でも応答は続ける
         if isinstance(generated, tuple):
@@ -3635,6 +3775,10 @@ def handle_rag_request(event, context, started_at):
             }, ensure_ascii=False)
         }
         
+    except GenerationTimeoutError as e:
+        # 生成が期限までに終わらなかった。API Gateway の 504 より前に、やり直しを促す本文で返す
+        return telemetry.error_response(headers, e, started_at, event, **GENERATION_TIMEOUT_RESPONSE)
+
     except ClientError as e:
         # 段階（retrieve / generate / save）とエラーコードを構造化行に残し、利用者には一般化した本文だけを返す
         return telemetry.error_response(headers, e, started_at, event)

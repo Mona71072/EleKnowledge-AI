@@ -1,0 +1,289 @@
+"""同期の回答の生成: 読み取りの時間切れでやり直さない・再試行は残り時間の中だけ（2026-12-03）。"""
+import json
+import time
+
+import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
+
+QUESTION = "秘密の質問ZQX"
+
+
+def _read_timeout():
+    return ReadTimeoutError(endpoint_url="https://bedrock-runtime.ap-northeast-1.amazonaws.com")
+
+
+def _client_error(code, status, op="Converse"):
+    return ClientError(
+        {"Error": {"Code": code, "Message": "detail"}, "ResponseMetadata": {"HTTPStatusCode": status}},
+        op,
+    )
+
+
+class _Client:
+    """converse / invoke_model のどちらで呼ばれても、用意した結果を順に返す（例外なら送出）。"""
+
+    def __init__(self, outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def _next(self):
+        self.calls += 1
+        outcome = self.outcomes.pop(0) if self.outcomes else self.outcomes_last
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    outcomes_last = None
+
+    def converse(self, **_kwargs):
+        result = self._next()
+        return result or {"output": {"message": {"content": [{"text": "本文"}]}}}
+
+    def invoke_model(self, **_kwargs):
+        result = self._next()
+
+        class _Body:
+            def read(self_inner):
+                return json.dumps({"content": [{"type": "text", "text": "本文"}]}).encode()
+
+        return result or {"body": _Body()}
+
+
+@pytest.fixture
+def gen(rag_app, monkeypatch):
+    """同期の生成用クライアントを差し替え、作られた読み取りの期限を記録する。"""
+    state = {"client": None, "timeouts": [], "sleeps": []}
+
+    def factory(read_timeout):
+        state["timeouts"].append(read_timeout)
+        return state["client"]
+
+    monkeypatch.setattr(rag_app, "_sync_generation_client", factory)
+    monkeypatch.setattr(rag_app.time, "sleep", lambda s: state["sleeps"].append(s))
+    monkeypatch.setattr(rag_app.random, "random", lambda: 0.5)
+    return state
+
+
+def _json_lines(output):
+    return [json.loads(line) for line in output.strip().splitlines() if line.startswith("{")]
+
+
+def _prepare_generation(rag_app, monkeypatch):
+    monkeypatch.setattr(rag_app, "select_retrieval_results", lambda *a, **k: [])
+    monkeypatch.setattr(rag_app, "build_claude_messages",
+                        lambda *a, **k: [{"role": "user", "content": QUESTION}])
+
+
+# ------------------------------------------------------------------ 読み取りの時間切れ
+@pytest.mark.parametrize("mode, kb_results", [
+    ("normal", {"retrievalResults": []}),
+    ("law", {"retrievalResults": [], "_lawSelectedResults": []}),
+])
+def test_read_timeout_is_not_retried_in_normal_and_law(rag_app, monkeypatch, gen, capsys, mode, kb_results):
+    _prepare_generation(rag_app, monkeypatch)
+    gen["client"] = _Client([_read_timeout(), None])
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app.generate_response_with_claude(
+            QUESTION, kb_results, mode=mode, search_query=QUESTION,
+            request_deadline=time.monotonic() + 20,
+        )
+    assert gen["client"].calls == 1 and gen["sleeps"] == []
+    output = capsys.readouterr().out
+    line = next(l for l in _json_lines(output) if l["event"] == "generation_timeout")
+    assert line["call"] == "answer" and line["retried"] is False and line["cause"] == "read_timeout"
+    assert line["attempt"] == 1 and isinstance(line["elapsedMs"], int)
+    assert QUESTION not in output
+
+
+def test_knowhow_answer_read_timeout_is_not_retried(rag_app, gen):
+    gen["client"] = _Client([_read_timeout(), None])
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app._generate_knowhow_text("system", [{"role": "user", "content": QUESTION}],
+                                       request_deadline=time.monotonic() + 20)
+    assert gen["client"].calls == 1
+
+
+def test_model_timeout_exception_is_treated_as_timeout(rag_app, gen):
+    gen["client"] = _Client([_client_error("ModelTimeoutException", 408), None])
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app.invoke_generation_within_deadline(time.monotonic() + 20, "m", "s", [])
+    assert gen["client"].calls == 1
+
+
+def test_read_timeout_follows_the_remaining_time(rag_app, gen):
+    gen["client"] = _Client([None])
+    rag_app.invoke_generation_within_deadline(time.monotonic() + 12.5, rag_app.BEDROCK_MODEL_ID, "s",
+                                              [{"role": "user", "content": "q"}])
+    assert gen["timeouts"] == [12]
+    gen["client"] = _Client([None])
+    rag_app.invoke_generation_within_deadline(None, rag_app.BEDROCK_MODEL_ID, "s",
+                                              [{"role": "user", "content": "q"}])
+    assert gen["timeouts"][-1] == rag_app.SYNC_GENERATION_READ_TIMEOUT_SECONDS
+
+
+def test_no_time_left_does_not_call_the_model(rag_app, gen, capsys):
+    gen["client"] = _Client([None])
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app.invoke_generation_within_deadline(time.monotonic() + 0.5, "m", "s", [])
+    assert gen["client"].calls == 0
+    line = _json_lines(capsys.readouterr().out)[-1]
+    assert line["event"] == "generation_timeout" and line["cause"] == "no_time_left"
+
+
+# ------------------------------------------------------------------ 再試行は残り時間の中だけ
+@pytest.mark.parametrize("error", [
+    _client_error("ThrottlingException", 429),
+    _client_error("ServiceUnavailableException", 503),
+    _client_error("InternalServerException", 500),
+    EndpointConnectionError(endpoint_url="https://bedrock-runtime"),
+])
+def test_retryable_failure_is_retried_when_time_remains(rag_app, gen, capsys, error):
+    gen["client"] = _Client([error, None])
+    text, _usage, _stop = rag_app.invoke_generation_within_deadline(
+        time.monotonic() + 25, rag_app.BEDROCK_MODEL_ID, "s", [{"role": "user", "content": "q"}])
+    assert text == "本文" and gen["client"].calls == 2 and len(gen["sleeps"]) == 1
+    retry_line = next(l for l in _json_lines(capsys.readouterr().out) if l["event"] == "generation_retry")
+    # 成功したやり直しで P1-rag-error-lines（Error / Exception を含む行）を鳴らさない
+    raw = json.dumps(retry_line)
+    assert all(word not in raw for word in ("Error", "error", "Exception", "exception", "Throttling"))
+
+
+def test_throttling_uses_the_longer_backoff(rag_app, gen):
+    gen["client"] = _Client([_client_error("ThrottlingException", 429), None])
+    rag_app.invoke_generation_within_deadline(time.monotonic() + 25, rag_app.BEDROCK_MODEL_ID, "s",
+                                              [{"role": "user", "content": "q"}])
+    assert gen["sleeps"] == [0.5 * rag_app.GENERATION_RETRY_THROTTLE_BASE_SECONDS]
+
+
+def test_retry_is_skipped_when_it_would_not_fit(rag_app, gen, capsys):
+    gen["client"] = _Client([_client_error("ThrottlingException", 429), None])
+    remaining = rag_app.GENERATION_RETRY_MIN_REMAINING_SECONDS - 1
+    with pytest.raises(ClientError):
+        rag_app.invoke_generation_within_deadline(time.monotonic() + remaining, "m", "s", [])
+    assert gen["client"].calls == 1 and gen["sleeps"] == []
+    line = _json_lines(capsys.readouterr().out)[-1]
+    assert line["event"] == "generation_retry_skipped" and line["reason"] == "throttle"
+
+
+def test_retries_stop_at_the_attempt_limit(rag_app, monkeypatch, gen):
+    monkeypatch.setattr(rag_app, "SYNC_GENERATION_MAX_ATTEMPTS", 3)
+    gen["client"] = _Client([_client_error("ThrottlingException", 429)] * 5)
+    with pytest.raises(ClientError):
+        rag_app.invoke_generation_within_deadline(time.monotonic() + 600, "m", "s", [])
+    assert gen["client"].calls == 3
+
+
+def test_non_retryable_error_is_raised_at_once(rag_app, gen):
+    gen["client"] = _Client([_client_error("ValidationException", 400), None])
+    with pytest.raises(ClientError):
+        rag_app.invoke_generation_within_deadline(time.monotonic() + 25, "m", "s", [])
+    assert gen["client"].calls == 1
+
+
+# ------------------------------------------------------------------ クライアントの分離
+def test_sync_generation_client_has_no_sdk_retries_and_other_clients_are_unchanged(rag_app):
+    rag_app._sync_generation_client.cache_clear()
+    client = rag_app._sync_generation_client(7)
+    assert client.meta.config.read_timeout == 7
+    assert client.meta.config.retries["total_max_attempts"] == 1
+    assert rag_app._sync_generation_client(7) is client
+    # 共有のクライアント（ストリーミング・じっくりが後で使う）と見出しのクライアントは変えない
+    assert rag_app.bedrock_runtime.meta.config.retries["mode"] == "adaptive"
+    assert rag_app.bedrock_runtime.meta.config.read_timeout == 25
+    assert rag_app.bedrock_runtime_title.meta.config.retries["total_max_attempts"] == 1
+
+
+# ------------------------------------------------------------------ ハンドラ（利用者へ返る形と監視）
+def _event(body):
+    return {
+        "httpMethod": "POST",
+        "requestContext": {"requestId": "req-timeout",
+                           "authorizer": {"claims": {"sub": "user-secret-sub"}}},
+        "body": json.dumps(body, ensure_ascii=False),
+    }
+
+
+def _common_pipeline(rag_app, monkeypatch, saved):
+    monkeypatch.setattr(rag_app, "ENVIRONMENT", "dev")
+    monkeypatch.setattr(rag_app, "get_chat_history", lambda *a, **k: [])
+    monkeypatch.setattr(rag_app.telemetry, "stamp_reformulation", lambda *a, **k: None)
+    monkeypatch.setattr(rag_app, "enqueue_session_title", lambda *a: None)
+    monkeypatch.setattr(rag_app, "save_message_to_dynamodb", lambda **k: saved.append(k) or "m")
+
+
+def _assert_timeout_response(rag_app, response, output, gen):
+    assert gen["client"].calls == 1
+    assert response["statusCode"] == 503
+    assert json.loads(response["body"]) == {
+        "error": "GenerationTimeout",
+        "message": rag_app.GENERATION_TIMEOUT_RESPONSE["message"],
+        "requestId": "req-timeout",
+    }
+    lines = _json_lines(output)
+    err = next(l for l in lines if l["event"] == "rag_error")
+    assert err["statusCode"] == 503 and err["stage"] == "generate"
+    assert err["errorCode"] == "GenerationTimeoutError"
+    req = next(l for l in lines if l["event"] == "rag_request")
+    assert req["statusCode"] == 503
+    assert QUESTION not in output and "user-secret-sub" not in output
+
+
+def test_handler_normal_returns_timeout_response_without_saving(rag_app, monkeypatch, gen, capsys):
+    saved = []
+    _common_pipeline(rag_app, monkeypatch, saved)
+    monkeypatch.setattr(rag_app, "needs_clarify", lambda *a: (False, []))
+    monkeypatch.setattr(rag_app, "maybe_rewrite_search_query",
+                        lambda q, *a, **k: (q, {"enabled": False, "status": "skipped"}) if k.get("return_trace") else q)
+    monkeypatch.setattr(rag_app, "retrieve_for_normal_query", lambda *a, **k: {"retrievalResults": [{
+        "score": 0.9, "content": {"text": "KBの合成根拠"},
+        "metadata": {"x-amz-bedrock-kb-source-uri": "s3://kb/doc.pdf"},
+    }]})
+    gen["client"] = _Client([_read_timeout(), None])
+    response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
+    _assert_timeout_response(rag_app, response, capsys.readouterr().out, gen)
+    assert saved == []
+
+
+def test_handler_law_returns_timeout_response_without_saving(rag_app, monkeypatch, gen, capsys):
+    saved = []
+    _common_pipeline(rag_app, monkeypatch, saved)
+    monkeypatch.setattr(rag_app, "LAW_RAG_ENABLED", "true")
+    monkeypatch.setattr(rag_app, "LAW_KNOWLEDGE_BASE_ID", "ABCDEFGHIJ")
+    monkeypatch.setattr(rag_app, "query_law_knowledge_base", lambda query: {"retrievalResults": [{
+        "score": 0.92,
+        "metadata": {
+            "x-amz-bedrock-kb-source-uri": "s3://law-bucket/kb/egov/123/2025/main/00001.txt",
+            "source_type": "law", "source_url": "https://laws.e-gov.go.jp/law/123",
+            "document_granularity": "provision_unit", "law_id": "123", "law_title": "建築基準法",
+            "law_number": "昭和二十五年法律第二百一号", "effective_date": "2025-06-01",
+            "provision_type": "main", "provision_reference": "第1条",
+        },
+        "content": {"text": "法令本文"},
+    }]})
+    gen["client"] = _Client([_read_timeout(), None])
+    response = rag_app.lambda_handler(_event({"mode": "law", "query": QUESTION}), None)
+    _assert_timeout_response(rag_app, response, capsys.readouterr().out, gen)
+    assert saved == []
+
+
+def test_handler_passes_the_request_deadline_to_generation(rag_app, monkeypatch, gen):
+    seen = {}
+    saved = []
+    _common_pipeline(rag_app, monkeypatch, saved)
+    monkeypatch.setattr(rag_app, "needs_clarify", lambda *a: (False, []))
+    monkeypatch.setattr(rag_app, "maybe_rewrite_search_query",
+                        lambda q, *a, **k: (q, {"enabled": False, "status": "skipped"}) if k.get("return_trace") else q)
+    monkeypatch.setattr(rag_app, "retrieve_for_normal_query", lambda *a, **k: {"retrievalResults": [{
+        "score": 0.9, "content": {"text": "KBの合成根拠"},
+        "metadata": {"x-amz-bedrock-kb-source-uri": "s3://kb/doc.pdf"},
+    }]})
+
+    def generate(*_args, **kwargs):
+        seen["deadline"] = kwargs.get("request_deadline")
+        return "回答"
+
+    monkeypatch.setattr(rag_app, "generate_response_with_claude", generate)
+    before = time.monotonic()
+    response = rag_app.lambda_handler(_event({"query": QUESTION}), None)
+    assert response["statusCode"] == 200
+    assert before < seen["deadline"] <= time.monotonic() + rag_app.RESPONSE_TIME_BUDGET_SECONDS

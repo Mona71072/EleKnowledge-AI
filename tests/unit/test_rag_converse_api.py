@@ -221,7 +221,7 @@ def test_main_response_generation_uses_converse_profile(rag_app, monkeypatch):
         def converse(self, **kwargs):
             return {"output": {"message": {"content": [{"text": "本文"}]}}}
 
-    monkeypatch.setattr(rag_app, "bedrock_runtime", Client())
+    monkeypatch.setattr(rag_app, "_sync_generation_client", lambda read_timeout: Client())
     assert rag_app.generate_response_with_claude(
         "質問", {"retrievalResults": []}, search_query="質問",
     ) == "本文"
