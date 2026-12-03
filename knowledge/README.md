@@ -25,7 +25,8 @@ Wave 突合記録: validation/snapshot-crosswalk-wave1-2.md（リポジトリ外
 ## OneNoteの保管先と参照方法
 
 - `develop` の [OneNote参照索引](./registry/onenote-jump-index.jsonl) と [カード別の参照表](./registry/card-onenote-jumps.jsonl) を、カードの出典を照合するときに使う。
-- OneNote の写し1,039件と照合記録82本は、非公開リポジトリの `mona` の保管版（`c304cbd7`）に置く。写しは `knowledge/source-snapshots/onenote/`、照合記録は同じ版の `knowledge/source-snapshots/RECONCILE-WAVE*.md` にある。[保管版](https://github.com/yukiworkspace/EleKnowledge-AI/tree/c304cbd7fd3c38db3489a79cc46b316c7f776944/knowledge/source-snapshots)
+- OneNote の写し1,039件と照合記録82本は、非公開リポジトリの保管版（タグ `archive/onenote-2026-11-20`、コミット `c304cbd7`）に置く。写しは `knowledge/source-snapshots/onenote/`、照合記録は同じ版の `knowledge/source-snapshots/RECONCILE-WAVE*.md` にある。[保管版](https://github.com/yukiworkspace/EleKnowledge-AI/tree/archive/onenote-2026-11-20/knowledge/source-snapshots)
+- 保管版はタグで残すので、`mona` ブランチを付け替えたり消したりしても届く。取り出すときは `git fetch origin tag archive/onenote-2026-11-20` のあと、`git show archive/onenote-2026-11-20:knowledge/source-snapshots/onenote/<snapshot_file>` で読む。
 - 索引の `snapshot_file` は、保管版の `knowledge/source-snapshots/onenote/` にある写しのファイル名。参照時はそのファイルの `onenote_id` と索引を照合する。ライブの OneNote リンクは検証していない。写しと照合記録は出典確認に使い、一般利用者向けの検索対象は従来のカードと索引で管理する。
 
 保管方針の合意は [#240](https://github.com/yukiworkspace/EleKnowledge-AI/pull/240) と [#195の引き継ぎ](https://github.com/yukiworkspace/EleKnowledge-AI/pull/195#issuecomment-7180968801) を参照。
