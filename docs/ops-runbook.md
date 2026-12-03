@@ -112,7 +112,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 1. `P1-rag-duration-max` / `P2-rag-duration-p90` の状態
 2. Bedrock メトリクス `InvocationLatency`（正常時 平均 9〜12 秒、Sonnet 5）
-3. 同期の回答（`POST /rag/query`）の生成が応答の期限（受付から `RESPONSE_TIME_BUDGET_SECONDS`、既定 26 秒）までに終わらないと、同じ生成をやり直さず、利用者には **503**（`error: GenerationTimeout`、「回答の作成に時間がかかりすぎたため、中断しました。…もう一度お試しください。」）を返す。`P1-rag-api-5xx` と `P1-rag-error-lines` が鳴る
+3. 同期の回答（`POST /rag/query`）の生成が期限（受付から `GENERATION_DEADLINE_SECONDS`。既定は応答予算 `RESPONSE_TIME_BUDGET_SECONDS` と同じ 26 秒、29 秒以上は起動時に拒む）までに終わらないと、同じ生成をやり直さず、利用者には **503**（`error: GenerationTimeout`、「回答の作成に時間がかかりすぎたため、中断しました。…もう一度お試しください。」）を返す。`P1-rag-api-5xx` と `P1-rag-error-lines` が鳴る。先輩チャットの画面は、この失敗の後も同じ相談で続けて質問できる（ノウハウの準備がまだの 503 `KnowledgeUnavailable` とは分けて扱う）
    - rag のログで `{"event":"generation_timeout"}` の行を探す。`cause` は `read_timeout`（読み取りの時間切れ）・`model_timeout`（Bedrock の `ModelTimeoutException`）・`no_time_left`（検索などで期限を使い切り、生成を呼ばなかった）。`readTimeoutSeconds` はその回の読み取りの期限（残り時間。上限 `BEDROCK_READ_TIMEOUT` 25 秒）。同じ `requestId` の `rag_error` は `statusCode=503`・`stage=generate`・`errorCode=GenerationTimeoutError`
    - スロットリング・一時的な 5xx は、待った後の残りが `GENERATION_RETRY_MIN_REMAINING_SECONDS`（既定 10 秒）以上ある時だけやり直す。やり直しは `generation_retry`、残りが足りずやめた時は `generation_retry_skipped`（`reason` は `throttle` / `transient`）。やり直しの行はエラー行のアラームを鳴らさない
 4. 期限の外で 29 秒を超えた場合（生成の前の検索・保存が遅いなど）は、従来どおり利用者には API Gateway の 504。連続するなら §7 の代替モデルへ切替
