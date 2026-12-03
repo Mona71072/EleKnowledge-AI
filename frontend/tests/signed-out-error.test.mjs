@@ -114,4 +114,3 @@ test('ホームを開いた時: ログインの問題だけログイン画面へ
     assert.deepEqual(events.loadErrors, redirected ? [] : [PAGE_LOAD_FAILED_MESSAGE], `${failAt} ${name}`);
   }
 });
-

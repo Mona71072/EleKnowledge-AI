@@ -156,4 +156,3 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
     assert.deepEqual(errors, [expected], `${answerMode} ${err.response.status}`);
   }
 });
-
