@@ -20,6 +20,8 @@ class FakeChatlogsGsiClient:
     def __init__(self, mod, items=(), page_size=None):
         self._mod = mod
         self.page_size = page_size
+        # DynamoDB は Limit ちょうどで止めたページに、残りが無くても LastEvaluatedKey を付けることがある
+        self.key_on_full_page = False
         self.partitions = {}
         self.calls = []
         self._lock = threading.Lock()
@@ -47,7 +49,8 @@ class FakeChatlogsGsiClient:
             page = min(page, kwargs['Limit'])   # Limit は読む（評価する）行数の上限
         end = min(len(rows), start + page)
         resp = {'Items': rows[start:end], 'ScannedCount': end - start, 'Count': end - start}
-        if end < len(rows):
+        full_page = bool(kwargs.get('Limit')) and end - start == kwargs['Limit']
+        if end < len(rows) or (self.key_on_full_page and full_page):
             resp['LastEvaluatedKey'] = {'i': {'N': str(end)}}
         return resp
 

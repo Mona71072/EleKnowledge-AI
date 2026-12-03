@@ -64,7 +64,8 @@ CHATLOG_TTL_DELETE_GRACE_DAYS = 7
 
 # 管理画面の一覧（失敗・要望）は日別 GSI を「日 × 全シャード」で Query する（issue #130。Scan は使わない）
 METRIC_DAY_INDEX_NAME = 'metricDayShard-timestamp-index'
-# 並列数: 2026-12-03 の計測で 60 日 × 10 シャードの Query が順番だと 30 秒、10 並列で 4 秒（API Gateway の 29 秒に収める）
+# 並列数（同じ日のシャードの中だけ。シャード数を超えては使わない）: 2026-12-03 の計測で 60 日 × 10 シャードの Query が
+# 順番だと 30 秒、10 並列で 4 秒（API Gateway の 29 秒に収める）
 ADMIN_LIST_QUERY_WORKERS = max(1, int(os.environ.get('ADMIN_LIST_QUERY_WORKERS', '10')))
 # 読みすぎの歯止め: 旧 Scan の上限（100 行 × 25 ページ = 2,500 行）と同じ量。日の途中でも、超える前に読むのを止めて incomplete を返す
 ADMIN_LIST_MAX_READ_ROWS = max(1, int(os.environ.get('ADMIN_LIST_MAX_READ_ROWS', '2500')))
@@ -233,49 +234,44 @@ def _query_day_shard(client, budget: _ReadBudget, partition_key: str, filter_exp
 
 def _query_days_newest_first(days: list, filter_expression: str, names: dict, values: dict,
                              enough=None) -> dict:
-    """日別 GSI を新しい日から、日ごとに全シャードを並列に Query する。
+    """日別 GSI を新しい日から 1 日ずつ、その日の全シャードを並列に Query する。
 
+    - 並列はその日のシャードの中だけ。次の日は前の日を読み終えてから始める（古い日が新しい日の枠を先に使わない）
     - enough(collected) が真になったら、読み終えた日までで止める（古い日の行は必ずそれより古い）
     - 読んだ行数は ADMIN_LIST_MAX_READ_ROWS を超えない。枠が尽きたら日の途中でも止め、incomplete=True
-    戻り値: items / readCount / incomplete / oldestDayRead（最後まで読めた最も古い日）/
+    戻り値: items / readCount / incomplete /
+            newestDayRead（Query した最も新しい日）/ oldestDayRead（最後まで読めた最も古い日）/
             partialDay（途中で止めた日。その日の中で欠ける行は古い順とは限らない）
     """
-    result = {'items': [], 'readCount': 0, 'incomplete': False, 'oldestDayRead': None, 'partialDay': None}
+    result = {'items': [], 'readCount': 0, 'incomplete': False,
+              'newestDayRead': None, 'oldestDayRead': None, 'partialDay': None}
     if not days:
         return result
     shard_count = chatlog_metric_keys.METRIC_DAY_SHARD_COUNT
-    days_per_wave = max(1, ADMIN_LIST_QUERY_WORKERS // shard_count)
     budget = _ReadBudget(ADMIN_LIST_MAX_READ_ROWS)
     collected = result['items']
     client = _get_chatlogs_client()
-    with ThreadPoolExecutor(max_workers=ADMIN_LIST_QUERY_WORKERS) as pool:
-        index = 0
-        while index < len(days):
+    with ThreadPoolExecutor(max_workers=max(1, min(ADMIN_LIST_QUERY_WORKERS, shard_count))) as pool:
+        for day in days:
             if enough is not None and enough(collected):
                 break
             if budget.exhausted():
                 result['incomplete'] = True
                 break
-            wave = days[index:index + days_per_wave]
-            tasks = [(day, f'{day.isoformat()}#{shard}') for day in wave for shard in range(shard_count)]
-            unfinished_days = set()
-            outcomes = pool.map(
-                lambda task: _query_day_shard(client, budget, task[1], filter_expression, names, values), tasks)
-            for (day, _key), (items, read, finished) in zip(tasks, outcomes):
+            keys = [f'{day.isoformat()}#{shard}' for shard in range(shard_count)]
+            if result['newestDayRead'] is None:
+                result['newestDayRead'] = day.isoformat()
+            finished_all = True
+            for items, read, finished in pool.map(
+                    lambda key: _query_day_shard(client, budget, key, filter_expression, names, values), keys):
                 collected.extend(items)
                 result['readCount'] += read
-                if not finished:
-                    unfinished_days.add(day)
-            if unfinished_days:
+                finished_all = finished_all and finished
+            if not finished_all:
                 result['incomplete'] = True
-                newest_partial = max(unfinished_days)
-                result['partialDay'] = newest_partial.isoformat()
-                finished_in_wave = [d for d in wave if d > newest_partial]
-                if finished_in_wave:
-                    result['oldestDayRead'] = finished_in_wave[-1].isoformat()
+                result['partialDay'] = day.isoformat()
                 break
-            index += len(wave)
-            result['oldestDayRead'] = wave[-1].isoformat()
+            result['oldestDayRead'] = day.isoformat()
     return result
 
 
@@ -1071,9 +1067,11 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
         values[':not_found'] = 'not_found'
 
     # 期間は読む日（パーティション）で区切る。不正な日付は ValueError → 呼び出し側で 400
-    days = admin_list_days(since, until)
-    # 明示した since が読む範囲の下端より古ければ、注記で実際に読んだ期間を返す（黙って空にしない）
-    floor = admin_list_floor()
+    # 「今日（JST）」は 1 つの要求で 1 回だけ求める（午前 0 時をまたいでも、読む日と注記の下端をそろえる）
+    today = _today_jst()
+    days = admin_list_days(since, until, today=today)
+    # 明示した期間が読む範囲の下端より古ければ、注記で実際に読んだ期間を返す（黙って空にしない）
+    floor = admin_list_floor(today)
     requested_start = date.fromisoformat(since) if since else None
     requested_end = date.fromisoformat(until) if until else None
     clipped = ((requested_start is not None and requested_start < floor)
@@ -1097,7 +1095,6 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
     names = {key: value for key, value in names.items() if key in used_names}
 
     result = _query_days_newest_first(days, filter_expression, names, values)
-    result['daysRequested'] = days
     collected = result['items']
     scanned_count = result['readCount']
     incomplete = result['incomplete']
@@ -1180,17 +1177,23 @@ def _admin_list_note(result: dict, clipped_from: str = None) -> str:
     """
     note = 'hot window (TTL〜60日)。日別 GSI を新しい日から日ごとに Query。'
     if clipped_from:
-        days_read = result.get('daysRequested') or []
         note += (f' 指定の期間のうち {clipped_from} より前は、読む範囲（保存期間 {CHATLOG_RETENTION_DAYS} 日＋'
                  f'削除待ちの余裕 {CHATLOG_TTL_DELETE_GRACE_DAYS} 日）の外のため読んでいません。')
-        if days_read:
-            note += f' 読んだ期間: {days_read[-1].isoformat()}〜{days_read[0].isoformat()}。'
+        # 読んだ期間は Query の実績から組み立てる（上限で止めた時に、読んでいない日を含めない）
+        newest = result.get('newestDayRead')
+        if newest:
+            if result.get('partialDay'):
+                note += f' 読んだ期間: {result["partialDay"]}（途中まで）〜{newest}。'
+            elif result.get('oldestDayRead'):
+                note += f' 読んだ期間: {result["oldestDayRead"]}〜{newest}。'
     if result['incomplete']:
-        note += f' 読み取り行数の上限（{ADMIN_LIST_MAX_READ_ROWS} 行）に達したため、'
+        # 枠をちょうど使い切った時は、最後のページに続きのキーが付くと、残りが無くても確かめられない
+        note += (f' 読み取り行数の上限（{ADMIN_LIST_MAX_READ_ROWS} 行）に達したため、読み残しがあるかもしれません'
+                 f'（最後まで読めたことを確かめられていません）。')
         if result.get('partialDay'):
-            note += (f'{result["partialDay"]} は途中までしか読んでおらず（その日の中で欠ける行は古い順とは限りません）、'
+            note += (f'{result["partialDay"]} は途中で読むのを止め（その日に読み残しがあれば、欠ける行は古い順とは限りません）、'
                      f'それより前の日は読んでいません。')
-        else:
+        elif result.get('oldestDayRead'):
             note += f'{result["oldestDayRead"]} より前の日は読んでいません（欠けるのは古い日の分です）。'
     return note
 
