@@ -1,7 +1,7 @@
 ---
 status: development
 last-verified: 2026-10-09
-related-code: lambda/rag/rag-function/app.py, lambda/chat/chat-management/app.py, frontend/src/app/chat/page.tsx, frontend/src/app/admin/failures/page.tsx, infrastructure/sam/phase2-template.yaml
+related-code: lambda/rag/rag-function/app.py, lambda/rag/rag-function/stream_app.py, lambda/chat/chat-management/app.py, frontend/src/app/chat/page.tsx, frontend/src/lib/rag-stream.mjs, frontend/src/app/admin/failures/page.tsx, infrastructure/sam/phase2-template.yaml
 ---
 
 # 法令チャット API補足（developプレリリース）
@@ -72,6 +72,57 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 - `referenceCoverage` / `referenceCoverageReason`は参照補完処理の結果がある場合だけ付く。`full` / `partial`は取得した参照本文の範囲であり、法令全体の網羅や法的正確性の認定ではない。reasonは診断値として扱う。
 - UIは法令名・法令番号・特定できた条文・施行日・e-Govリンクを表示する。加工事実と主体（Ele-Knowledge）の表示は設計書 §8.2を参照する。
 - 施行日前後の版選択、対象外質問の案内、適用判断の品質はコード照合だけで確認済みにせず、受入確認で検証する。
+
+## POST /rag/query/stream（法令モード）
+
+> 最終検証: 2026-12-03 — `feature/法令チャットのストリーミング`（#250 の `979a2d32` の上）のコードと単体テスト（`tests/unit/test_rag_stream.py`・`frontend/tests/rag-stream.test.mjs`）で照合。AWS への配備・実モデル・実画面での確認はしていない。設計は `docs/design-2026-11-20-rag-streaming.md` の 10 章（案。共同確認の PR #276 で足す。設計書そのものは #245 で入る）。
+
+回答を届いた順に返す経路（通常モードと共通。イベントの形・呼び出し側の決まりは、#245 で [RAG API](rag.md) に足す `POST /rag/query/stream` の節が正本）を、法令モード（`mode: law`）でも使えるようにしたもの。**既定はオフ**で、オフの間は法令の質問を今までどおり `POST /rag/query` で返す。ここには法令で違う点だけを書く。
+
+**対象の設定**
+
+| 側 | 設定 | 値 | 既定 |
+| --- | --- | --- | --- |
+| サーバー | phase2 のパラメータ `RagStreamingLawAudience`（関数 `rag-stream` の環境変数 `RAG_STREAMING_LAW_AUDIENCE`） | `off`（誰も使えない）・`admin`（Cognito の管理者グループだけ）・`all`（全員） | `off` |
+| 画面 | `NEXT_PUBLIC_RAG_STREAMING_LAW` | `off`・`admin`・`on`。それ以外の値と未設定はオフ | オフ（`amplify.yml` は `"off"`） |
+
+- 法令のストリームを使えるのは、通常モードの対象（`RagStreamingAudience`／`NEXT_PUBLIC_RAG_STREAMING`）と法令の対象の**両方**に入る利用者だけ。`RagStreamingEnabled=false` の環境には経路そのものが無い。
+- 管理者かどうかは、検証済みの ID トークンのグループ（`cognito:groups`）だけで決める。要求の本文の値は見ない。
+- 先輩チャット（`includeKnowhow: true`）は対象にしない。**400** `ValidationError`（`Streaming supports the normal and law modes only`）。
+
+**断る順と応答**（どれもストリームを始めずに、普通の JSON で返す）
+
+1. 入力の誤り（400 `ValidationError`）
+2. 認証（401）
+3. 法令機能が無効（**403** `FeatureUnavailable`「法令モードは利用できません」）。`POST /rag/query` と同じ条件・同じ応答。同期へ送り直しても同じ結果なので、**送り直さない**
+4. 会話の所有・モードの不一致（404 `NotFound`・409 `SessionModeMismatch`）
+5. 法令の対象の外（**403**。下の JSON）。検索・生成・保存・途中経過の前に返すので、呼び出し側は同じ質問を `POST /rag/query` へ 1 回だけ送ってよい
+
+```json
+{ "error": "Forbidden", "code": "StreamingNotAllowed", "message": "Streaming is not available for this user" }
+```
+
+画面は `code` が `StreamingNotAllowed` のときだけ同期でやり直す。`FeatureUnavailable` には `code` が無いので、やり直さない。
+
+- 通常モードの対象の外（`RagStreamingAudience`）は、今までどおり本文を読む前に同じ 403 `StreamingNotAllowed` を返す。
+- **以前との違い:** #250 の時点では、法令のストリームの要求は 400 `ValidationError`（`Streaming supports the normal mode only`）だった。既定（`off`）では 403 `StreamingNotAllowed` になる。
+
+**イベントで法令に固有な点**（イベントの種類・項目は通常モードと同じ）
+
+| イベント | 法令モードでの中身 |
+| --- | --- |
+| `context` | `modelFromQuestion` は常に `null` |
+| `stage` search done | `count` は生成に渡す条文の件数（条文の全文補完の後の件数） |
+| `sources` | 条文の全文補完の**後**、生成の前に送る。`pageCandidates` は空。`sourceDocuments` は上の「応答と法令出典」と同じ形で、`lawCitation`・`referenceCoverage`・`referenceCoverageReason` を含む（`done` と同じ値） |
+| `delta` | 法令には冒頭の注記が無いので、最初の `delta` から生成した本文。つないだものは `done` の `content` と一致する |
+| `done` | `POST /rag/query`（`mode: law`）の 200 の本文と同じ JSON |
+
+- **該当なし:** 検索の結果が弱いときは、`stage` search の done（`count: 0`）の後、`sources` と `delta` を送らずに `done` を送る。`content` は同期と同じ定型文（「現行法令データから十分な根拠を確認できませんでした。…」）。
+- **聞き返し:** 法令モードでは起きない（同期と同じ）。
+- **API の引用（`LAW_GENERATION_CITATIONS`、#270）:** この経路では使わない（第 1 段。引用つきの送り方は設計 10.4 L7 で別に決める）。
+- **途中で切れた時:** 画面は会話の履歴を `GET /chat/sessions/{sessionId}/messages?mode=law` で読み直す。
+- **進み具合の文言（画面）:** 「法令を探しています」→「{n} 件の条文から回答を作っています」→「{n} 件の条文を確認・{s} 秒」。止めた・途切れたときの案内は通常と同じ。
+- **ログ:** 通常モードと同じ `rag_request` の 1 行（`streamed: true`・`firstEventMs`・`firstDeltaMs`）に `mode: law` が付く。対象の外で断った要求も `statusCode: 403` で 1 行出る。
 
 ## チャット履歴・評価・管理者の失敗一覧
 
