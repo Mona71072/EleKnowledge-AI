@@ -299,6 +299,8 @@ test('ストリーミングの失敗も、同期の送信と同じ文にする�
   assert.equal(hook.includes('エラーが発生しました:'), false, '本文の英語をそのまま出す形を残さない');
   assert.match(hook, /setError\(chatStreamHttpErrorMessage\(outcome\.status, outcome\.body/);
   assert.match(hook, /setError\(chatStreamErrorEventMessage\(state\.error\)\)/);
+  // 質問を戻してよいと伝えるのは 4xx だけ（5xx はサーバーが処理を続けていることがある）
+  assert.match(hook, /return outcome\.status >= 400 && outcome\.status < 500 \? 'rejected' : 'handled';/);
 });
 
 test('ストリーミングが受け付けられずに終わったら質問を入力欄に戻し、届いた後の終わり方では戻さない', async () => {

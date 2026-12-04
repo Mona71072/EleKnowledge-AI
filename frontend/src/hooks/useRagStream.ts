@@ -88,6 +88,7 @@ export function useRagStream(options: RagStreamOptions) {
    * 質問を送り、届いた順に画面へ出す。
    * 'fallback' を返すのは、経路が無い・対象の外と応答で分かったときだけ（呼び出し側は同期でやり直してよい）。
    * 応答が返る前の通信の失敗では返さない。質問が届いていることがあり、送り直すと回答と履歴が二重になる。
+   * 'rejected' を返すのは、4xx で断られたとき（受け付けられていない。呼び出し側は質問を入力欄に戻してよい）。
    */
   const runStream = async (
     payload: object, token: string, userMessageId: string,
@@ -162,10 +163,11 @@ export function useRagStream(options: RagStreamOptions) {
         if (options.handleAuthenticationError(Object.assign(new Error('stream'), { status: outcome.status }))) {
           return 'handled';
         }
-        // 同期の送信と同じ文にする（サーバー・Gateway の英語の文は出さない）。受け付けられていないので、
-        // 呼び出し側は質問を入力欄に戻してよい
+        // 同期の送信と同じ文にする（サーバー・Gateway の英語の文は出さない）
         options.setError(chatStreamHttpErrorMessage(outcome.status, outcome.body, (payload as { query?: string }).query));
-        return 'rejected';
+        // 4xx は受け付けられていないので、呼び出し側は質問を入力欄に戻してよい。5xx（504 など）は
+        // サーバーが処理を続けていることがあるので戻さない（送り直すと回答と履歴が二重になる）
+        return outcome.status >= 400 && outcome.status < 500 ? 'rejected' : 'handled';
       }
       if (outcome.outcome === 'error') {
         removePlaceholder();
