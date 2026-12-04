@@ -225,13 +225,15 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 ### 8.1 chatlogs 日別 GSI への移行（issue #130）
 
+> 最終検証: 2026-12-03 — 手順 2 の注意・手順 7（管理画面の一覧の切替と前提）を chat-management の実装・phase2 テンプレートと照合。共有 dev の GSI は 2026-12-03 作成済み・ACTIVE、実データで Scan と日 × 10 シャードの Query の一覧の一致を確認。phase2 は未配備
 > 最終検証: 2026-10-14 — 手順・コードとdevのテーブル定義・本文を取得しない件数/容量を照合。GSI未作成・未デプロイ。書込み・集計の統合検証は合成データ専用テーブルで行い、実データの移行は別途実施する。期限2026-10-23。
 
-目的: 集計の全件 Scan を廃止する。順序を守らないと、キーの無い行が集計から漏れる（欠損）。
+目的: 集計と管理画面の一覧（失敗・要望）の全件 Scan を廃止する。順序を守らないと、キーの無い行が集計から漏れる（欠損）。
 
 1. **GSI 追加（phase1 / `chatlogs-<env>`）**: `sam deploy --no-execute-changeset` で changeset を作り、`ChatLogsTable` が **Modify のみ**（Replace なし）で、追加される GSI が `metricDayShard-timestamp-index` の 1 つだけであることを確認してから execute する。CloudFormation は 1 回の更新で GSI を 1 つしか追加できない（AWS の仕様）。
    - 確認: `aws dynamodb describe-table --table-name chatlogs-<env>` で該当 GSI の `IndexStatus` が `ACTIVE` になるまで待つ（作成は非同期で、ACTIVE までは Query 結果が不完全）。
 2. **書込み側（phase2 / rag-function・chat-management）**: 新規行に `metricDay` / `metricDayShard` を付けるようになる。この時点で旧集計（Scan）は従来どおり動く。
+   - **注意**: 管理画面の一覧を Query にした版（手順 7。issue #130 の一覧の切替 PR 以降の phase2）は、書込み側と一覧の切替を同時に入れてしまう。手順 3・4 が済んでいない環境にこの版を入れると、キーの無い行が一覧から欠け、`incomplete` にも出ない。手順 1・3・4 が済んでいない環境の手順 2 には、一覧の切替より前の phase2 を使う。
    - 確認: 送信後に chatlogs の新しい行に `metricDayShard` が付いていること（本文は見ない）。
 3. **バックフィル（ローカル実行。Lambda には入れない）**:
    - `python scripts/ops/backfill_chatlogs_metric_day.py --table chatlogs-<env>`（dry-run。件数だけ出る）
@@ -241,8 +243,14 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 4. **照合**: `python scripts/ops/backfill_chatlogs_metric_day.py --table chatlogs-<env> --verify-days 3`。直近 3 日について、全件 Scan の数え上げと GSI 全シャードの Query 件数が一致すること（`match: true`）。不一致なら、書込み中の差かを見て再実行する。
 5. **集計の切替（announcements-monitoring）**: 集計コードと IAM（Scan 削除、Query 追加）を同じデプロイで出す。切替前に、直近 3 日の `overall` 行の値（`queries` / `feedbackGood` / `feedbackBad` / `notFound` など）を控える。切替後に `{"date": "YYYY-MM-DD"}` で 3 日を再集計し、chatlogs 由来の値が控えと一致することを確認する（CloudWatch 由来の値は時間帯で変わり得るので対象外）。
 6. **比較の記録**: 読取り容量（`chatlogs-<env>` の GSI `ConsumedReadCapacityUnits`）、`metrics-aggregator-<env>` の実行時間、スロットル（`P2-chatlogs-read-throttle`）を移行前後で比べ、issue #130 に一行残す。
+7. **管理画面の一覧の切替（phase2 / chat-management）**: 失敗一覧（`GET /chat/admin/failures`）と要望一覧（`GET /chat/admin/suggestions`）を、日別 GSI の「日 × 全シャード」の Query にしたコードと、`ChatLogsAccess` の IAM（テーブルの `dynamodb:Scan` を外し、`metricDayShard-timestamp-index` の Query を足す）を同じ phase2 のデプロイで出す。
+   - **前提（環境ごと）**: その環境で手順 1（GSI が ACTIVE）・手順 2（書込み側が入っていて、新しく書かれる行に日別キーが付くことを、RAG の回答と要望（`role=product_wish`）の両方で確かめてある）・手順 3（バックフィルが終わり、dry-run がすべて 0）・手順 4（照合が `match: true`）が済んでから、この版の phase2 を入れる。手順 2 の確認が無いと、バックフィルの後に書かれたキーの無い行が一覧から欠ける。キーの無い行は GSI に載らないため、済む前に入れると一覧から行が欠け、`incomplete` にも出ない。
+   - 環境ごとの状況: 共有 dev（`chatlogs-dev`）は 2026-12-03 に手順 1・3・4 が済み、同じ日に全 619 行（当日の行を含む）に日別キーがあることを Scan で確かめてある。手順 2 も同じ日に確かめた: 当日に書かれた RAG の回答の行（質問と回答）と要望の行（`role=product_wish`、14:53 JST の動作確認の 1 件）が、どちらも `metricDay`・`metricDayShard` つきで日別 GSI から読めた。確かめた行が書かれたのは 12/3 14:51〜14:53 JST で、最後のバックフィル（2026-11-23 11:24 JST）より後なので、キーは書込み側が付けたもの。ほかの環境（itai のスタック・将来の本番）は未確認。
+   - 配備の途中の数秒〜数十秒は、権限とコードの入る順のずれで、管理画面の一覧が 500 になることがある（管理者だけの画面。配備が終わってから開く）。
+   - 確認: `/admin/failures` を「昨日・7 日・30 日・全期間」で開き、件数が切替前と同じこと、注記が「日別 GSI を新しい日から日ごとに Query」になっていること、`chat-<env>` のログに AccessDenied が無いこと。
+   - 時間: 期間なし（保存期間 60 日＋削除待ちの余裕 7 日 = 68 日 × 10 シャード = 680 回）を 10 並列で読む。2026-12-03 の手元計測で 60 日分が約 4 秒（順番だと約 30 秒で API Gateway の 29 秒を超える）。
 
-ロールバック: 集計コードと IAM を旧版（Scan）に戻す。GSI と書込み側のキーは残してよい（旧コードは未使用の属性を無視する）。
+ロールバック: 集計コードと IAM を旧版（Scan）に戻す。GSI と書込み側のキーは残してよい（旧コードは未使用の属性を無視する）。管理画面の一覧を戻すときは、chat-management のコードと `ChatLogsAccess` の `dynamodb:Scan` を同じデプロイで戻す（コードだけ戻すと Scan が AccessDenied で 500 になる）。
 
 シャード数（`CHATLOGS_METRIC_SHARDS`、既定10）は書込み側（phase2）と集計側（announcements-monitoring）で必ず一致させ、移行後は固定する。このバックフィルは未設定行だけを更新するため、`--shards`を変えて再実行しても既存キーは再配置されない。シャード数変更には旧キーの再配置と読取り切替を含む別の移行計画が必要。
 

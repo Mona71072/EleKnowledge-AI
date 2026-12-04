@@ -705,15 +705,19 @@ Resources:
                   - dynamodb:PutItem
                   - dynamodb:UpdateItem
                   - dynamodb:Query
-                  - dynamodb:Scan
                 Resource:
                   - Fn::ImportValue: !Sub ${ProjectName}-${Environment}-ChatLogsTableArn
+              # 管理画面の失敗・要望一覧は日別 GSI を Query する（issue #130。テーブルの Scan は付けない）
               - Effect: Allow
                 Action:
                   - dynamodb:Query
                 Resource:
                   - !Sub
                     - ${TableArn}/index/userId-timestamp-index
+                    - TableArn:
+                        Fn::ImportValue: !Sub ${ProjectName}-${Environment}-ChatLogsTableArn
+                  - !Sub
+                    - ${TableArn}/index/metricDayShard-timestamp-index
                     - TableArn:
                         Fn::ImportValue: !Sub ${ProjectName}-${Environment}-ChatLogsTableArn
       Tags:
