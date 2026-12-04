@@ -575,6 +575,9 @@ Resources:
       PropagateTags: true
       Name: !Sub announcements-monitoring-api-${Environment}
       StageName: !Ref Environment
+      # SECURITY: SAM が WAF の付かない `Stage` ステージを余分に作らないための指定。
+      # 値は '2.0' のまま（定義の形式は Swagger 2.0 で変わらない）。消さないこと。
+      OpenApiVersion: '2.0'
       Cors:
         AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
         AllowHeaders: "'Content-Type,Authorization'"

@@ -6,9 +6,13 @@ import json
 import re
 import os
 import boto3
+import threading
 import time
+import uuid
 from datetime import date, datetime, timedelta, timezone
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import unquote
+from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 from botocore.exceptions import ClientError
 from decimal import Decimal
 
@@ -30,6 +34,11 @@ ADMIN_GROUP_NAME = os.environ.get('ADMIN_GROUP_NAME', 'admin')
 
 # DynamoDB table
 chatlogs_table = dynamodb.Table(CHATLOGS_TABLE_NAME)
+# 管理画面の一覧の並列 Query 用（低レベル client はスレッド安全。resource の Table はスレッド間で共有しない）。
+# client の生成は認証情報の解決を伴うため、一覧を初めて読む時に 1 回だけ作る（_get_chatlogs_client）
+chatlogs_client = None
+_serializer = TypeSerializer()
+_deserializer = TypeDeserializer()
 
 # 👎 理由コード（成功＝資料到達＋疑問解決。何がダメかを採取）
 # unresolved は「直す場所の入口」であり KB が悪いと決め打ちしない → failures で人手振り分け
@@ -43,9 +52,25 @@ FEEDBACK_REASONS = frozenset({
 # wrong_page: 頁が違う（廃止・頁誘導仕様ではないため）
 FEEDBACK_COMMENT_MAX = 200
 WISH_TEXT_MAX = 1000
-FAILURES_SCAN_MAX_PAGES = 25
 FAILURES_DEFAULT_LIMIT = 50
 FAILURES_HARD_LIMIT = 100
+
+# チャット履歴の保存期間（AGENTS.md の不変条件: TTL 60 日。行の ttl もこの値で付ける）
+CHATLOG_TTL_SECONDS = 60 * 24 * 60 * 60
+CHATLOG_RETENTION_DAYS = CHATLOG_TTL_SECONDS // (24 * 60 * 60)
+# TTL の削除待ちの余裕: AWS の文書は期限切れの行を「通常は期限から数日以内に」消すとだけ書き、上限を約束しない
+# （DynamoDB 開発者ガイド「Using time to live (TTL) in DynamoDB」）。「数日」に余裕を見て 7 日読む
+CHATLOG_TTL_DELETE_GRACE_DAYS = 7
+
+# 管理画面の一覧（失敗・要望）は日別 GSI を「日 × 全シャード」で Query する（issue #130。Scan は使わない）
+METRIC_DAY_INDEX_NAME = 'metricDayShard-timestamp-index'
+# 並列数（同じ日のシャードの中だけ。シャード数を超えては使わない）: 2026-12-03 の計測で 60 日 × 10 シャードの Query が
+# 順番だと 30 秒、10 並列で 4 秒（API Gateway の 29 秒に収める）
+ADMIN_LIST_QUERY_WORKERS = max(1, int(os.environ.get('ADMIN_LIST_QUERY_WORKERS', '10')))
+# 読みすぎの歯止め: 旧 Scan の上限（100 行 × 25 ページ = 2,500 行）と同じ量。日の途中でも、超える前に読むのを止めて incomplete を返す
+ADMIN_LIST_MAX_READ_ROWS = max(1, int(os.environ.get('ADMIN_LIST_MAX_READ_ROWS', '2500')))
+# 1 回の Query で読む行数（Limit）: 旧 Scan の 1 ページと同じ 100 行。上限の残りから 1 ページずつ枠を取る
+ADMIN_LIST_QUERY_PAGE_ROWS = 100
 
 # 振り分け（triage。設計 docs/design-2026-09-10-dashboard-v2.md §9.4）
 JST = timezone(timedelta(hours=9))
@@ -53,6 +78,10 @@ TRIAGE_STATUSES = frozenset({'open', 'in_progress', 'done', 'wontfix'})
 TRIAGE_CAUSES = frozenset({'search', 'snippet', 'writing', 'clarify', 'kb_missing', 'scope', 'user', 'other'})
 TRIAGE_NOTE_MAX = 200
 TRIAGE_REF_MAX = 100
+SENPAI_HISTORY_MAX_PAGES = 25
+SENPAI_HISTORY_PAGE_SIZE = 500
+SENPAI_HISTORY_MAX_MESSAGES = 400
+SENPAI_HISTORY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # ヒント（§9.3）: 上位スコアが「弱い」とみなす仮の閾値。トレース実装後に実測で決める
 WEAK_SCORE_THRESHOLD = 0.45
 
@@ -90,15 +119,160 @@ def _chat_resource(path: str) -> str:
     return 'unknown'
 
 
-def jst_day_bounds(since: str = None, until: str = None) -> tuple:
-    """JST の日付（YYYY-MM-DD）を chatlogs の timestamp（UTC ISO 文字列）の境界に変換する。"""
-    def start_of(day: str) -> datetime:
-        d = date.fromisoformat(day)
-        return datetime(d.year, d.month, d.day, tzinfo=JST).astimezone(timezone.utc)
-    lo = start_of(since).strftime('%Y-%m-%dT%H:%M:%S') if since else None
-    # 終端は翌日 00:00 の秒まで。timestamp は Z 付きなので、この文字列より前が期間内に入る。
-    hi = (start_of(until) + timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%S') if until else None
-    return lo, hi
+def _today_jst() -> date:
+    return datetime.now(JST).date()
+
+
+def admin_list_floor(today: date = None) -> date:
+    """一覧で読む最も古い日: 保存期間（TTL 60 日）＋削除待ちの余裕。これより前は Query しない。"""
+    today = today or _today_jst()
+    return today - timedelta(days=CHATLOG_RETENTION_DAYS + CHATLOG_TTL_DELETE_GRACE_DAYS)
+
+
+def admin_list_days(since: str = None, until: str = None, today: date = None) -> list:
+    """一覧で読む JST の日付を新しい順に返す（since / until は JST の YYYY-MM-DD、両端含む）。
+
+    指定の無い端は、下端 = admin_list_floor（保存期間＋削除待ちの余裕）、上端 = 今日。
+    明示した端も、admin_list_floor より前・今日より先は読まない（大昔の日付で数千回の Query になるのを防ぐ）。
+    区切ったことは呼び出し側が注記で返す。不正な日付は ValueError（→ 400）。
+    日別キー metricDay は timestamp の JST の日付なので、日で区切れば timestamp の境界と一致する。
+    """
+    start = date.fromisoformat(since) if since else None
+    end = date.fromisoformat(until) if until else None
+    today = today or _today_jst()
+    floor = admin_list_floor(today)
+    start = max(start, floor) if start else floor
+    end = min(end, today) if end else today
+    days = []
+    day = end
+    while day >= start:
+        days.append(day)
+        day -= timedelta(days=1)
+    return days
+
+
+def _get_chatlogs_client():
+    """一覧用の低レベル client を返す（無ければ作る）。スレッドを起こす前に呼ぶ。"""
+    global chatlogs_client
+    if chatlogs_client is None:
+        chatlogs_client = boto3.client('dynamodb', region_name=os.environ.get('AWS_REGION', 'ap-northeast-1'))
+    return chatlogs_client
+
+
+class _ReadBudget:
+    """並列の Query で共有する読み取り行数の枠（ロックつき）。
+
+    1 回の Query の前に最大 ADMIN_LIST_QUERY_PAGE_ROWS 行の枠を取り、その数を Limit に入れる。
+    Limit は DynamoDB が評価する（読む）行数の上限なので、読んだ行数の合計は全体の枠を超えない。
+    使わなかった分は settle で返す。残りが 0 でも、ほかのスレッドが枠を持っている間は、返ってくるかを待つ
+    （ほかの Query の戻りを待たずに「尽きた」と判定すると、枠が余っていても途中で止めてしまうため）。
+    """
+
+    def __init__(self, total: int):
+        self._remaining = total
+        self._outstanding = 0
+        self._cond = threading.Condition()
+
+    def take(self) -> int:
+        with self._cond:
+            while self._remaining <= 0 and self._outstanding > 0:
+                self._cond.wait()
+            grant = min(ADMIN_LIST_QUERY_PAGE_ROWS, max(0, self._remaining))
+            self._remaining -= grant
+            self._outstanding += grant
+            return grant
+
+    def settle(self, grant: int, used: int) -> None:
+        with self._cond:
+            self._outstanding -= grant
+            self._remaining += max(0, grant - used)
+            self._cond.notify_all()
+
+    def exhausted(self) -> bool:
+        with self._cond:
+            return self._remaining <= 0 and self._outstanding == 0
+
+
+def _query_day_shard(client, budget: _ReadBudget, partition_key: str, filter_expression: str,
+                     names: dict, values: dict) -> tuple:
+    """日別 GSI の 1 パーティション（"<日付>#<シャード>"）を、枠のある限り最後のページまで Query する。
+
+    スレッドから呼ぶため、スレッド安全な低レベル client を使う（resource の Table は共有しない）。
+    戻り値は (項目のリスト, 読んだ行数 = ScannedCount の合計, 最後まで読めたか)。
+    """
+    expression_values = dict(values)
+    expression_values[':pk'] = partition_key
+    kwargs = {
+        'TableName': CHATLOGS_TABLE_NAME,
+        'IndexName': METRIC_DAY_INDEX_NAME,
+        'KeyConditionExpression': '#pk = :pk',
+        'FilterExpression': filter_expression,
+        'ExpressionAttributeNames': {**names, '#pk': 'metricDayShard'},
+        'ExpressionAttributeValues': {k: _serializer.serialize(v) for k, v in expression_values.items()},
+    }
+    items = []
+    read_rows = 0
+    while True:
+        grant = budget.take()
+        if grant <= 0:
+            return items, read_rows, False
+        kwargs['Limit'] = grant
+        try:
+            resp = client.query(**kwargs)
+        except Exception:
+            budget.settle(grant, 0)   # 待っているスレッドを起こしてから例外を上へ返す
+            raise
+        scanned = int(resp.get('ScannedCount') or 0)
+        budget.settle(grant, scanned)
+        read_rows += scanned
+        items.extend({k: _deserializer.deserialize(v) for k, v in raw.items()} for raw in resp.get('Items') or [])
+        last_key = resp.get('LastEvaluatedKey')
+        if not last_key:
+            return items, read_rows, True
+        kwargs['ExclusiveStartKey'] = last_key
+
+
+def _query_days_newest_first(days: list, filter_expression: str, names: dict, values: dict,
+                             enough=None) -> dict:
+    """日別 GSI を新しい日から 1 日ずつ、その日の全シャードを並列に Query する。
+
+    - 並列はその日のシャードの中だけ。次の日は前の日を読み終えてから始める（古い日が新しい日の枠を先に使わない）
+    - enough(collected) が真になったら、読み終えた日までで止める（古い日の行は必ずそれより古い）
+    - 読んだ行数は ADMIN_LIST_MAX_READ_ROWS を超えない。枠が尽きたら日の途中でも止め、incomplete=True
+    戻り値: items / readCount / incomplete /
+            newestDayRead（Query した最も新しい日）/ oldestDayRead（最後まで読めた最も古い日）/
+            partialDay（途中で止めた日。その日の中で欠ける行は古い順とは限らない）
+    """
+    result = {'items': [], 'readCount': 0, 'incomplete': False,
+              'newestDayRead': None, 'oldestDayRead': None, 'partialDay': None}
+    if not days:
+        return result
+    shard_count = chatlog_metric_keys.METRIC_DAY_SHARD_COUNT
+    budget = _ReadBudget(ADMIN_LIST_MAX_READ_ROWS)
+    collected = result['items']
+    client = _get_chatlogs_client()
+    with ThreadPoolExecutor(max_workers=max(1, min(ADMIN_LIST_QUERY_WORKERS, shard_count))) as pool:
+        for day in days:
+            if enough is not None and enough(collected):
+                break
+            if budget.exhausted():
+                result['incomplete'] = True
+                break
+            keys = [f'{day.isoformat()}#{shard}' for shard in range(shard_count)]
+            if result['newestDayRead'] is None:
+                result['newestDayRead'] = day.isoformat()
+            finished_all = True
+            for items, read, finished in pool.map(
+                    lambda key: _query_day_shard(client, budget, key, filter_expression, names, values), keys):
+                collected.extend(items)
+                result['readCount'] += read
+                finished_all = finished_all and finished
+            if not finished_all:
+                result['incomplete'] = True
+                result['partialDay'] = day.isoformat()
+                break
+            result['oldestDayRead'] = day.isoformat()
+    return result
 
 
 def _int_or_none(value):
@@ -332,11 +506,14 @@ def get_sessions_by_user(user_id: str, limit: int = 50, mode: str = None) -> lis
                 'FilterExpression': 'attribute_not_exists(#del) OR #del = :false',
                 # 一覧に使う属性だけを返す（回答の検索トレース・出典などを Lambda へ運ばない）。
                 # 読み取り容量は項目サイズで決まるため、この指定では減らない。
-                'ProjectionExpression': '#sid, #rm, #ts, #ttl, #title, #role, #content',
+                'ProjectionExpression': '#sid, #rm, #ts, #ttl, #title, #role, #content, '
+                                       '#senpaiConversationId, #senpaiTurnId',
                 'ExpressionAttributeNames': {
                     '#del': 'deleted', '#sid': 'sessionId', '#rm': 'ragMode',
                     '#ts': 'timestamp', '#ttl': 'ttl', '#title': 'sessionTitle',
                     '#role': 'role', '#content': 'content',
+                    '#senpaiConversationId': 'senpaiConversationId',
+                    '#senpaiTurnId': 'senpaiTurnId',
                 },
                 'ExpressionAttributeValues': {':uid': user_id, ':false': False},
                 'ScanIndexForward': False,
@@ -353,6 +530,8 @@ def get_sessions_by_user(user_id: str, limit: int = 50, mode: str = None) -> lis
                 if (
                     session_id
                     and not str(session_id).startswith('wish-')
+                    and 'senpaiConversationId' not in message
+                    and 'senpaiTurnId' not in message
                     and (mode is None or message_mode == mode)
                 ):
                     matching_session_ids.add(session_id)
@@ -371,6 +550,9 @@ def get_sessions_by_user(user_id: str, limit: int = 50, mode: str = None) -> lis
                 continue
             # 改善要望（product_wish）はチャット履歴一覧に出さない
             if str(session_id).startswith('wish-'):
+                continue
+            # 先輩相談は相談IDでグループ化する専用一覧だけに表示する。
+            if 'senpaiConversationId' in msg or 'senpaiTurnId' in msg:
                 continue
             timestamp = msg['timestamp']
             session = sessions_dict.get(session_id)
@@ -428,6 +610,237 @@ def get_sessions_by_user(user_id: str, limit: int = 50, mode: str = None) -> lis
         raise
 
 
+def _valid_senpai_conversation_id(value: str) -> bool:
+    """Return whether a path conversation ID is a canonical UUID."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return str(uuid.UUID(value)) == value.lower()
+    except (ValueError, AttributeError):
+        return False
+
+
+def _query_user_history(user_id: str) -> tuple[list, bool]:
+    """Read a bounded user's ChatLogs history through the existing user GSI."""
+    items = []
+    exclusive_start_key = None
+    complete = True
+    for _page_number in range(SENPAI_HISTORY_MAX_PAGES):
+        query = {
+            'IndexName': 'userId-timestamp-index',
+            'KeyConditionExpression': 'userId = :uid',
+            'ExpressionAttributeValues': {':uid': user_id},
+            'ScanIndexForward': False,
+            'Limit': SENPAI_HISTORY_PAGE_SIZE,
+        }
+        if exclusive_start_key:
+            query['ExclusiveStartKey'] = exclusive_start_key
+        response = chatlogs_table.query(**query)
+        items.extend(response.get('Items') or [])
+        exclusive_start_key = response.get('LastEvaluatedKey')
+        if not exclusive_start_key:
+            break
+    else:
+        complete = False
+    return items, complete
+
+
+def _visible_senpai_item(item: dict, now: int) -> bool:
+    """Keep only live, visible, explicitly tagged Senpai conversation rows."""
+    if item.get('deleted') is True or item.get('role') == 'product_wish':
+        return False
+    ttl = item.get('ttl')
+    if ttl is not None:
+        try:
+            if int(ttl) <= now:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return (
+        _valid_senpai_conversation_id(item.get('senpaiConversationId'))
+        and _valid_senpai_conversation_id(item.get('senpaiTurnId'))
+    )
+
+
+# Senpai UI model filter keys (mirrors UI_MODEL_FILTERS in the RAG Lambda).
+# SYNC: tests/unit/test_senpai_history.py::test_senpai_model_types_match_rag_ui_model_filters
+SENPAI_MODEL_TYPES = frozenset({
+    'AXIEZ', 'AXIEZ-LINKs', 'NEXCUBE', 'メルシティ', 'メルワイド', 'エスカレーター',
+})
+
+
+# Lanes whose assistant rows keep the model filter in queryFilters: the normal lane and the
+# research job (ragMode=senpai_research). The law lane never has a model filter.
+SENPAI_MODEL_FILTER_MODES = frozenset({'normal', 'senpai_research'})
+
+
+def _saved_senpai_model_type(row: dict):
+    """Return the saved model filter only when it is a known UI key on a lane that has one."""
+    if row.get('role') != 'assistant' or (row.get('ragMode') or 'normal') not in SENPAI_MODEL_FILTER_MODES:
+        return None
+    filters = row.get('queryFilters')
+    value = filters.get('modelType') if isinstance(filters, dict) else None
+    if isinstance(value, str) and value in SENPAI_MODEL_TYPES:
+        return value
+    return None
+
+
+def get_senpai_sessions_by_user(user_id: str) -> tuple[list, bool]:
+    """Group a bounded set of the caller's live tagged messages by conversation."""
+    items, complete = _query_user_history(user_id)
+    now = int(time.time())
+    grouped = {}
+    for item in items:
+        if item.get('userId') != user_id or not _visible_senpai_item(item, now):
+            continue
+        conversation_id = item['senpaiConversationId']
+        group = grouped.setdefault(conversation_id, {
+            'conversationId': conversation_id,
+            'title': None,
+            'createdAt': item.get('timestamp'),
+            'lastMessageTime': item.get('timestamp'),
+            'messageCount': 0,
+            '_turnIds': set(),
+            '_firstQuestionAt': None,
+            '_ttl': 0,
+        })
+        timestamp = item.get('timestamp') or ''
+        if not group['createdAt'] or timestamp < group['createdAt']:
+            group['createdAt'] = timestamp
+        if timestamp > (group['lastMessageTime'] or ''):
+            group['lastMessageTime'] = timestamp
+        if item.get('role') == 'user':
+            turn_id = item.get('senpaiTurnId')
+            if turn_id not in group['_turnIds']:
+                group['_turnIds'].add(turn_id)
+                group['messageCount'] += 1
+            if group['_firstQuestionAt'] is None or timestamp < group['_firstQuestionAt']:
+                group['_firstQuestionAt'] = timestamp
+                group['title'] = item.get('content') or 'Untitled'
+        try:
+            group['_ttl'] = max(group['_ttl'], int(item.get('ttl') or 0))
+        except (TypeError, ValueError):
+            pass
+    sessions = []
+    for session in grouped.values():
+        if not session['messageCount']:
+            complete = False
+            continue
+        sessions.append(session)
+    sessions.sort(key=lambda row: row['lastMessageTime'] or '', reverse=True)
+    if len(sessions) > 50:
+        complete = False
+    sessions = sessions[:50]
+    for session in sessions:
+        ttl = session.pop('_ttl')
+        session.pop('_firstQuestionAt')
+        session.pop('_turnIds')
+        session['title'] = build_session_title(session['title'])
+        session['daysUntilDeletion'] = calculate_days_until_deletion(ttl)
+    return sessions, complete
+
+
+# The "工技先輩のまとめ" row is saved by the synthesis Lambda; it has no user row of its own.
+SENPAI_SYNTHESIS_MODE = 'senpai_synthesis'
+
+
+def _attach_synthesis_rows(grouped: dict, synthesis_rows: list) -> bool:
+    """Ride each synthesis row along with a lane group of its own turn.
+
+    Returns False when a row has no sibling lane group (its turn was trimmed or
+    never saved), so the caller can mark the history as incomplete.
+    """
+    attached_all = True
+    for row in synthesis_rows:
+        turn_id = row['senpaiTurnId']
+        host = next(
+            (grouped[key] for key in (('normal', turn_id), ('law', turn_id)) if key in grouped),
+            None,
+        )
+        if host is None:
+            attached_all = False
+            continue
+        host.append(row)
+    return attached_all
+
+
+def get_senpai_messages_by_user(user_id: str, conversation_id: str) -> tuple[list, bool]:
+    """Return newest whole turns within bounded row and serialized-body limits."""
+    items, complete = _query_user_history(user_id)
+    now = int(time.time())
+    grouped = {}
+    synthesis_rows = []
+    for item in items:
+        if item.get('userId') != user_id or item.get('senpaiConversationId') != conversation_id:
+            continue
+        if not _visible_senpai_item(item, now):
+            complete = False
+            continue
+        if item.get('role') not in ('user', 'assistant'):
+            complete = False
+            continue
+        if item.get('ragMode') == SENPAI_SYNTHESIS_MODE:
+            synthesis_rows.append(item)
+            continue
+        group_key = (item.get('ragMode') or 'normal', item['senpaiTurnId'])
+        grouped.setdefault(group_key, []).append(item)
+
+    complete = _attach_synthesis_rows(grouped, synthesis_rows) and complete
+
+    turn_groups = []
+    for key, rows in grouped.items():
+        user_rows = [row for row in rows if row.get('role') == 'user']
+        if not user_rows:
+            # TTL or incomplete writes can leave an assistant without its question.
+            complete = False
+            continue
+        rows = sorted(rows, key=lambda row: (row.get('timestamp') or '', row.get('messageId') or ''))
+        for row in rows:
+            if 'ttl' in row:
+                row['daysUntilDeletion'] = calculate_days_until_deletion(row['ttl'])
+            model_type = _saved_senpai_model_type(row)
+            if model_type:
+                row['modelType'] = model_type
+            # SECURITY: 検索トレース（検索語・候補本文）は利用者向け応答に含めない（設計 §5）。
+            # modelType の取り出しで使うため、その後で外す。
+            row.pop('retrievalTrace', None)
+        newest_time = max((row.get('timestamp') or '') for row in rows)
+        turn_groups.append((newest_time, key, rows))
+
+    turn_groups.sort(key=lambda group: (group[0], group[1]), reverse=True)
+    envelope = {
+        'context': 'senpai',
+        'conversationId': conversation_id,
+        'complete': False,
+        'readOnly': False,
+        'messages': [],
+    }
+    base_bytes = len(json.dumps(envelope, cls=DecimalEncoder, ensure_ascii=False).encode('utf-8')) - 2
+    selected = []
+    selected_message_bytes = 0
+    for _newest_time, _key, rows in turn_groups:
+        if len(selected) + len(rows) > SENPAI_HISTORY_MAX_MESSAGES:
+            complete = False
+            break
+        row_sizes = [
+            len(json.dumps(row, cls=DecimalEncoder, ensure_ascii=False).encode('utf-8'))
+            for row in rows
+        ]
+        candidate_count = len(selected) + len(rows)
+        candidate_bytes = (
+            base_bytes + selected_message_bytes + sum(row_sizes)
+            + max(0, candidate_count - 1) * 2
+        )
+        if candidate_bytes > SENPAI_HISTORY_MAX_RESPONSE_BYTES:
+            complete = False
+            break
+        selected.extend(rows)
+        selected_message_bytes += sum(row_sizes)
+
+    selected.sort(key=lambda row: (row.get('timestamp') or '', row.get('messageId') or ''))
+    return selected, complete
+
+
 def get_session_messages(session_id: str, limit: int = 100, fetch_all: bool = False) -> list:
     """Get messages in a session (excludes logically deleted).
 
@@ -455,7 +868,7 @@ def get_session_messages(session_id: str, limit: int = 100, fetch_all: bool = Fa
                     ':false': False,
                     ':wish': 'product_wish',
                 },
-                'ScanIndexForward': True,
+                'ScanIndexForward': True if fetch_all else False,
                 'Limit': page_limit,
             }
             if exclusive_start:
@@ -470,7 +883,7 @@ def get_session_messages(session_id: str, limit: int = 100, fetch_all: bool = Fa
             if target is not None and len(collected) >= target:
                 break
 
-        messages = collected if fetch_all else collected[:target]
+        messages = collected if fetch_all else list(reversed(collected[:target]))
 
         for msg in messages:
             # SECURITY: 検索トレース（検索語・候補本文）は利用者向け応答に含めない（設計 §5）
@@ -582,7 +995,7 @@ def _session_user_query_before(session_id: str, assistant_ts: str, cache: dict) 
     """同一セッションで、assistant の直前 user 文を返す（失敗一覧用）。"""
     if session_id not in cache:
         try:
-            msgs = get_session_messages(session_id, limit=200)
+            msgs = get_session_messages(session_id, fetch_all=True)
         except ClientError:
             msgs = []
         cache[session_id] = msgs
@@ -614,9 +1027,9 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
                           since: str = None, until: str = None, triage: str = 'all') -> dict:
     """admin 用: bad フィードバック・not_found（・言い換え）を新しい順に返す。
 
-    chatlogs は GSI が失敗専用ではないため Scan + Filter。
-    試用初期のホットウィンドウ（TTL 約60日）向け。大規模化したら Athena へ移す。
-    since / until は JST の日付（YYYY-MM-DD）。triage は open / in_progress / done / wontfix / all。
+    日別 GSI（metricDayShard-timestamp-index）を期間の日ごとに全シャード Query + Filter（Scan は使わない）。
+    since / until は JST の日付（YYYY-MM-DD、両端含む）。無い端は保存期間（TTL 60 日）で区切る。
+    triage は open / in_progress / done / wontfix / all。
     """
     limit = max(1, min(int(limit or FAILURES_DEFAULT_LIMIT), FAILURES_HARD_LIMIT))
     kind = (kind or 'all').lower()
@@ -653,15 +1066,17 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
         values[':bad'] = 'bad'
         values[':not_found'] = 'not_found'
 
-    lo, hi = jst_day_bounds(since, until)   # 不正な日付は ValueError → 呼び出し側で 400
-    if lo:
-        names['#ts'] = 'timestamp'
-        filter_parts.append('#ts >= :lo')
-        values[':lo'] = lo
-    if hi:
-        names['#ts'] = 'timestamp'
-        filter_parts.append('#ts <= :hi')
-        values[':hi'] = hi
+    # 期間は読む日（パーティション）で区切る。不正な日付は ValueError → 呼び出し側で 400
+    # 「今日（JST）」は 1 つの要求で 1 回だけ求める（午前 0 時をまたいでも、読む日と注記の下端をそろえる）
+    today = _today_jst()
+    days = admin_list_days(since, until, today=today)
+    # 明示した期間が読む範囲の下端より古ければ、注記で実際に読んだ期間を返す（黙って空にしない）
+    floor = admin_list_floor(today)
+    requested_start = date.fromisoformat(since) if since else None
+    requested_end = date.fromisoformat(until) if until else None
+    clipped = ((requested_start is not None and requested_start < floor)
+               or (requested_end is not None and requested_end < floor))
+    clipped_from = floor.isoformat() if clipped else None
 
     if triage == 'open':
         names['#tr'] = 'triage'
@@ -679,29 +1094,10 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
     used_names = set(re.findall(r'#\w+', filter_expression))
     names = {key: value for key, value in names.items() if key in used_names}
 
-    collected = []
-    exclusive_start = None
-    pages = 0
-    scanned_count = 0
-
-    while pages < FAILURES_SCAN_MAX_PAGES:
-        kwargs = {
-            'FilterExpression': filter_expression,
-            'ExpressionAttributeNames': names,
-            'ExpressionAttributeValues': values,
-            'Limit': 100,
-        }
-        if exclusive_start:
-            kwargs['ExclusiveStartKey'] = exclusive_start
-        resp = chatlogs_table.scan(**kwargs)
-        pages += 1
-        scanned_count += int(resp.get('ScannedCount') or 0)
-        collected.extend(resp.get('Items') or [])
-        exclusive_start = resp.get('LastEvaluatedKey')
-        if not exclusive_start:
-            break
-
-    incomplete = bool(exclusive_start)
+    result = _query_days_newest_first(days, filter_expression, names, values)
+    collected = result['items']
+    scanned_count = result['readCount']
+    incomplete = result['incomplete']
     collected.sort(key=lambda x: x.get('timestamp') or '', reverse=True)
     matched_count = len(collected)
     truncated = matched_count > limit
@@ -768,12 +1164,38 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
         'since': since,
         'until': until,
         'triage': triage,
-        'note': (
-            'hot window (TTL〜60日)。Scan ベースのため件数増で遅くなる場合は Athena へ移行。'
-            + ((' Scan 打ち切りのため一部が欠けています（Scan はハッシュ順のため'
-                '欠けるのは最新分とは限りません）。') if incomplete else '')
-        ),
+        'note': _admin_list_note(result, clipped_from),
     }
+
+
+def _admin_list_note(result: dict, clipped_from: str = None) -> str:
+    """一覧の注記。
+
+    - 明示した期間が読む範囲の下端 clipped_from（保存期間＋削除待ちの余裕）より古い時は、実際に読んだ期間を出す
+    - 日の境目で止めた時: 新しい日から読むので、欠けるのは古い日の分
+    - 日の途中で止めた時: その日の一部とそれより前の日が欠ける（その日の中で欠ける行は古い順とは限らない）
+    """
+    note = 'hot window (TTL〜60日)。日別 GSI を新しい日から日ごとに Query。'
+    if clipped_from:
+        note += (f' 指定の期間のうち {clipped_from} より前は、読む範囲（保存期間 {CHATLOG_RETENTION_DAYS} 日＋'
+                 f'削除待ちの余裕 {CHATLOG_TTL_DELETE_GRACE_DAYS} 日）の外のため読んでいません。')
+        # 読んだ期間は Query の実績から組み立てる（上限で止めた時に、読んでいない日を含めない）
+        newest = result.get('newestDayRead')
+        if newest:
+            if result.get('partialDay'):
+                note += f' 読んだ期間: {result["partialDay"]}（途中まで）〜{newest}。'
+            elif result.get('oldestDayRead'):
+                note += f' 読んだ期間: {result["oldestDayRead"]}〜{newest}。'
+    if result['incomplete']:
+        # 枠をちょうど使い切った時は、最後のページに続きのキーが付くと、残りが無くても確かめられない
+        note += (f' 読み取り行数の上限（{ADMIN_LIST_MAX_READ_ROWS} 行）に達したため、読み残しがあるかもしれません'
+                 f'（最後まで読めたことを確かめられていません）。')
+        if result.get('partialDay'):
+            note += (f'{result["partialDay"]} は途中で読むのを止め（その日に読み残しがあれば、欠ける行は古い順とは限りません）、'
+                     f'それより前の日は読んでいません。')
+        elif result.get('oldestDayRead'):
+            note += f'{result["oldestDayRead"]} より前の日は読んでいません（欠けるのは古い日の分です）。'
+    return note
 
 
 def save_product_wish(user_id: str, text: str, context_session_id: str = None,
@@ -790,8 +1212,8 @@ def save_product_wish(user_id: str, text: str, context_session_id: str = None,
 
     now_utc = datetime.now(timezone.utc)
     now = now_utc.isoformat().replace('+00:00', 'Z')
-    ttl = int(time.time()) + (60 * 24 * 60 * 60)
-    message_id = f'wish-{int(time.time() * 1000)}'
+    ttl = int(time.time()) + CHATLOG_TTL_SECONDS
+    message_id = f'wish-{int(time.time() * 1000)}-{os.urandom(4).hex()}'
     session_id = f'wish-{user_id}'
 
     item = {
@@ -810,40 +1232,31 @@ def save_product_wish(user_id: str, text: str, context_session_id: str = None,
         if context_rag_mode in ('normal', 'law'):
             item['contextRagMode'] = context_rag_mode
 
-    chatlogs_table.put_item(Item=item)
+    chatlogs_table.put_item(
+        Item=item,
+        ConditionExpression='attribute_not_exists(messageId)',
+    )
     return {'messageId': message_id, 'timestamp': now}
 
 
 def list_product_wishes(limit: int = FAILURES_DEFAULT_LIMIT) -> dict:
-    """admin 用: product_wish を新しい順に返す（Scan + Filter）。"""
+    """admin 用: product_wish を新しい順に返す。
+
+    日別 GSI を今日から遡って日ごとに全シャード Query + Filter し、limit 件に届くか保存期間の端で止める。
+    読み終えた日より古い日の行は必ず古いので、届いた時点の上位 limit 件は全期間の上位 limit 件と同じ。
+    """
     limit = max(1, min(int(limit or FAILURES_DEFAULT_LIMIT), FAILURES_HARD_LIMIT))
     filter_expr = '#role = :wish AND (attribute_not_exists(#del) OR #del = :false)'
     names = {'#role': 'role', '#del': 'deleted'}
     values = {':wish': 'product_wish', ':false': False}
 
-    collected = []
-    exclusive_start = None
-    pages = 0
-    scanned_count = 0
-
-    while pages < FAILURES_SCAN_MAX_PAGES:
-        kwargs = {
-            'FilterExpression': filter_expr,
-            'ExpressionAttributeNames': names,
-            'ExpressionAttributeValues': values,
-            'Limit': 100,
-        }
-        if exclusive_start:
-            kwargs['ExclusiveStartKey'] = exclusive_start
-        resp = chatlogs_table.scan(**kwargs)
-        pages += 1
-        scanned_count += int(resp.get('ScannedCount') or 0)
-        collected.extend(resp.get('Items') or [])
-        exclusive_start = resp.get('LastEvaluatedKey')
-        if not exclusive_start:
-            break
-
-    incomplete = bool(exclusive_start)
+    result = _query_days_newest_first(
+        admin_list_days(), filter_expr, names, values,
+        enough=lambda items: len(items) >= limit,
+    )
+    collected = result['items']
+    scanned_count = result['readCount']
+    incomplete = result['incomplete']
     collected.sort(key=lambda x: x.get('timestamp') or '', reverse=True)
     collected = collected[:limit]
 
@@ -866,7 +1279,7 @@ def list_product_wishes(limit: int = FAILURES_DEFAULT_LIMIT) -> dict:
         'count': len(wishes),
         'scannedCount': scanned_count,
         'incomplete': incomplete,
-        'note': 'hot window (TTL〜60日)。Scan ベース。',
+        'note': _admin_list_note(result),
     }
 
 
@@ -960,6 +1373,7 @@ def lambda_handler(event, context):
         resource = _chat_resource(path)
         path_parameters = event.get('pathParameters', {})
         query_parameters = event.get('queryStringParameters', {}) or {}
+        requested_context = query_parameters.get('context')
         
         # Parse body if present
         body = {}
@@ -981,6 +1395,28 @@ def lambda_handler(event, context):
                 })
             }
 
+        if requested_context not in (None, 'senpai'):
+            return {
+                'statusCode': 400,
+                'headers': headers,
+                'body': json.dumps({
+                    'error': 'ValidationError',
+                    'message': 'Unsupported history context',
+                }),
+            }
+        if requested_context == 'senpai' and not (
+            http_method == 'GET'
+            and (path == '/chat/sessions' or ('/chat/sessions/' in path and path.endswith('/messages')))
+        ):
+            return {
+                'statusCode': 400,
+                'headers': headers,
+                'body': json.dumps({
+                    'error': 'ValidationError',
+                    'message': 'context=senpai is supported only for history reads',
+                }),
+            }
+
         # 他人のセッションを指す要求は、存在有無を漏らさないよう一律 404 に丸める
         not_found = {
             'statusCode': 404,
@@ -993,6 +1429,34 @@ def lambda_handler(event, context):
 
         # Route: GET /chat/sessions - List user sessions
         if http_method == 'GET' and path == '/chat/sessions':
+            if requested_context == 'senpai':
+                if not is_admin(event):
+                    return {
+                        'statusCode': 403,
+                        'headers': headers,
+                        'body': json.dumps({
+                            'error': 'Forbidden',
+                            'message': 'Admin privileges required',
+                        }),
+                    }
+                if query_parameters.get('mode') is not None:
+                    return {
+                        'statusCode': 400,
+                        'headers': headers,
+                        'body': json.dumps({
+                            'error': 'ValidationError',
+                            'message': 'mode cannot be combined with context=senpai',
+                        }),
+                    }
+                sessions, complete = get_senpai_sessions_by_user(caller_id)
+                return {
+                    'statusCode': 200,
+                    'headers': headers,
+                    'body': json.dumps(
+                        {'context': 'senpai', 'complete': complete, 'sessions': sessions},
+                        cls=DecimalEncoder, ensure_ascii=False,
+                    ),
+                }
             # userId クエリパラメータは廃止。自分のセッションのみ返す。
             requested_mode = query_parameters.get('mode')
             if requested_mode not in (None, 'normal', 'law'):
@@ -1026,6 +1490,49 @@ def lambda_handler(event, context):
                     })
                 }
 
+            if requested_context == 'senpai':
+                if not is_admin(event):
+                    return {
+                        'statusCode': 403,
+                        'headers': headers,
+                        'body': json.dumps({
+                            'error': 'Forbidden',
+                            'message': 'Admin privileges required',
+                        }),
+                    }
+                if query_parameters.get('mode') is not None:
+                    return {
+                        'statusCode': 400,
+                        'headers': headers,
+                        'body': json.dumps({
+                            'error': 'ValidationError',
+                            'message': 'mode cannot be combined with context=senpai',
+                        }),
+                    }
+                if not _valid_senpai_conversation_id(session_id):
+                    return {
+                        'statusCode': 400,
+                        'headers': headers,
+                        'body': json.dumps({
+                            'error': 'ValidationError',
+                            'message': 'conversationId must be a UUID',
+                        }),
+                    }
+                messages, complete = get_senpai_messages_by_user(caller_id, session_id)
+                if not messages:
+                    return not_found
+                return {
+                    'statusCode': 200,
+                    'headers': headers,
+                    'body': json.dumps({
+                        'context': 'senpai',
+                        'conversationId': session_id,
+                        'complete': complete,
+                        'readOnly': False,
+                        'messages': messages,
+                    }, cls=DecimalEncoder, ensure_ascii=False),
+                }
+
             # admin は PDCA（失敗一覧からの照合）のため他ユーザーのセッションも
             # 「読み取りのみ」許可する。書き込み系（RAG 送信・削除・feedback）は
             # 従来どおり所有者限定のまま。
@@ -1034,6 +1541,13 @@ def lambda_handler(event, context):
                 return not_found
 
             messages = get_session_messages(session_id)
+            if not is_admin(event) and any(
+                'senpaiConversationId' in message
+                or 'senpaiTurnId' in message
+                or 'knowhow' in message
+                for message in messages
+            ):
+                return not_found
             requested_mode = query_parameters.get('mode')
             if requested_mode not in (None, 'normal', 'law'):
                 return {

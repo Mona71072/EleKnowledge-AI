@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           # Lambda ランタイム（SAM テンプレートの Runtime: python3.13）に合わせる
           python-version: "3.13"
@@ -30,21 +30,18 @@ jobs:
           cache-dependency-path: tests/unit/requirements-test.txt
       - name: Install unit test dependencies
         run: pip install -r tests/unit/requirements-test.txt
+      - name: Install Ruff
+        run: pip install ruff==0.17.6
+      - name: Check fatal Python errors
+        run: ruff check --select E9,F63,F7,F82 lambda scripts tests
+      - name: Report remaining Python lint findings
+        run: ruff check --select F --exit-zero lambda scripts tests
       - name: Run unit tests
         env:
           AWS_DEFAULT_REGION: ap-northeast-1
           AWS_REGION: ap-northeast-1
         run: python -m pytest tests/unit -q
-      - name: Run DynamoDB integration tests with synthetic data
-        env:
-          AWS_DEFAULT_REGION: ap-northeast-1
-          AWS_REGION: ap-northeast-1
-        run: python -m pytest tests/integration -q
-      # フロントの純粋ロジック（src/lib/*.mjs）の node:test。依存インストール不要。
-      # ディレクトリ指定は Node の版によって解釈が変わるため、ファイルをグロブで明示する
-      - name: Run frontend logic tests
-        run: node --test frontend/tests/*.test.mjs
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
@@ -52,6 +49,18 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+      - name: Run DynamoDB integration tests with synthetic data
+        env:
+          AWS_DEFAULT_REGION: ap-northeast-1
+          AWS_REGION: ap-northeast-1
+        run: python -m pytest tests/integration -q
+      # フロントの純粋ロジック（src/lib/*.mjs）の node:test。YAML 解析などの依存を使うため npm ci の後に実行する。
+      # ディレクトリ指定は Node の版によって解釈が変わるため、ファイルをグロブで明示する
+      - name: Run frontend logic tests
+        run: node --test frontend/tests/*.test.mjs
+      # 全カードが索引生成と同じ検証を通ることを確認する（承認一覧は不要・何も書き出さない）。
+      - name: Check every knowledge card builds
+        run: node scripts/knowledge/build-senpai-index.mjs check .
       - name: Lint frontend
         working-directory: frontend
         run: npm run lint

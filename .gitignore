@@ -55,3 +55,13 @@ docs/metadata-schema-local.md
 docs/*-local.md
 docs/*-local.json
 *-confidential.*
+/.private-knowhow/
+
+# 知識の写し・下書き・運用記録はリポジトリ外で管理（knowledge/README.md 参照）
+knowledge/source-snapshots/
+knowledge/drafts/
+knowledge/validation/
+knowledge/queues/
+
+# Lambda のビルド成果物（Git に入れない）
+lambda/**/*.zip

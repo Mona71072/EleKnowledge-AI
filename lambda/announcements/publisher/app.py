@@ -46,34 +46,33 @@ def promote_due(now_iso: Optional[str] = None) -> dict:
             break
         kwargs['ExclusiveStartKey'] = lek
 
-    if True:
-        for item in due_items:
-            aid = item['announcementId']
-            # Defense: skip legacy rows whose normalized publishAt is still in the future
-            try:
-                pub = normalize_utc_iso(item.get('publishAt'))
-            except (TypeError, ValueError):
-                pub = item.get('publishAt')
-            if pub and pub > now_iso:
-                continue
-            # Conditional update: only if still scheduled (avoid races with admin edits)
-            try:
-                table.update_item(
-                    Key={'announcementId': aid},
-                    UpdateExpression='SET #s = :pub, updatedAt = :now, publishAt = :pnorm',
-                    ConditionExpression='#s = :sched',
-                    ExpressionAttributeNames={'#s': 'status'},
-                    ExpressionAttributeValues={
-                        ':pub': 'published',
-                        ':sched': 'scheduled',
-                        ':now': now_iso,
-                        ':pnorm': pub or item.get('publishAt'),
-                    },
-                )
-                promoted.append(aid)
-            except ClientError as e:
-                if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
-                    raise
+    for item in due_items:
+        aid = item['announcementId']
+        # Defense: skip legacy rows whose normalized publishAt is still in the future
+        try:
+            pub = normalize_utc_iso(item.get('publishAt'))
+        except (TypeError, ValueError):
+            pub = item.get('publishAt')
+        if pub and pub > now_iso:
+            continue
+        # Conditional update: only if still scheduled (avoid races with admin edits)
+        try:
+            table.update_item(
+                Key={'announcementId': aid},
+                UpdateExpression='SET #s = :pub, updatedAt = :now, publishAt = :pnorm',
+                ConditionExpression='#s = :sched',
+                ExpressionAttributeNames={'#s': 'status'},
+                ExpressionAttributeValues={
+                    ':pub': 'published',
+                    ':sched': 'scheduled',
+                    ':now': now_iso,
+                    ':pnorm': pub or item.get('publishAt'),
+                },
+            )
+            promoted.append(aid)
+        except ClientError as e:
+            if e.response['Error']['Code'] != 'ConditionalCheckFailedException':
+                raise
 
     return {'promoted': promoted, 'count': len(promoted), 'serverTime': now_iso}
 
