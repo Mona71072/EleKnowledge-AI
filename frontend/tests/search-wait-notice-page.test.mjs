@@ -33,7 +33,8 @@ function mountHook() {
     useEffect(effect, deps) {
       const index = cursor++;
       const previous = slots[index];
-      if (previous && deps.every((dep, n) => dep === previous.deps[n])) return;
+      // 依存の指定が無い効果は、描画のたびに動く
+      if (previous && deps && deps.every((dep, n) => dep === previous.deps[n])) return;
       if (previous && typeof previous.cleanup === 'function') previous.cleanup();
       slots[index] = { deps, cleanup: effect() };
     },
@@ -117,4 +118,21 @@ test('回答が返る前に待ちが終わったら（失敗など）、タイ�
   hook.render({ loading: false });
   assert.equal(hook.timers.size, 0);
   assert.equal(hook.render().text, '');
+});
+
+test('送った後に画面のモードを変えても、待っている質問の扱いは送った時点のまま', () => {
+  // じっくり調査の受付を待つ間に、通常モードへ切り替える: 案内は出さない
+  const research = mountHook();
+  assert.equal(research.send({ isResearch: true }), 0);
+  research.render({ isResearch: false });
+  assert.equal(research.timers.size, 0);
+
+  // 通常モードの質問を待つ間に、法令モードへ切り替える: タイマーは置いたまま、回答は検索した回答に数える
+  const normal = mountHook();
+  assert.equal(normal.send(), 1);
+  normal.render({ isLawMode: true });
+  assert.equal(normal.timers.size, 1);
+  normal.answer('pages');
+  normal.state.now += 60_000;
+  assert.equal(normal.send({ isLawMode: false }), 0, '検索した回答の 1 分後なので出さない');
 });

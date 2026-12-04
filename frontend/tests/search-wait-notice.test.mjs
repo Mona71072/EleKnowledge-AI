@@ -85,8 +85,8 @@ test('画面は案内の処理を hook に任せ、回答が返った時に種�
   assert.match(page, /const searchWait = useSearchWaitNotice\(\{ loading, isLawMode, isResearch: answerMode === 'research' && researchModeAvailable \}\);/);
   assert.match(page, /searchWait\.recordAnswer\(response\.data\.responseType\);/);
   // 待ちが始まった時点で決め、出してよい時だけタイマーを置く
-  assert.match(hook, /shouldOfferSearchWaitNotice\(\{\s*isLawMode, isResearch, lastSearchAnswerAt: lastSearchAnswerAtRef\.current, now: Date\.now\(\),\s*\}\)/);
-  assert.match(hook, /if \(isSharedKbSearchAnswer\(\{ isLawMode, responseType \}\)\) lastSearchAnswerAtRef\.current = Date\.now\(\);/);
+  assert.match(hook, /shouldOfferSearchWaitNotice\(\{\s*\.\.\.sentModeRef\.current, lastSearchAnswerAt: lastSearchAnswerAtRef\.current, now: Date\.now\(\),\s*\}\)/);
+  assert.match(hook, /if \(isSharedKbSearchAnswer\(\{ isLawMode: sentInLawMode, responseType \}\)\) lastSearchAnswerAtRef\.current = Date\.now\(\);/);
 });
 
 test('画面が待ちの時間を数えて案内を渡し、部品は読み上げにも届く形で出す', () => {

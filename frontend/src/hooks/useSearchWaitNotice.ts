@@ -29,20 +29,26 @@ interface SearchWaitNotice {
 export function useSearchWaitNotice({ loading, isLawMode, isResearch }: SearchWaitNoticeInput): SearchWaitNotice {
   const [text, setText] = useState('');
   const lastSearchAnswerAtRef = useRef<number | null>(null);
+  // いまの画面のモードと、送った時点のモード。送った後に画面のモードを変えても、待っている質問の扱いは変えない
+  const modeRef = useRef({ isLawMode, isResearch });
+  const sentModeRef = useRef({ isLawMode, isResearch });
+  useEffect(() => { modeRef.current = { isLawMode, isResearch }; });
 
   useEffect(() => {
     if (!loading) return undefined;
     // 待ちが始まった時点で、この待ちで案内を出してよいかを決める
+    sentModeRef.current = modeRef.current;
     const offer = shouldOfferSearchWaitNotice({
-      isLawMode, isResearch, lastSearchAnswerAt: lastSearchAnswerAtRef.current, now: Date.now(),
+      ...sentModeRef.current, lastSearchAnswerAt: lastSearchAnswerAtRef.current, now: Date.now(),
     });
     if (!offer) return undefined;
     const timer = setTimeout(() => setText(searchWaitNotice(SEARCH_WAIT_NOTICE_AFTER_MS)), SEARCH_WAIT_NOTICE_AFTER_MS);
     return () => { clearTimeout(timer); setText(''); };
-  }, [loading, isLawMode, isResearch]);
+  }, [loading]);
 
   const recordAnswer = (responseType: string | null | undefined) => {
-    if (isSharedKbSearchAnswer({ isLawMode, responseType })) lastSearchAnswerAtRef.current = Date.now();
+    const { isLawMode: sentInLawMode } = sentModeRef.current;
+    if (isSharedKbSearchAnswer({ isLawMode: sentInLawMode, responseType })) lastSearchAnswerAtRef.current = Date.now();
   };
 
   return { text, recordAnswer };
