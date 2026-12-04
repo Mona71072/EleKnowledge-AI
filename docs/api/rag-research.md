@@ -91,6 +91,8 @@ related-code:
 
 ## GET /rag/research/{jobId}
 
+> 最終検証: 2026-12-03 — #253 の指摘で、例の `pollAfterMs` と決まり方を `85fd16bc` と照合。`research_api.py` の `_job_response`（209〜214 行）、`research_worker.py` の `_set_progress`（616〜623 行）と各段階の呼び出し（searching 1088 行、checking 1341 行）。共有 dev への配備は前で、実環境では未確認
+
 所有者のjob状態だけを返す。他人・不存在は同じ404。
 
 ```json
@@ -99,12 +101,20 @@ related-code:
   "sessionId": "session_xxxxx",
   "status": "running",
   "stage": "searching",
-  "progress": { "step": 2, "totalSteps": 6, "searchesDone": 1, "searchesTotal": 4 },
-  "pollAfterMs": 5000
+  "progress": { "step": 2, "totalSteps": 6, "searchesDone": 1, "searchesTotal": 4 }
 }
 ```
 
-`queued` は `pollAfterMs: 5000`、照合中は `3000`。期限超過のqueued/running jobはこの取得時に条件付きで失敗化し、quota返却とロック解除を行う。完了時は `message` に既存chatlogsのassistantメッセージを含む。検索語・根拠本文はjob状態APIへ返さない。
+上の例は `searching` の段階なので `pollAfterMs` は付かない。`pollAfterMs` の決まり方は次のとおり。
+
+| 状態・段階 | GET が返す `pollAfterMs` |
+|---|---|
+| `queued` | `5000`（API が状態から決めて返す） |
+| `running` で `planning`・`searching`・`selecting`・`synthesizing` | 付かない（worker はこの段階では値を保存しない） |
+| `running` で `checking`（照合中） | `3000`。worker が保存し、GET がそのまま返す |
+| `checking` の後（`saving` など） | 保存済みの `3000` がそのまま返る（worker は値を消さない） |
+
+つまり `pollAfterMs` は、受付時（POST の 202）は `5000`、以後は worker が段階ごとに保存した値を GET がそのまま返す。期限超過のqueued/running jobはこの取得時に条件付きで失敗化し、quota返却とロック解除を行う。完了時は `message` に既存chatlogsのassistantメッセージを含む。検索語・根拠本文はjob状態APIへ返さない。
 
 ## GET /rag/research?sessionId=...
 
