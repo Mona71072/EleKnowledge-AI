@@ -7,6 +7,7 @@ import axios from 'axios';
 import { createJobPoller } from '../src/lib/research-polling.mjs';
 import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
 import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
+import { isSharedKbSearchAnswer, shouldOfferSearchWaitNotice } from '../src/lib/search-wait-notice.mjs';
 
 const source = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -38,6 +39,8 @@ function setup() {
     loginRedirectedRef: { current: false },
     researchPollerRef: { current: { stopAll: () => { events.stopped += 1; } } },
     pendingResearchRequestRef: { current: null },
+    lastSearchAnswerAtRef: { current: null }, offerSearchWaitNoticeRef: { current: false },
+    isSharedKbSearchAnswer, shouldOfferSearchWaitNotice,
     setError: (error) => events.errors.push(error),
     setLoading() {}, setIsLoadingSessions() {}, setResearchJob() {}, setResearchRateLimited() {},
     setMessages() {}, setInput() {}, textareaRef: { current: null },

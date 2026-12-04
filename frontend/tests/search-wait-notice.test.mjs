@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  SEARCH_WAIT_NOTICE_AFTER_MS, SEARCH_WAIT_NOTICE_TEXT, searchWaitNotice,
+  SEARCH_IDLE_BEFORE_NOTICE_MS, SEARCH_WAIT_NOTICE_AFTER_MS, SEARCH_WAIT_NOTICE_TEXT,
+  isSharedKbSearchAnswer, searchWaitNotice, shouldOfferSearchWaitNotice,
 } from '../src/lib/search-wait-notice.mjs';
 
 test('速い回（案内の時間より前）は案内を出さない', () => {
@@ -24,6 +25,62 @@ test('おかしな値では案内を出さない', () => {
 
 test('案内を出し始める時間は、速い回の検索（最大 4 秒）より長い', () => {
   assert.ok(SEARCH_WAIT_NOTICE_AFTER_MS > 4000);
+});
+
+const NOW = 1_800_000_000_000;
+const normal = { isLawMode: false, isResearch: false };
+
+test('この画面で検索した回答がまだ無い（開いて最初の質問）ときは、案内を出してよい', () => {
+  assert.equal(shouldOfferSearchWaitNotice({ ...normal, lastSearchAnswerAt: null, now: NOW }), true);
+});
+
+test('検索した回答が返ってから 10 分たっていなければ、案内を出さない', () => {
+  const justNow = shouldOfferSearchWaitNotice({ ...normal, lastSearchAnswerAt: NOW - 60_000, now: NOW });
+  const almost = shouldOfferSearchWaitNotice({
+    ...normal, lastSearchAnswerAt: NOW - (SEARCH_IDLE_BEFORE_NOTICE_MS - 1), now: NOW,
+  });
+  assert.equal(justNow, false);
+  assert.equal(almost, false);
+});
+
+test('検索した回答が返ってから 10 分以上あいたら、案内を出してよい', () => {
+  const atLimit = shouldOfferSearchWaitNotice({
+    ...normal, lastSearchAnswerAt: NOW - SEARCH_IDLE_BEFORE_NOTICE_MS, now: NOW,
+  });
+  const longAfter = shouldOfferSearchWaitNotice({ ...normal, lastSearchAnswerAt: NOW - 3_600_000, now: NOW });
+  assert.equal(atLimit, true);
+  assert.equal(longAfter, true);
+});
+
+test('法令モードとじっくり調査の受付では、間があいていても案内を出さない', () => {
+  const idle = { lastSearchAnswerAt: null, now: NOW };
+  assert.equal(shouldOfferSearchWaitNotice({ isLawMode: true, isResearch: false, ...idle }), false);
+  assert.equal(shouldOfferSearchWaitNotice({ isLawMode: false, isResearch: true, ...idle }), false);
+});
+
+test('「しばらく使われていなかった」とみなす間は 10 分（共有のナレッジベースが止まるまでの時間）', () => {
+  assert.equal(SEARCH_IDLE_BEFORE_NOTICE_MS, 10 * 60 * 1000);
+});
+
+test('検索した回答に数えるのは、法令モード以外の、聞き返しでない回答', () => {
+  assert.equal(isSharedKbSearchAnswer({ isLawMode: false, responseType: undefined }), true);
+  assert.equal(isSharedKbSearchAnswer({ isLawMode: false, responseType: 'pages' }), true);
+  assert.equal(isSharedKbSearchAnswer({ isLawMode: false, responseType: 'not_found' }), true);
+  assert.equal(isSharedKbSearchAnswer({ isLawMode: false, responseType: 'clarify' }), false);
+  assert.equal(isSharedKbSearchAnswer({ isLawMode: true, responseType: undefined }), false);
+});
+
+test('案内の文は、検索中と言い切らない', () => {
+  assert.doesNotMatch(SEARCH_WAIT_NOTICE_TEXT, /^資料を探しています/);
+  assert.match(SEARCH_WAIT_NOTICE_TEXT, /^回答を準備しています。/);
+});
+
+test('画面は、送信の時点で案内を出してよいかを決め、検索した回答が返った時刻を覚える', () => {
+  const page = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
+  // 待ち状態を立てる前に決める（タイマーの効果は、待ち状態が立った後に動く）
+  assert.match(page, /offerSearchWaitNoticeRef\.current = shouldOfferSearchWaitNotice\(\{[\s\S]*?\}\);\s*setLoading\(true\);/);
+  assert.match(page, /if \(!loading \|\| !offerSearchWaitNoticeRef\.current\) return;/);
+  assert.match(page, /if \(isSharedKbSearchAnswer\(\{ isLawMode, responseType: response\.data\.responseType \}\)\) \{\s*lastSearchAnswerAtRef\.current = Date\.now\(\);/);
 });
 
 test('画面が待ちの時間を数えて案内を渡し、部品は読み上げにも届く形で出す', () => {

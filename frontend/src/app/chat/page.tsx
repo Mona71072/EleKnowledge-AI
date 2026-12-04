@@ -24,7 +24,12 @@ import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
-import { SEARCH_WAIT_NOTICE_AFTER_MS, searchWaitNotice } from '@/lib/search-wait-notice.mjs';
+import {
+  SEARCH_WAIT_NOTICE_AFTER_MS,
+  isSharedKbSearchAnswer,
+  searchWaitNotice,
+  shouldOfferSearchWaitNotice,
+} from '@/lib/search-wait-notice.mjs';
 import {
   availableResearchSources,
   normalizeResearchSources,
@@ -84,10 +89,13 @@ export default function ChatPage() {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  // 待ちが長いときだけ添える検索の案内（間があいた後の最初の検索は 20 秒ほどかかる）
+  // 待ちが長いときだけ添える検索の案内（間があいた後の最初の検索は 20 秒ほどかかる）。
+  // 出してよいかは送信の時点で決める（この画面で、検索した回答が前に返ってから間があいた時だけ）
   const [searchWaitText, setSearchWaitText] = useState('');
+  const lastSearchAnswerAtRef = useRef<number | null>(null);
+  const offerSearchWaitNoticeRef = useRef(false);
   useEffect(() => {
-    if (!loading) return;
+    if (!loading || !offerSearchWaitNoticeRef.current) return;
     const timer = setTimeout(() => setSearchWaitText(searchWaitNotice(SEARCH_WAIT_NOTICE_AFTER_MS)), SEARCH_WAIT_NOTICE_AFTER_MS);
     return () => { clearTimeout(timer); setSearchWaitText(''); };
   }, [loading]);
@@ -548,6 +556,12 @@ export default function ChatPage() {
       textareaRef.current.style.height = 'auto';
       textareaRef.current.style.height = '42px';
     }
+    offerSearchWaitNoticeRef.current = shouldOfferSearchWaitNotice({
+      isLawMode,
+      isResearch: answerMode === 'research' && researchModeAvailable,
+      lastSearchAnswerAt: lastSearchAnswerAtRef.current,
+      now: Date.now(),
+    });
     setLoading(true);
     setError('');
 
@@ -646,6 +660,10 @@ export default function ChatPage() {
       };
 
       setMessages(prev => [...prev, aiMessage]);
+      // 検索した回答が返った時刻を覚える（次の質問で、待ちの案内を出すかを決めるのに使う）
+      if (isSharedKbSearchAnswer({ isLawMode, responseType: response.data.responseType })) {
+        lastSearchAnswerAtRef.current = Date.now();
+      }
 
       // 質問の文言から読み取った機種（2026-11-13 itai 決定）を、未選択のときだけ「機種」に入れる。
       // 2 問目以降の「それが〜」のように機種名のない質問でも絞り込みが続く。利用者は画面で外せる。
