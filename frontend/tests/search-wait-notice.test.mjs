@@ -52,6 +52,10 @@ test('検索した回答が返ってから 10 分以上あいたら、案内を�
   assert.equal(longAfter, true);
 });
 
+test('端末の時計が戻されて間が分からないときは、案内を出してよい', () => {
+  assert.equal(shouldOfferSearchWaitNotice({ ...normal, lastSearchAnswerAt: NOW + 3_600_000, now: NOW }), true);
+});
+
 test('法令モードとじっくり調査の受付では、間があいていても案内を出さない', () => {
   const idle = { lastSearchAnswerAt: null, now: NOW };
   assert.equal(shouldOfferSearchWaitNotice({ isLawMode: true, isResearch: false, ...idle }), false);

@@ -37,6 +37,8 @@ export function isSharedKbSearchAnswer({ isLawMode, responseType }) {
 
 /**
  * この送信の待ちで、案内を出してよいかを送信の時点で決める。
+ * 起点は「回答が画面に返った時刻」。検索が終わった時刻との差（回答を作る十数秒）は 10 分に対して
+ * 小さいので、近似として使う。端末の時計で数えるのは、端末のスリープ中の時間も間に入れるため。
  * @param {object} input
  * @param {boolean} input.isLawMode 法令モードか（出さない）
  * @param {boolean} input.isResearch じっくり調査の受付か（出さない。進み具合は別に表示する）
@@ -48,6 +50,8 @@ export function shouldOfferSearchWaitNotice({ isLawMode, isResearch, lastSearchA
   if (isLawMode || isResearch) return false;
   if (!Number.isFinite(lastSearchAnswerAt)) return true;
   if (!Number.isFinite(now)) return true;
+  // 端末の時計が戻された時は間が分からないので、出す側に倒す
+  if (now < lastSearchAnswerAt) return true;
   return now - lastSearchAnswerAt >= SEARCH_IDLE_BEFORE_NOTICE_MS;
 }
 
