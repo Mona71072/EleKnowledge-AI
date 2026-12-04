@@ -248,6 +248,75 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 統合検証は`python -m pytest tests/integration/test_chatlogs_metric_day.py -q`で合成データとDynamoDB互換エミュレーターを使う。実DynamoDBでの検証は運用者の`AWS_PROFILE`・`AWS_DEFAULT_REGION`を設定し、`RUN_AWS_DYNAMODB_INTEGRATION=1`を指定して同じテストを実行する。実行ごとの専用テーブルだけを作成・削除し、既存chatlogs・metricsには書き込まない。JST境界、既存行の移行、2つの書込み側、ページング、論理削除、集計値一致、再実行の冪等性を確認する。これは移行後の実データ照合の代わりではない。直近3日が空または少数の場合は、データのある日も照合対象に含める。
 
+### 8.2 デプロイ後: WAF の無いステージが無いことを確かめる
+
+> 最終検証: 2026-11-27 — この AWS アカウント（東京リージョン）の全 REST API のステージを実査（WAF の無い `Stage` ステージ 5 つを削除し、残り 0）。`OpenApiVersion` の効果は、SAM の変換結果（samtranslator 1.111.0）と AWS の SAM 文書で照合。点検のコマンドは、成功する場合を実環境で、取得に失敗する場合を存在しないプロファイルで実行して、最後の行の表示を確認。削除前の確認のブロックは、実環境で実行して値が返り「確認の照会は全部成功」と出ることと、値が空の時に AWS を呼ばずに「確認は失敗」と出ることを確認（削除の 1 行は、この節の形では未実行。値が空の時に AWS を呼ばずに止まることだけ確認）。直したテンプレートの AWS への配備は未実施
+
+API を含むスタック（phase1・phase2・phase3・announcements-monitoring）を配備した後に、配備と同じプロファイル・リージョンで次を流す（Git Bash か Linux のシェル）。
+
+```bash
+PROFILE="<配備に使ったプロファイル>"; REGION="ap-northeast-1"
+P="--profile ${PROFILE:?} --region ${REGION:?}"
+ok=1
+ids=$(aws apigateway get-rest-apis $P --query 'items[].id' --output text) || ok=0
+for api in $ids; do
+  aws apigateway get-stages --rest-api-id "$api" $P \
+    --query "item[?webAclArn==null].[\`$api\`,stageName]" --output text || ok=0
+done
+if [ "$ok" = 1 ] && [ -n "$ids" ]; then echo "取得は全部成功。上に何も出ていなければ、WAF の無いステージは 0"; else echo "取得に失敗した API がある。この結果では判定しない"; fi
+```
+
+- 最後の行が「取得は全部成功」で、その上に何も出ていなければよい。「取得に失敗」と出たら、認証（SSO の期限切れなど）を直してやり直す。何も出ないことだけでは判定しない
+- このコマンドは、そのリージョンの全 REST API を見る。このプロジェクト以外の API も出る。環境名（`dev` など）のステージが出た時は、WAF の関連付け（`security-waf-template.yaml`）が外れているので、関連付けを確かめる
+- `Stage` という名前のステージが出た時は、次の読み取りだけのコマンドで 3 つを確かめる。満たさない行（ほかのスタックの API、`Stage` 以外の名前）は消さず、持ち主に知らせる
+
+```bash
+# 読み取りだけ。ここでは何も消さない
+target="<出た行の API の ID>"; stack="<いま配備したスタック名>"; env="<環境名。dev など>"
+(
+  # `|| exit 1` は消さない。この形（かっこの後ろに ||）では set -e が効かないため
+  P="--profile ${PROFILE:?先に PROFILE を設定する} --region ${REGION:?先に REGION を設定する}"
+  : "${target:?先に target を設定する}" "${stack:?先に stack を設定する}" "${env:?先に env を設定する}"
+
+  # 1. API が、いま配備したスタックのものか（2 列目に、そのスタック名が出ること）
+  aws apigateway get-rest-api --rest-api-id "$target" $P \
+    --query '[name, tags."aws:cloudformation:stack-name"]' --output text || exit 1
+
+  # 2. スタックが持つステージ（環境名だけが出て、Stage が無いこと）
+  aws cloudformation list-stack-resources --stack-name "$stack" $P \
+    --query "StackResourceSummaries[?ResourceType=='AWS::ApiGateway::Stage'].PhysicalResourceId" --output text || exit 1
+
+  # 3. 直近 60 日の呼び出し数を、Stage と環境名のステージで並べて出す
+  name=$(aws apigateway get-rest-api --rest-api-id "$target" $P --query name --output text) || exit 1
+  for st in Stage "$env"; do
+    n=$(aws cloudwatch get-metric-statistics --namespace AWS/ApiGateway --metric-name Count \
+      --dimensions Name=ApiName,Value="$name" Name=Stage,Value="$st" \
+      --start-time "$(date -u -d '-60 days' +%Y-%m-%dT%H:%M:%SZ)" --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      --period 2592000 --statistics SampleCount $P --query 'sum(Datapoints[].SampleCount)' --output text) || exit 1
+    echo "$name / $st : $n"
+  done
+  echo "確認の照会は全部成功"
+) || echo "確認は失敗。この回の結果は使わない"
+```
+
+- 削除してよいのは、**3 つとも満たした時だけ**: ①2 列目がいま配備したスタック名 ②スタックのステージに `Stage` が無い ③`Stage` の呼び出し数が 0
+  - 呼び出しが 1 件も無いステージは、データ点が無いので 0 と出る。名前の指定が違っていても 0 と出るので、**環境名のステージの行に 0 より大きい数が出ていること**を、照会が正しく当たっている目印にする。環境名のステージも 0 の時や「取得に失敗」の時は、判定しない
+  - 最後の行が「確認の照会は全部成功」でない時（「確認は失敗」と出た時）は、判定しない
+- 3 つとも満たした時だけ、次を 1 行だけ流す。`target` が、上で確かめた API の ID のままであることを先に見る（`echo "$target"`）
+
+```bash
+aws apigateway delete-stage --rest-api-id "${target:?}" --stage-name Stage --profile "${PROFILE:?}" --region "${REGION:?}"
+```
+
+- 確認から削除までは、同じシェルで、`PROFILE`・`REGION`・`target` を変えずに続ける。途中でどれかを変えたら、確認からやり直す（確認した相手と、削除する相手がずれるため）
+- 値が空のまま（別のシェルで流した時など）だと、AWS を呼ばずに止まる。シェルの既定のアカウントを見て判断・削除しないためである
+  - 確認のブロックは、かっこの中の最初で `PROFILE`・`REGION`・`target`・`stack`・`env` を見る。どれかが空か、途中の照会が 1 つでも失敗すると、そこで全体が止まり、「確認は失敗」と出る
+  - 削除は 1 行で、`target`・`PROFILE`・`REGION` のどれかが空なら何も起きない
+- 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かない。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
+  - WAF 以外の守り（Cognito のオーソライザー、API のリソースポリシーによる送信元 IP の制限）が、このステージにどう効くかは API ごとに違う（例: phase1 の `/auth/login` にはオーソライザーが無い）。このステージで個別には確かめていないので、「認証があるから安全」とは扱わず、WAF が無いことだけで削除の対象にする
+- 新しい API を足す時: `AWS::Serverless::Api` を明示して `OpenApiVersion: '2.0'` を書き、Api イベントは必ず `RestApiId: !Ref <その API>` で指す（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・明示した API を指していない Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
+- 根拠: [AWS::Serverless::Api の OpenApiVersion](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-api.html)（「AWS SAM は既定で `Stage` というステージを作る。この値を設定すると作られない」）、[Api イベントの RestApiId](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-api.html)
+
 ### SAMのデプロイ用ローカル設定
 
 > 最終検証: 2026-10-14 — SAM設定ファイルとAWS公式CLIの`--config-file`・`--resolve-s3`・`--kms-key-id`を照合。AWSバケット設定・組織SCPの再検証は含まない。

@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>画面の見本: 文字が順に出る回答（2026-11-20）</title>
+<style>
+  :root {
+    --bg: #F4F5F7; --surface: #FFFFFF; --line: #DDE1E7; --line-soft: #EEF0F3;
+    --text: #17202B; --sub: #556070;
+    --primary: #1D5BD8; --primary-deep: #1746A8; --primary-soft: #E8EFFC;
+    --good-bg: #E1F3E7; --good: #1B6B3A;
+    --caution-bg: #FFF8EA; --caution-tag: #FCEFD6; --caution: #8A4B00; --caution-line: #E9C98A;
+    --bad-bg: #FBE6E6; --bad: #A32626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.7 "Segoe UI", "Yu Gothic UI", "Hiragino Sans", Meiryo, sans-serif; }
+  .page { max-width: 1120px; margin: 0 auto; padding: 24px 20px 64px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 40px 0 6px; }
+  .lead { color: var(--sub); font-size: 13px; margin: 0 0 8px; max-width: 70ch; }
+  .note { color: var(--sub); font-size: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+  .frame { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .frame > header { background: var(--surface); border-bottom: 1px solid var(--line); padding: 8px 14px; font-size: 13px; font-weight: 700; display: flex; gap: 8px; align-items: baseline; }
+  .frame > header small { font-weight: 400; color: var(--sub); font-size: 12px; }
+  .chat { padding: 16px 14px 12px; display: flex; flex-direction: column; gap: 14px; min-height: 250px; }
+  .q { align-self: flex-end; max-width: 85%; background: var(--primary); color: #fff; padding: 8px 14px; border-radius: 14px 14px 2px 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 14px; background: var(--primary-soft); color: var(--primary-deep); font-size: 12px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--primary-deep); }
+  .status.done { color: var(--sub); font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--primary); flex: none; animation: pulse 1.2s ease-in-out infinite; }
+  .status.done .dot { display: none; }
+  @keyframes pulse { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+  .answer { margin-top: 10px; }
+  .answer h3 { font-size: 14px; margin: 10px 0 2px; }
+  .answer p { margin: 0 0 6px; }
+  .answer ul { margin: 0 0 6px; padding-left: 20px; }
+  .answer a { color: var(--primary); }
+  .caret { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); margin-left: 4px; vertical-align: baseline; animation: pulse 1s ease-in-out infinite; }
+  .evidence { margin-top: 12px; border-top: 1px solid var(--line-soft); padding-top: 10px; }
+  .evidence > div:first-child { font-size: 12px; color: var(--sub); margin-bottom: 4px; }
+  .doc { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 8px; border-radius: 8px; font-size: 13px; }
+  .doc + .doc { border-top: 1px solid var(--line-soft); border-radius: 0; }
+  .doc a { color: var(--primary); text-decoration: none; }
+  .tag { font-size: 12px; font-weight: 700; padding: 0 6px; border-radius: 4px; background: var(--primary-soft); color: var(--primary-deep); flex: none; }
+  .tag.caution { background: var(--caution-tag); color: var(--caution); }
+  .doc .p { margin-left: auto; color: var(--sub); font-size: 12px; flex: none; }
+  .actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn { height: 36px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+  .btn.primary { height: 44px; border-color: var(--primary); background: var(--primary); color: #fff; font-weight: 700; }
+  .btn.stop { height: 44px; border-color: var(--bad); color: var(--bad); font-weight: 700; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; position: relative; }
+  .btn.icon { width: 36px; padding: 0; }
+  .btn.primary.icon, .btn.stop.icon { width: 44px; border-radius: 12px; }
+  .btn[data-tip]:hover::after, .btn[data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); background: var(--text); color: #fff; font-size: 12px; font-weight: 400; padding: 2px 8px; border-radius: 4px; white-space: nowrap; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .box { border-radius: 12px; border: 1px solid var(--caution-line); background: var(--caution-bg); color: var(--caution); padding: 10px 14px; font-size: 13px; }
+  .composer { display: flex; gap: 8px; padding: 10px 14px; background: var(--surface); border-top: 1px solid var(--line); align-items: center; }
+  .composer .input { flex: 1; min-height: 44px; border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; color: var(--sub); background: var(--surface); }
+  .jump { align-self: center; height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 12px; box-shadow: 0 1px 4px rgba(23,32,43,.12); }
+  table { border-collapse: collapse; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  th { background: var(--bg); font-weight: 700; }
+  .demo { max-width: 720px; }
+  .demo .chat { min-height: 420px; }
+  .controls { display: flex; gap: 8px; align-items: center; margin: 8px 0 12px; flex-wrap: wrap; }
+  @media (prefers-reduced-motion: reduce) { .dot, .caret { animation: none; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>画面の見本: 文字が順に出る回答</h1>
+  <p class="lead">設計案 <a href="./design-2026-11-20-rag-streaming.md">design-2026-11-20-rag-streaming.md</a> の 4 章・5 章の見本。色・角丸・文字の大きさは「画面の共通デザイン基準」の値。質問・回答・資料名は見本用の作り物で、実在の資料ではない。</p>
+
+  <h2>1. 動きを見る</h2>
+  <p class="lead">時間の配分は実測に合わせた（受付の表示 0.5 秒、検索 3 秒、最初の文字まで 1.5 秒、文字は約 0.35 秒おきに届く分をならして表示）。</p>
+  <div class="controls">
+    <button class="btn primary" id="play" type="button">最初から再生</button>
+    <button class="btn" id="cut" type="button">途中で通信が切れた場合を再生</button>
+    <span class="note" id="clock" aria-live="off"></span>
+  </div>
+  <div class="frame demo">
+    <header>チャット <small>再生される見本</small></header>
+    <div class="chat" id="demoChat"></div>
+    <div class="composer">
+      <div class="input" id="demoInput">続けて質問できます</div>
+      <button class="btn primary icon" id="demoSend" type="button" aria-label="送信" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg></button>
+    </div>
+  </div>
+
+  <h2>2. 状態ごとの見た目</h2>
+  <div class="grid">
+
+    <section class="frame">
+      <header>① 送った直後 <small>0.5 秒以内</small></header>
+      <div class="chat">
+        <div class="q">ドアが閉まりきらない時に、最初に確認する箇所は？</div>
+        <div class="card">
+          <div class="status" role="status"><span class="dot"></span>質問を受け付けました</div>
+        </div>
+      </div>
+      <div class="composer"><div class="input">続けて書けます（送信は回答の後）</div><button class="btn stop icon" type="button" aria-label="回答を止める" data-tip="止める"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button></div>
+    </section>
+
+    <section class="frame">
+      <header>② 資料が先に出る <small>回答はこの上に積み上がる</small></header>
+      <div class="chat">
+        <div class="q">ドアが閉まりきらない時に、最初に確認する箇所は？</div>
+        <div class="chips"><span class="chip">機種: 質問から読み取り（見本機種 A）</span></div>
+        <div class="card">
+          <div class="status" role="status"><span class="dot"></span>12 件の資料から回答を作っています</div>
+          <div class="evidence">
+            <div>根拠</div>
+            <div class="doc"><span class="tag">正式資料</span><a href="#">ドア装置 調整要領（見本）</a><span class="p">p.14</span></div>
+            <div class="doc"><span class="tag">正式資料</span><a href="#">保守点検の手引き（見本）</a><span class="p">p.32</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="composer"><div class="input">続けて書けます（送信は回答の後）</div><button class="btn stop icon" type="button" aria-label="回答を止める" data-tip="止める"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button></div>
+    </section>
+
+    <section class="frame">
+      <header>③ 文字が出ている途中</header>
+      <div class="chat">
+        <div class="q">ドアが閉まりきらない時に、最初に確認する箇所は？</div>
+        <div class="chips"><span class="chip">機種: 質問から読み取り（見本機種 A）</span></div>
+        <div class="card">
+          <div class="status" role="status"><span class="dot"></span>12 件の資料から回答を作っています</div>
+          <div class="answer">
+            <h3>資料から分かること</h3>
+            <ul><li>敷居の溝に異物がないかを最初に確認する（<a href="#">ドア装置 調整要領（見本）p.14</a>）</li><li>ドアシューの摩耗と<span class="caret" aria-hidden="true"></span></li></ul>
+          </div>
+          <div class="evidence">
+            <div>根拠</div>
+            <div class="doc"><span class="tag">正式資料</span><a href="#">ドア装置 調整要領（見本）</a><span class="p">p.14</span></div>
+            <div class="doc"><span class="tag">正式資料</span><a href="#">保守点検の手引き（見本）</a><span class="p">p.32</span></div>
+          </div>
+        </div>
+        <button class="jump" type="button">↓ 最新へ</button>
+      </div>
+      <div class="composer"><div class="input">続けて書けます（送信は回答の後）</div><button class="btn stop icon" type="button" aria-label="回答を止める" data-tip="止める"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg></button></div>
+    </section>
+
+    <section class="frame">
+      <header>④ 出そろった後</header>
+      <div class="chat">
+        <div class="q">ドアが閉まりきらない時に、最初に確認する箇所は？</div>
+        <div class="chips"><span class="chip">機種: 質問から読み取り（見本機種 A）</span></div>
+        <div class="card">
+          <div class="status done">12 件の資料を確認・8 秒</div>
+          <div class="answer">
+            <h3>資料から分かること</h3>
+            <ul><li>敷居の溝に異物がないかを最初に確認する（<a href="#">ドア装置 調整要領（見本）p.14</a>）</li><li>ドアシューの摩耗と、ハンガーローラーの回り具合を見る</li></ul>
+            <h3>注意・不明点</h3>
+            <p>調整の数値は機種で違う。資料の該当ページで確かめる。</p>
+          </div>
+          <div class="evidence">
+            <div>根拠</div>
+            <div class="doc"><span class="tag">正式資料</span><a href="#">ドア装置 調整要領（見本）</a><span class="p">p.14</span></div>
+            <div class="doc"><span class="tag">正式資料</span><a href="#">保守点検の手引き（見本）</a><span class="p">p.32</span></div>
+          </div>
+          <div class="actions"><button class="btn icon" type="button" aria-label="回答をコピー" data-tip="コピー"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button><button class="btn" type="button" title="疑問が解けた"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>解けた</button><button class="btn" type="button" title="解けなかった"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>解けない</button></div>
+        </div>
+      </div>
+      <div class="composer"><div class="input">続けて質問できます</div><button class="btn primary icon" type="button" aria-label="送信" data-tip="送信"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg></button></div>
+    </section>
+
+    <section class="frame">
+      <header>⑤ 途中で通信が切れた</header>
+      <div class="chat">
+        <div class="q">ドアが閉まりきらない時に、最初に確認する箇所は？</div>
+        <div class="card">
+          <div class="status done">12 件の資料を確認</div>
+          <div class="answer">
+            <h3>資料から分かること</h3>
+            <ul><li>敷居の溝に異物がないかを最初に確認する（<a href="#">ドア装置 調整要領（見本）p.14</a>）</li><li>ドアシューの摩耗と</li></ul>
+          </div>
+          <div class="box" role="status">通信が途切れました。回答を読み込み直しています</div>
+        </div>
+      </div>
+      <div class="composer"><div class="input">続けて質問できます</div><button class="btn primary icon" type="button" aria-label="送信" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg></button></div>
+    </section>
+
+    <section class="frame">
+      <header>⑥ 止めた</header>
+      <div class="chat">
+        <div class="q">ドアが閉まりきらない時に、最初に確認する箇所は？</div>
+        <div class="card">
+          <div class="status done">12 件の資料を確認</div>
+          <div class="answer">
+            <h3>資料から分かること</h3>
+            <ul><li>敷居の溝に異物がないかを最初に確認する（<a href="#">ドア装置 調整要領（見本）p.14</a>）</li></ul>
+          </div>
+          <div class="box" role="status">表示を止めました。回答の続きは、この会話を開き直すと読めます</div>
+        </div>
+      </div>
+      <div class="composer"><div class="input">続けて質問できます</div><button class="btn primary icon" type="button" aria-label="送信" data-tip="送信"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg></button></div>
+    </section>
+  </div>
+
+  <h2>3. 今の画面との違い</h2>
+  <table>
+    <tr><th>場面</th><th>今</th><th>この案</th></tr>
+    <tr><td>送ってから最初の反応まで</td><td>全文ができるまで待機の表示（中央値 12.5 秒）</td><td>0.5 秒ほどで「質問を受け付けました」</td></tr>
+    <tr><td>資料の一覧</td><td>回答と同時</td><td>検索の直後。回答を待たずに開ける</td></tr>
+    <tr><td>回答の文字</td><td>全文を受け取ってから 1 文字ずつ出す</td><td>届いた順に出す</td></tr>
+    <tr><td>送信ボタン</td><td>待機中は押せない</td><td>四角の「止める」に替わる（カーソルを合わせると文言）</td></tr>
+    <tr><td>コピー・解けた・解けない</td><td>コピーはアイコン、評価はアイコン＋文字</td><td>同じ（出そろってから出す）</td></tr>
+    <tr><td>29 秒を超えた回答</td><td>エラー</td><td>最後まで出る</td></tr>
+    <tr><td>聞き返し・見つからない</td><td>一度に出す</td><td>同じ（文字送りをしない）</td></tr>
+  </table>
+</div>
+
+<script>
+(function () {
+  var chat = document.getElementById('demoChat');
+  var send = document.getElementById('demoSend');
+  var input = document.getElementById('demoInput');
+  var clock = document.getElementById('clock');
+  var timers = [];
+  var STOP_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>';
+  var SEND_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>';
+  var ACTIONS = '<div class="actions"><button class="btn icon" type="button" aria-label="回答をコピー" data-tip="コピー"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button><button class="btn" type="button" title="疑問が解けた"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>解けた</button><button class="btn" type="button" title="解けなかった"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>解けない</button></div>';
+  var ANSWER = [
+    ['h3', '資料から分かること'],
+    ['li', '敷居の溝に異物がないかを最初に確認する（ドア装置 調整要領（見本）p.14）'],
+    ['li', 'ドアシューの摩耗と、ハンガーローラーの回り具合を見る'],
+    ['li', '閉まる力の設定が変わっていないかを、制御盤の表示で確かめる'],
+    ['h3', '注意・不明点'],
+    ['p', '調整の数値は機種で違う。資料の該当ページで確かめる。']
+  ];
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
+  function at(ms, fn) { timers.push(setTimeout(fn, ms)); }
+  function reset() { timers.forEach(clearTimeout); timers = []; chat.textContent = ''; }
+  function setStop(on) {
+    send.innerHTML = on ? STOP_ICON : SEND_ICON;
+    send.className = on ? 'btn stop icon' : 'btn primary icon';
+    send.setAttribute('aria-label', on ? '回答を止める' : '送信');
+    send.setAttribute('data-tip', on ? '止める' : '送信');
+    send.disabled = !on;
+    input.textContent = on ? '続けて書けます（送信は回答の後）' : '続けて質問できます';
+  }
+  function run(cutAt) {
+    reset();
+    var started = Date.now();
+    var tick = setInterval(function () { clock.textContent = '経過 ' + ((Date.now() - started) / 1000).toFixed(1) + ' 秒'; }, 100);
+    timers.push(tick);
+    chat.appendChild(el('div', 'q', 'ドアが閉まりきらない時に、最初に確認する箇所は？'));
+    setStop(true);
+    var card = el('div', 'card');
+    var status = el('div', 'status'); status.setAttribute('role', 'status');
+    var dot = el('span', 'dot'); var label = el('span', '', '');
+    status.appendChild(dot); status.appendChild(label);
+    var answer = el('div', 'answer'); var list = null; var caret = el('span', 'caret');
+    var evidence = el('div', 'evidence');
+    at(500, function () { chat.appendChild(card); card.appendChild(status); label.textContent = '質問を受け付けました'; });
+    at(900, function () {
+      var chips = el('div', 'chips'); chips.appendChild(el('span', 'chip', '機種: 質問から読み取り（見本機種 A）'));
+      chat.insertBefore(chips, card); label.textContent = '資料を探しています';
+    });
+    at(3900, function () {
+      label.textContent = '12 件の資料から回答を作っています';
+      evidence.appendChild(el('div', '', '根拠'));
+      [['ドア装置 調整要領（見本）', 'p.14'], ['保守点検の手引き（見本）', 'p.32']].forEach(function (d) {
+        var row = el('div', 'doc'); row.appendChild(el('span', 'tag', '正式資料'));
+        var a = el('a', '', d[0]); a.href = '#'; row.appendChild(a); row.appendChild(el('span', 'p', d[1])); evidence.appendChild(row);
+      });
+      card.appendChild(answer); card.appendChild(evidence);
+    });
+    var t = 5400; var stopped = false;
+    ANSWER.forEach(function (part) {
+      var text = part[1]; var pos = 0; var node = null;
+      at(t, function () {
+        if (stopped) return;
+        if (part[0] === 'li') { if (!list) { list = el('ul'); answer.appendChild(list); } node = el('li'); list.appendChild(node); }
+        else { list = null; node = el(part[0]); answer.appendChild(node); }
+      });
+      while (pos < text.length) {
+        (function (to) { at(t, function () { if (stopped || !node) return; node.textContent = text.slice(0, to); node.appendChild(caret); }); })(Math.min(text.length, pos + 2));
+        pos += 2; t += 45;
+      }
+      t += 120;
+    });
+    function finish(cut) {
+      stopped = true; clearInterval(tick); caret.remove(); status.className = 'status done';
+      label.textContent = cut ? '12 件の資料を確認' : '12 件の資料を確認・' + Math.round((Date.now() - started) / 1000) + ' 秒';
+      setStop(false);
+      if (cut) {
+        var box = el('div', 'box', '通信が途切れました。回答を読み込み直しています'); box.setAttribute('role', 'status');
+        card.insertBefore(box, evidence); send.disabled = true;
+        at(2500, function () {
+          answer.textContent = ''; var ul = null;
+          ANSWER.forEach(function (p) { if (p[0] === 'li') { if (!ul) { ul = el('ul'); answer.appendChild(ul); } ul.appendChild(el('li', '', p[1])); } else { ul = null; answer.appendChild(el(p[0], '', p[1])); } });
+          box.remove(); addActions(); send.disabled = false;
+        });
+      } else { addActions(); send.disabled = false; }
+    }
+    function addActions() {
+      var holder = el('div'); holder.innerHTML = ACTIONS; card.appendChild(holder.firstChild);
+    }
+    if (cutAt) at(cutAt, function () { finish(true); }); else at(t + 200, function () { finish(false); });
+    send.onclick = function () {
+      if (stopped) return; stopped = true; timers.forEach(clearTimeout); clearInterval(tick); caret.remove();
+      status.className = 'status done'; label.textContent = '12 件の資料を確認'; setStop(false); send.disabled = false;
+      var box = el('div', 'box', '表示を止めました。回答の続きは、この会話を開き直すと読めます'); box.setAttribute('role', 'status');
+      if (evidence.parentNode) card.insertBefore(box, evidence); else card.appendChild(box);
+    };
+  }
+  document.getElementById('play').onclick = function () { run(0); };
+  document.getElementById('cut').onclick = function () { run(7000); };
+  run(0);
+})();
+</script>
+</body>
+</html>
