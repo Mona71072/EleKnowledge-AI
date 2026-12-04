@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { getAnnouncements, Announcement, AnnouncementType, TYPE_META } from '@/lib/announcements';
+import { getAnnouncements, Announcement, AnnouncementType } from '@/lib/announcements';
+import { announcementTypeMeta } from '@/lib/announcement-display.mjs';
 import { AnnouncementsSection } from '@/components/announcements/AnnouncementsSection';
 
 const TABS: { key: 'all' | AnnouncementType; label: string }[] = [
@@ -52,7 +53,7 @@ export default function AnnouncementsListPage() {
                   : 'border-transparent text-gray-600 hover:text-gray-900'
               }`}
             >
-              {t.key === 'all' ? t.label : `${TYPE_META[t.key as AnnouncementType].icon} ${t.label}`}
+              {t.key === 'all' ? t.label : `${announcementTypeMeta(t.key).icon} ${t.label}`}
             </button>
           ))}
         </div>

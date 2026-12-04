@@ -27,7 +27,8 @@ related-code: frontend/package.json, frontend/package-lock.json, infrastructure/
 
 ## バックエンド・AWS
 
-> 最終検証: 2026-10-05 — develop の SAM runtime 定義を照合（主要 stack と旧式 troubleshooting template の差を確認）
+> 過去の確認: 2026-10-05 — develop の SAM runtime 定義を照合（主要 stack と旧式 troubleshooting template の差を確認）
+> 最終検証: 2026-11-24 — Git 上で旧トラブルシューティング PoC のテンプレート削除を確認
 
 | 技術 | 用途 |
 |---|---|
@@ -40,7 +41,7 @@ related-code: frontend/package.json, frontend/package-lock.json, infrastructure/
 | AWS WAF | Regional Web ACL による API の IP / rate 制御 |
 | AWS Amplify Hosting | Next.js フロントエンド配信 |
 
-例外として、旧式の `infrastructure/sam/phase3-troubleshooting-small.yaml` は Python 3.8 を指定している。開発環境の利用者向け提供状態は未確認であり、このテンプレートを主要 stack の runtime と混同しない。
+旧トラブルシューティング PoC の Python 3.8 テンプレートは整理の一環としてリポジトリから削除した。
 
 ## AI / ML
 

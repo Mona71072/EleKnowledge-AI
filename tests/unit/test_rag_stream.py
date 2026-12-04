@@ -605,7 +605,12 @@ def test_run_sh_starts_the_stream_app_with_lf_line_endings():
     raw = (Path(__file__).resolve().parents[2] / 'lambda' / 'rag' / 'rag-function' / 'run.sh').read_bytes()
     assert raw.startswith(b'#!/bin/bash\n')
     assert b'\r' not in raw  # CRLF だと Lambda 上で起動に失敗する
-    assert b'exec python stream_app.py' in raw
+    # -u（バッファなし）で起動する。無いと、print で出すログ（rag_request など）が
+    # Web Adapter の下で CloudWatch に届かない（2026-11-27 に共有 dev で確認: 4 回の実行でアプリの行が 0）。
+    # コメントの行は見ない。実際に走る行が 1 つだけで、それが -u 付きであること。
+    commands = [line.strip() for line in raw.decode('utf-8').splitlines()
+                if line.strip() and not line.lstrip().startswith('#')]
+    assert commands == ['PYTHONPATH=$PYTHONPATH:$LAMBDA_RUNTIME_DIR exec python -u stream_app.py']
 
 
 # --- 監視テンプレート（monitoring-template.yaml）: ストリーミングのアラーム（設計 6.4） ---

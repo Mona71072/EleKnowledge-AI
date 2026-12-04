@@ -3,10 +3,13 @@ import importlib.util
 import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from chatlogs_gsi_fake import install
 
 REPO = Path(__file__).resolve().parents[2]
 APP_PATH = REPO / "lambda" / "chat" / "chat-management" / "app.py"
@@ -295,7 +298,7 @@ def test_list_failure_messages_joins_user_query():
         "sessionId": "s1",
         "messageId": "msg_200",
         "role": "assistant",
-        "timestamp": "2026-07-29T12:00:00",
+        "timestamp": "2026-07-29T12:00:00Z",
         "feedback": "bad",
         "feedbackReason": "wrong_doc",
         "responseType": "pages",
@@ -303,7 +306,7 @@ def test_list_failure_messages_joins_user_query():
         "queryFilters": {"modelType": "AXIEZ"},
         "pageCandidates": [{"documentName": "C-123.pdf"}],
     }
-    table.scan.return_value = {"Items": [assistant], "ScannedCount": 1}
+    install(mod, [assistant], today=date(2026, 7, 30))
     table.query.return_value = {
         "Items": [
             {
@@ -366,18 +369,15 @@ def test_admin_suggestions_forbidden():
 
 def test_list_product_wishes():
     mod, table = load_app()
-    table.scan.return_value = {
-        "Items": [
-            {
-                "messageId": "wish-1",
-                "userId": "u1",
-                "content": "こうしてほしい",
-                "timestamp": "2026-07-29T13:00:00",
-                "role": "product_wish",
-            }
-        ],
-        "ScannedCount": 1,
-    }
+    install(mod, [
+        {
+            "messageId": "wish-1",
+            "userId": "u1",
+            "content": "こうしてほしい",
+            "timestamp": "2026-07-29T13:00:00Z",
+            "role": "product_wish",
+        }
+    ], today=date(2026, 7, 30))
     out = mod.list_product_wishes(limit=10)
     assert out["count"] == 1
     assert out["wishes"][0]["text"] == "こうしてほしい"
@@ -495,16 +495,13 @@ def test_suggestions_route_without_session_does_not_query():
 
 def test_list_product_wishes_ragmode_law_normal_and_legacy():
     mod, table = load_app()
-    table.scan.return_value = {
-        "Items": [
-            {"messageId": "wish-3", "userId": "u1", "content": "a", "timestamp": "2026-10-03T00:00:00",
+    install(mod, [
+            {"messageId": "wish-3", "userId": "u1", "content": "a", "timestamp": "2026-10-03T00:00:00Z",
              "role": "product_wish", "contextSessionId": "s-law", "contextRagMode": "law"},
-            {"messageId": "wish-2", "userId": "u1", "content": "b", "timestamp": "2026-10-02T00:00:00",
+            {"messageId": "wish-2", "userId": "u1", "content": "b", "timestamp": "2026-10-02T00:00:00Z",
              "role": "product_wish", "contextSessionId": "s-normal", "contextRagMode": "normal"},
-            {"messageId": "wish-1", "userId": "u1", "content": "c", "timestamp": "2026-10-01T00:00:00",
+            {"messageId": "wish-1", "userId": "u1", "content": "c", "timestamp": "2026-10-01T00:00:00Z",
              "role": "product_wish", "contextSessionId": "s-old"},
-        ],
-        "ScannedCount": 3,
-    }
+    ], today=date(2026, 10, 3))
     out = mod.list_product_wishes(limit=10)
     assert [w["ragMode"] for w in out["wishes"]] == ["law", "normal", "normal"]
