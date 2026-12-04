@@ -42,6 +42,20 @@ related-issues:
 
 `scoreBand` は個別スコアではなく `none`、`low`、`medium`、`high` とする。閾値と意味は検索選択ロジックと同じ版で管理する。
 
+## 同期の生成の時間切れと再試行の行
+
+> 最終検証: 2026-12-03 — app.py の `invoke_generation_within_deadline`（requestId・deadlineSet の付与、既定の期限なしを含む）・telemetry.py の `error_response` と単体テスト（tests/unit/test_rag_generation_timeout.py）に照合。未デプロイ
+
+同期の回答（通常・法令・先輩チャット）の生成は、上の 4 種とは別に、`generation_truncated` と同じ形の補助行を出す（上の共通項目のうち `requestId` だけを持つ）。`requestId` は API Gateway のリクエスト ID で、同じ要求の `rag_error` / `rag_request` と突き合わせる。呼び出し側が渡さない場合（単体の呼び出し）は省く。質問文・本文・`userId` は出さない。
+
+| event | 項目 | 意味 |
+|---|---|---|
+| `generation_timeout` | `requestId`、`call`、`attempt`、`elapsedMs`、`cause`（`read_timeout` / `model_timeout` / `no_time_left`）、`retried`（常に false）、`readTimeoutSeconds`（その回の読み取りの期限の秒。期限なしは `BEDROCK_READ_TIMEOUT` の 25。`no_time_left` はモデルを呼んでいないので `null`）、`deadlineSet`（生成の期限 `GENERATION_DEADLINE_SECONDS` を指定していたか。既定は false。`no_time_left` は期限つきの時だけ出る） | 読み取りの期限（期限つきの時は生成の期限）までに生成が終わらず、やり直さずに 503 を返した |
+| `generation_retry` | `requestId`、`call`、`attempt`、`elapsedMs`、`reason`（`throttle` / `transient`）、`delayMs` | スロットリング等のあとにやり直した（期限なしは回数の上限まで、期限つきは残り時間の中だけ。成功すれば利用者には見えない） |
+| `generation_retry_skipped` | `requestId`、`call`、`attempt`、`elapsedMs`、`reason` | 期限つきの時だけ。残り時間が足りず、やり直さずに失敗を返した |
+
+再試行の 2 行は、成功したやり直しでエラー行のアラームを鳴らさないよう、`Error` / `Exception` の語を含めない。利用者に失敗を返す時は、`rag_error`（時間切れは `statusCode=503`・`stage=generate`・`errorCode=GenerationTimeoutError`）がアラームを鳴らす。
+
 ## 非取得項目
 
 | 非取得項目 | 理由 | 代替 |

@@ -62,3 +62,6 @@ knowledge/source-snapshots/
 knowledge/drafts/
 knowledge/validation/
 knowledge/queues/
+
+# Lambda のビルド成果物（Git に入れない）
+lambda/**/*.zip

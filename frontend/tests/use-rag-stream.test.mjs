@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import * as ragStream from '../src/lib/rag-stream.mjs';
+import * as chatSendError from '../src/lib/chat-send-error.mjs';
 
 // useRagStream（hooks/useRagStream.ts）と画面のつなぎを、React を使わずに確かめる（#255 レビュー ①〜④）。
 // TypeScript を変換して vm で動かし、react・axios・待ち時間を差し替える（chat-auth-expiry.test.mjs と同じやり方）。
@@ -58,7 +59,7 @@ function loadHook({
   const moduleObject = { exports: {} };
   const context = {
     module: moduleObject, exports: moduleObject.exports,
-    require: (name) => ({ react, axios, '@/lib/rag-stream.mjs': lib })[name],
+    require: (name) => ({ react, axios, '@/lib/rag-stream.mjs': lib, '@/lib/chat-send-error.mjs': chatSendError })[name],
     setTimeout: (fn, ms) => { if (ms >= 10000) slowTimers.push(fn); else setImmediate(fn); },
     crypto: globalThis.crypto, performance, requestAnimationFrame: (fn) => setImmediate(fn), cancelAnimationFrame() {},
     AbortController, Error,

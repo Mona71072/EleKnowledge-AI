@@ -7,6 +7,10 @@ import axios from 'axios';
 import { createJobPoller } from '../src/lib/research-polling.mjs';
 import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
 import { completedAnswerTexts, historyToMessages } from '../src/lib/chat-history.mjs';
+import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
+import { buildLoginPath, LOGIN_REASON_EXPIRED } from '../src/lib/login-redirect.mjs';
+
+const EXPIRED_LOGIN_PATH = '/login?next=%2Fchat&reason=expired';
 
 const source = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -29,6 +33,10 @@ function compile(expression, context) {
   return vm.runInNewContext(`(() => { ${outputText}\nreturn actual; })()`, context);
 }
 
+// 送信の前の字数の判定と、会話の一覧の失敗の印（この検査の 401 の経路では使わない）
+import { CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, chatSendErrorMessage, isChatQueryTooLong } from '../src/lib/chat-send-error.mjs';
+import { CHAT_PAGE_MESSAGES, chatLoadErrorMessage } from '../src/lib/chat-page-messages.mjs';
+
 function setup() {
   const events = { redirects: [], errors: [], stopped: 0, requests: 0 };
   const context = {
@@ -46,6 +54,7 @@ function setup() {
     userId: 'synthetic-user', readOnlySession: false, input: 'synthetic question',
     currentSession: null, isLawMode: false, selectedCategories: [], selectedModel: '',
     researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, historyToMessages, completedAnswerTexts,
+    sortMessagesByTime, buildLoginPath, LOGIN_REASON_EXPIRED,
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
     // ストリーミング（useRagStream）は既定オフ。この検査は同期の経路を見る
@@ -61,6 +70,9 @@ function setup() {
   context.issueRequestId = () => context.crypto.randomUUID();
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);
+  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {}, viewEpochRef: { current: 0 } });
+  // 失敗の文は決まった日本語の文にする（#278）
+  Object.assign(context, { RESEARCH_SEND_ERROR_MESSAGES, chatSendErrorMessage, CHAT_PAGE_MESSAGES, chatLoadErrorMessage });
   return { context, events };
 }
 
@@ -73,7 +85,7 @@ test('401 stops polling and redirects once; other failures do not redirect', () 
   const error = Object.assign(new Error('Authentication required'), { status: 401 });
   assert.equal(context.handleAuthenticationError(error), true);
   assert.equal(context.handleAuthenticationError({ isAxiosError: true, response: { status: 401 } }), true);
-  assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+  assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
   assert.match(events.errors[0], /もう一度ログイン/u);
   assert.equal(events.stopped, 2);
 });
@@ -108,7 +120,7 @@ for (const name of ['handleSendMessage', 'fetchSessions', 'fetchSessionMessages'
       };
       if (missingToken) context.fetchAuthSession = async () => ({});
       await compile(findVariable(name), context)('synthetic-session');
-      assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+      assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
       assert.equal(events.requests, missingToken ? 0 : 1);
     }
     }
@@ -134,7 +146,10 @@ test('29 秒の上限で切れた質問（504）は、エラーにせず読み�
     await compile(findVariable('handleSendMessage'), context)();
     // 同じ質問を送り直さない
     assert.equal(events.requests, 1);
-    assert.equal(events.errors.some((message) => /エラーが発生しました/u.test(message)), expectError, `${answerMode} ${status}`);
+    // 読み直しに回した時は文を出さない。ほかの失敗は決まった日本語の文を出す（本文の英語は出さない）
+    // 送信の始めに文を消す呼び出し（空文字）は数えない
+    assert.deepEqual(events.errors.filter(Boolean), expectError ? [chatSendErrorMessage(failure, { query: context.input })] : [], `${answerMode} ${status}`);
+    assert.equal(events.errors.some((message) => /timed out|エラーが発生しました/u.test(message)), false);
     // じっくり調べるの受付は 202 を返す別の API なので、読み直しに回さない
     assert.deepEqual(seen, answerMode === 'research' ? [] : [status]);
     // 読み直しは、送った要求の clientRequestId で照合する（質問の文面は渡さない）
@@ -201,7 +216,7 @@ test('progress 401 stops the real poller without rescheduling or reporting give-
   timers.delete(tickId);
   await tick();
   assert.equal(timers.size, 0);
-  assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+  assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
 });
 test('② 保存された回答を読み直している間（recovering）は、同じ会話で次の質問を送らない', async () => {
   for (const answerMode of ['normal', 'research']) {
@@ -323,7 +338,7 @@ test('続き 4: 読み直しからの読み込み直しの一時的な失敗（5
     const stillWanted = fromRecovery ? () => true : undefined; // 利用者が自分で開いた時は渡さない
     const result = await compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal', stillWanted);
     assert.equal(result, 'failed');
-    assert.deepEqual(events.errors, fromRecovery ? [] : ['メッセージ取得に失敗しました']);
+    assert.deepEqual(events.errors, fromRecovery ? [] : [CHAT_PAGE_MESSAGES.openFailed]);
   }
 });
 
@@ -335,7 +350,7 @@ test('続き 4: 読み直しからの読み込み直しでも、認証切れ（4
   };
   const result = await compile(findVariable('fetchSessionMessages'), context)('synthetic-session', 'normal', () => true);
   assert.equal(result, 'auth');
-  assert.deepEqual(events.redirects, ['/login?next=%2Fchat']);
+  assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
 });
 
 test('続き 5: 有効でなくなった読み込み直し（時間切れ・読み直しが終わった後に返った GET）は、setMessages を呼ばずに failed を返す', async () => {

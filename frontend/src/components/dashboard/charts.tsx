@@ -101,38 +101,6 @@ export function Legend({ items }: { items: { label: string; color: string; line?
   );
 }
 
-// ---------------------------------------------------------------- StatTile
-export function StatTile({
-  label,
-  value,
-  delta,
-  deltaLabel,
-  sublabel,
-}: {
-  label: string;
-  value: string;
-  delta?: number;
-  deltaLabel?: string;
-  sublabel?: string;
-}) {
-  const hasDelta = typeof delta === 'number' && delta !== 0;
-  const up = (delta ?? 0) > 0;
-  return (
-    <div className="rounded-lg border border-gray-200 bg-white p-4">
-      <div className="text-xs font-medium text-gray-500">{label}</div>
-      <div className="mt-1 flex items-baseline gap-2">
-        <span className="text-3xl font-bold text-gray-900 tabular-nums">{value}</span>
-        {hasDelta && (
-          <span className="text-sm font-semibold" style={{ color: up ? PALETTE.good : PALETTE.bad }}>
-            {up ? '▲' : '▼'} {deltaLabel ?? Math.abs(delta as number)}
-          </span>
-        )}
-      </div>
-      {sublabel && <div className="mt-0.5 text-xs text-gray-400">{sublabel}</div>}
-    </div>
-  );
-}
-
 // ---------------------------------------------------------------- helpers
 function roundedTopPath(x: number, y: number, w: number, h: number, r: number): string {
   if (h < r * 1.5) return `M${x},${y} h${w} v${h} h-${w} z`;
@@ -382,49 +350,6 @@ export function MsLines({
   );
 }
 
-// ---------------------------------------------------------------- RateLine (0-100%) — kept for compatibility
-export function RateLine({
-  data,
-  target = 0.85,
-  height = 160,
-}: {
-  data: { date: string; value: number }[];
-  target?: number;
-  height?: number;
-}) {
-  if (data.length === 0) return <EmptyChart />;
-  const w = 640;
-  const pad = { l: 36, r: 8, t: 8, b: 22 };
-  const innerW = w - pad.l - pad.r;
-  const innerH = height - pad.t - pad.b;
-  const x = (i: number) => pad.l + (data.length === 1 ? innerW / 2 : (innerW * i) / (data.length - 1));
-  const y = (v: number) => pad.t + innerH * (1 - Math.min(1, Math.max(0, v)));
-  const path = data.map((d, i) => `${i === 0 ? 'M' : 'L'} ${x(i)} ${y(d.value)}`).join(' ');
-  const targetY = y(target);
-  return (
-    <svg viewBox={`0 0 ${w} ${height}`} className="w-full" role="img" aria-label="率の推移">
-      {[0, 0.25, 0.5, 0.75, 1].map((t) => {
-        const gy = y(t);
-        return (
-          <g key={t}>
-            <line x1={pad.l} y1={gy} x2={w - pad.r} y2={gy} stroke={PALETTE.grid} strokeWidth={1} />
-            <text x={pad.l - 6} y={gy + 3} textAnchor="end" fontSize={10} fill={PALETTE.muted}>
-              {Math.round(t * 100)}%
-            </text>
-          </g>
-        );
-      })}
-      <line x1={pad.l} y1={targetY} x2={w - pad.r} y2={targetY} stroke={PALETTE.target} strokeWidth={1} strokeDasharray="4 3" />
-      <path d={path} fill="none" stroke={PALETTE.series1} strokeWidth={2} strokeLinejoin="round" />
-      {data.map((d, i) => (
-        <circle key={d.date} cx={x(i)} cy={y(d.value)} r={3} fill={PALETTE.series1}>
-          <title>{`${d.date}: ${Math.round(d.value * 100)}%`}</title>
-        </circle>
-      ))}
-    </svg>
-  );
-}
-
 // ---------------------------------------------------------------- DocRanking
 export function DocRanking({ data }: { data: { name: string; count: number }[] }) {
   if (data.length === 0) return <EmptyChart label="参照データがありません" />;
@@ -449,7 +374,7 @@ export function DocRanking({ data }: { data: { name: string; count: number }[] }
 }
 
 // ---------------------------------------------------------------- helpers
-export function EmptyChart({ label = 'データがありません' }: { label?: string }) {
+function EmptyChart({ label = 'データがありません' }: { label?: string }) {
   return <div className="h-40 flex items-center justify-center text-sm text-gray-400">{label}</div>;
 }
 

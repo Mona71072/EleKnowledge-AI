@@ -110,9 +110,17 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 4. どちらでもなければ 5XX アラームの有無を確認
 
 ### 5.2 回答が返らない・遅い
+
+> 最終検証: 2026-12-03 — 生成の時間切れの扱い（既定は期限なし）を app.py・telemetry.py・phase2-template.yaml・単体テスト（tests/unit/test_rag_generation_timeout.py・test_iam_function_permissions.py）と照合。未デプロイ（phase2 の SAM 反映後に有効）。実環境での発生は未確認
+
 1. `P1-rag-duration-max` / `P2-rag-duration-p90` の状態
 2. Bedrock メトリクス `InvocationLatency`（正常時 平均 9〜12 秒、Sonnet 5）
-3. 29 秒を超えると利用者には 504。連続するなら §7 の代替モデルへ切替
+3. 同期の回答（`POST /rag/query`）の生成（通常・法令・先輩チャット）は、読み取りの時間切れ（`BEDROCK_READ_TIMEOUT` 25 秒）や Bedrock の `ModelTimeoutException` になっても、同じ生成をやり直さない。回答は保存せず、Lambda は **503**（`error: GenerationTimeout`、「回答の作成に時間がかかりすぎたため、中断しました。…もう一度お試しください。」）を返す。`P1-rag-error-lines` が鳴る。先輩チャットの画面は、この失敗の後も同じ相談で続けて質問できる（ノウハウの準備がまだの 503 `KnowledgeUnavailable` とは分けて扱う）
+   - **既定は期限なし**（`GENERATION_DEADLINE_SECONDS` が未設定・0）。読み取りの期限は 25 秒のままで、検索などに時間を使っても短くしない。生成が 25 秒以内に返れば、受付から 29 秒を過ぎていても成功として保存する（利用者には API Gateway の 504 が返る。保存された回答は、会話を開き直すと読める。新しい会話の 1 問目だった時は、画面の一覧にまだその会話が無いので、ページを再読み込みしてから一覧で開く（保存が済む前に読み込むと一覧に出ないので、出なければ少し待ってもう一度読み込む）。画面が自動で読み直すのは PR #255 が入った後で、この直しには含まない）。時間切れが受付から 29 秒より前に起きれば利用者に 503 が届く。29 秒を過ぎてから起きた時は、利用者には先に 504 が返っており、回答は保存されないので、開き直しても見つからない。`P1-rag-api-5xx` はどちらでも鳴る（503 も 504 も API Gateway の 5XX）
+   - rag のログで `{"event":"generation_timeout"}` の行を探す。`cause` は `read_timeout`（読み取りの時間切れ）・`model_timeout`（Bedrock の `ModelTimeoutException`）・`no_time_left`（期限つきの時だけ。検索などで期限を使い切り、生成を呼ばなかった）。`deadlineSet` は期限つきかどうか。`readTimeoutSeconds` はその回の読み取りの期限（期限なしは 25。期限つきは期限までの残りから接続の期限 2 秒と余裕 0.5 秒を引いた整数秒で、上限 25）。同じ `requestId` の `rag_error` は `statusCode=503`・`stage=generate`・`errorCode=GenerationTimeoutError`
+   - スロットリング・一時的な 5xx・接続の失敗は、期限なしでは従来の SDK と同じ回数（最初を含め 5 回、`BEDROCK_MAX_ATTEMPTS`＋1）の中でやり直す。期限つきの時は、待った後の残りが `GENERATION_RETRY_MIN_REMAINING_SECONDS`（既定 10 秒）以上ある時だけ。やり直しは `generation_retry`、やめた時は `generation_retry_skipped`（`reason` は `throttle` / `transient`）。やり直しの行はエラー行のアラームを鳴らさない
+   - 期限つきにする時（時間切れの 503 を、なるべく 29 秒の前に返したい時）は、phase2 の SAM のパラメータ `GenerationDeadlineSeconds`（既定 0 = 期限なし。指定できるのは 0 か 3.5〜28.5）で指定する。生成の呼び出しがこの時刻（受付からの秒）までに戻るように、読み取りの期限を短くする。短くするのは「応答を待つ 1 回ごと」の上限で、生成が終わる時刻や、503 が利用者に届く時刻を保証するものではない（クライアントの用意に時間がかかった時・応答が間を空けて分かれて届いた時・生成の前の処理だけで期限を過ぎた時は、この時刻を過ぎる）。受付からの秒なので、検索など生成の前の処理の時間を含む。小さい値では生成を一度も呼べず、`no_time_left` の 503 になる（下限の 3.5 は設定として受け付ける最小で、実用の値ではない。指定するなら 26〜28.5）。指定する時は、どの環境でも、`sam deploy` の `--parameter-overrides` に、そのスタックの今のパラメータ（`aws cloudformation describe-stacks`）のうち環境・モデル・KB の設定をそのまま併記し、`RagLogicVersion` は §8 のとおり反映するソースの SHA を指定したうえで、`GenerationDeadlineSeconds=28` のように足す（共有 dev なら `Environment=dev ProjectName=EleKnowledge RagLogicVersion=<SHA> GenerationDeadlineSeconds=28` に、§8 の残りの値を併記）。変更セットで環境名と参照先が変わっていないことを確かめてから実行する（`Environment=dev` を本番のスタックに渡さない）。期限つきにすると、今は成功している遅い回答がエラーになる（共有 dev の 11/19 以降の 66 件で、29 秒の 504 は 7 件なのに、期限 26 秒では 25〜26 件、28.5 秒でも 16〜18 件が間に合わない）
+4. 生成の前の検索・保存が遅いなど、生成の時間切れ以外で 29 秒を超えた場合も、利用者には API Gateway の 504。連続するなら §7 の代替モデルへ切替
 
 ### 5.3 回答が空・変
 1. `/admin/failures` に not_found が増えていないか（KB 側の変化）
@@ -245,13 +253,15 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 ### 8.1 chatlogs 日別 GSI への移行（issue #130）
 
+> 最終検証: 2026-12-03 — 手順 2 の注意・手順 7（管理画面の一覧の切替と前提）を chat-management の実装・phase2 テンプレートと照合。共有 dev の GSI は 2026-12-03 作成済み・ACTIVE、実データで Scan と日 × 10 シャードの Query の一覧の一致を確認。phase2 は未配備
 > 最終検証: 2026-10-14 — 手順・コードとdevのテーブル定義・本文を取得しない件数/容量を照合。GSI未作成・未デプロイ。書込み・集計の統合検証は合成データ専用テーブルで行い、実データの移行は別途実施する。期限2026-10-23。
 
-目的: 集計の全件 Scan を廃止する。順序を守らないと、キーの無い行が集計から漏れる（欠損）。
+目的: 集計と管理画面の一覧（失敗・要望）の全件 Scan を廃止する。順序を守らないと、キーの無い行が集計から漏れる（欠損）。
 
 1. **GSI 追加（phase1 / `chatlogs-<env>`）**: `sam deploy --no-execute-changeset` で changeset を作り、`ChatLogsTable` が **Modify のみ**（Replace なし）で、追加される GSI が `metricDayShard-timestamp-index` の 1 つだけであることを確認してから execute する。CloudFormation は 1 回の更新で GSI を 1 つしか追加できない（AWS の仕様）。
    - 確認: `aws dynamodb describe-table --table-name chatlogs-<env>` で該当 GSI の `IndexStatus` が `ACTIVE` になるまで待つ（作成は非同期で、ACTIVE までは Query 結果が不完全）。
 2. **書込み側（phase2 / rag-function・chat-management）**: 新規行に `metricDay` / `metricDayShard` を付けるようになる。この時点で旧集計（Scan）は従来どおり動く。
+   - **注意**: 管理画面の一覧を Query にした版（手順 7。issue #130 の一覧の切替 PR 以降の phase2）は、書込み側と一覧の切替を同時に入れてしまう。手順 3・4 が済んでいない環境にこの版を入れると、キーの無い行が一覧から欠け、`incomplete` にも出ない。手順 1・3・4 が済んでいない環境の手順 2 には、一覧の切替より前の phase2 を使う。
    - 確認: 送信後に chatlogs の新しい行に `metricDayShard` が付いていること（本文は見ない）。
 3. **バックフィル（ローカル実行。Lambda には入れない）**:
    - `python scripts/ops/backfill_chatlogs_metric_day.py --table chatlogs-<env>`（dry-run。件数だけ出る）
@@ -261,12 +271,87 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 4. **照合**: `python scripts/ops/backfill_chatlogs_metric_day.py --table chatlogs-<env> --verify-days 3`。直近 3 日について、全件 Scan の数え上げと GSI 全シャードの Query 件数が一致すること（`match: true`）。不一致なら、書込み中の差かを見て再実行する。
 5. **集計の切替（announcements-monitoring）**: 集計コードと IAM（Scan 削除、Query 追加）を同じデプロイで出す。切替前に、直近 3 日の `overall` 行の値（`queries` / `feedbackGood` / `feedbackBad` / `notFound` など）を控える。切替後に `{"date": "YYYY-MM-DD"}` で 3 日を再集計し、chatlogs 由来の値が控えと一致することを確認する（CloudWatch 由来の値は時間帯で変わり得るので対象外）。
 6. **比較の記録**: 読取り容量（`chatlogs-<env>` の GSI `ConsumedReadCapacityUnits`）、`metrics-aggregator-<env>` の実行時間、スロットル（`P2-chatlogs-read-throttle`）を移行前後で比べ、issue #130 に一行残す。
+7. **管理画面の一覧の切替（phase2 / chat-management）**: 失敗一覧（`GET /chat/admin/failures`）と要望一覧（`GET /chat/admin/suggestions`）を、日別 GSI の「日 × 全シャード」の Query にしたコードと、`ChatLogsAccess` の IAM（テーブルの `dynamodb:Scan` を外し、`metricDayShard-timestamp-index` の Query を足す）を同じ phase2 のデプロイで出す。
+   - **前提（環境ごと）**: その環境で手順 1（GSI が ACTIVE）・手順 2（書込み側が入っていて、新しく書かれる行に日別キーが付くことを、RAG の回答と要望（`role=product_wish`）の両方で確かめてある）・手順 3（バックフィルが終わり、dry-run がすべて 0）・手順 4（照合が `match: true`）が済んでから、この版の phase2 を入れる。手順 2 の確認が無いと、バックフィルの後に書かれたキーの無い行が一覧から欠ける。キーの無い行は GSI に載らないため、済む前に入れると一覧から行が欠け、`incomplete` にも出ない。
+   - 環境ごとの状況: 共有 dev（`chatlogs-dev`）は 2026-12-03 に手順 1・3・4 が済み、同じ日に全 619 行（当日の行を含む）に日別キーがあることを Scan で確かめてある。手順 2 も同じ日に確かめた: 当日に書かれた RAG の回答の行（質問と回答）と要望の行（`role=product_wish`、14:53 JST の動作確認の 1 件）が、どちらも `metricDay`・`metricDayShard` つきで日別 GSI から読めた。確かめた行が書かれたのは 12/3 14:51〜14:53 JST で、最後のバックフィル（2026-11-23 11:24 JST）より後なので、キーは書込み側が付けたもの。ほかの環境（itai のスタック・将来の本番）は未確認。
+   - 配備の途中の数秒〜数十秒は、権限とコードの入る順のずれで、管理画面の一覧が 500 になることがある（管理者だけの画面。配備が終わってから開く）。
+   - 確認: `/admin/failures` を「昨日・7 日・30 日・全期間」で開き、件数が切替前と同じこと、注記が「日別 GSI を新しい日から日ごとに Query」になっていること、`chat-<env>` のログに AccessDenied が無いこと。
+   - 時間: 期間なし（保存期間 60 日＋削除待ちの余裕 7 日 = 68 日 × 10 シャード = 680 回）を 10 並列で読む。2026-12-03 の手元計測で 60 日分が約 4 秒（順番だと約 30 秒で API Gateway の 29 秒を超える）。
 
-ロールバック: 集計コードと IAM を旧版（Scan）に戻す。GSI と書込み側のキーは残してよい（旧コードは未使用の属性を無視する）。
+ロールバック: 集計コードと IAM を旧版（Scan）に戻す。GSI と書込み側のキーは残してよい（旧コードは未使用の属性を無視する）。管理画面の一覧を戻すときは、chat-management のコードと `ChatLogsAccess` の `dynamodb:Scan` を同じデプロイで戻す（コードだけ戻すと Scan が AccessDenied で 500 になる）。
 
 シャード数（`CHATLOGS_METRIC_SHARDS`、既定10）は書込み側（phase2）と集計側（announcements-monitoring）で必ず一致させ、移行後は固定する。このバックフィルは未設定行だけを更新するため、`--shards`を変えて再実行しても既存キーは再配置されない。シャード数変更には旧キーの再配置と読取り切替を含む別の移行計画が必要。
 
 統合検証は`python -m pytest tests/integration/test_chatlogs_metric_day.py -q`で合成データとDynamoDB互換エミュレーターを使う。実DynamoDBでの検証は運用者の`AWS_PROFILE`・`AWS_DEFAULT_REGION`を設定し、`RUN_AWS_DYNAMODB_INTEGRATION=1`を指定して同じテストを実行する。実行ごとの専用テーブルだけを作成・削除し、既存chatlogs・metricsには書き込まない。JST境界、既存行の移行、2つの書込み側、ページング、論理削除、集計値一致、再実行の冪等性を確認する。これは移行後の実データ照合の代わりではない。直近3日が空または少数の場合は、データのある日も照合対象に含める。
+
+### 8.2 デプロイ後: WAF の無いステージが無いことを確かめる
+
+> 最終検証: 2026-11-27 — この AWS アカウント（東京リージョン）の全 REST API のステージを実査（WAF の無い `Stage` ステージ 5 つを削除し、残り 0）。`OpenApiVersion` の効果は、SAM の変換結果（samtranslator 1.111.0）と AWS の SAM 文書で照合。点検のコマンドは、成功する場合を実環境で、取得に失敗する場合を存在しないプロファイルで実行して、最後の行の表示を確認。削除前の確認のブロックは、実環境で実行して値が返り「確認の照会は全部成功」と出ることと、値が空の時に AWS を呼ばずに「確認は失敗」と出ることを確認（削除の 1 行は、この節の形では未実行。値が空の時に AWS を呼ばずに止まることだけ確認）。直したテンプレートの AWS への配備は未実施
+
+API を含むスタック（phase1・phase2・phase3・announcements-monitoring）を配備した後に、配備と同じプロファイル・リージョンで次を流す（Git Bash か Linux のシェル）。
+
+```bash
+PROFILE="<配備に使ったプロファイル>"; REGION="ap-northeast-1"
+P="--profile ${PROFILE:?} --region ${REGION:?}"
+ok=1
+ids=$(aws apigateway get-rest-apis $P --query 'items[].id' --output text) || ok=0
+for api in $ids; do
+  aws apigateway get-stages --rest-api-id "$api" $P \
+    --query "item[?webAclArn==null].[\`$api\`,stageName]" --output text || ok=0
+done
+if [ "$ok" = 1 ] && [ -n "$ids" ]; then echo "取得は全部成功。上に何も出ていなければ、WAF の無いステージは 0"; else echo "取得に失敗した API がある。この結果では判定しない"; fi
+```
+
+- 最後の行が「取得は全部成功」で、その上に何も出ていなければよい。「取得に失敗」と出たら、認証（SSO の期限切れなど）を直してやり直す。何も出ないことだけでは判定しない
+- このコマンドは、そのリージョンの全 REST API を見る。このプロジェクト以外の API も出る。環境名（`dev` など）のステージが出た時は、WAF の関連付け（`security-waf-template.yaml`）が外れているので、関連付けを確かめる
+- `Stage` という名前のステージが出た時は、次の読み取りだけのコマンドで 3 つを確かめる。満たさない行（ほかのスタックの API、`Stage` 以外の名前）は消さず、持ち主に知らせる
+
+```bash
+# 読み取りだけ。ここでは何も消さない
+target="<出た行の API の ID>"; stack="<いま配備したスタック名>"; env="<環境名。dev など>"
+(
+  # `|| exit 1` は消さない。この形（かっこの後ろに ||）では set -e が効かないため
+  P="--profile ${PROFILE:?先に PROFILE を設定する} --region ${REGION:?先に REGION を設定する}"
+  : "${target:?先に target を設定する}" "${stack:?先に stack を設定する}" "${env:?先に env を設定する}"
+
+  # 1. API が、いま配備したスタックのものか（2 列目に、そのスタック名が出ること）
+  aws apigateway get-rest-api --rest-api-id "$target" $P \
+    --query '[name, tags."aws:cloudformation:stack-name"]' --output text || exit 1
+
+  # 2. スタックが持つステージ（環境名だけが出て、Stage が無いこと）
+  aws cloudformation list-stack-resources --stack-name "$stack" $P \
+    --query "StackResourceSummaries[?ResourceType=='AWS::ApiGateway::Stage'].PhysicalResourceId" --output text || exit 1
+
+  # 3. 直近 60 日の呼び出し数を、Stage と環境名のステージで並べて出す
+  name=$(aws apigateway get-rest-api --rest-api-id "$target" $P --query name --output text) || exit 1
+  for st in Stage "$env"; do
+    n=$(aws cloudwatch get-metric-statistics --namespace AWS/ApiGateway --metric-name Count \
+      --dimensions Name=ApiName,Value="$name" Name=Stage,Value="$st" \
+      --start-time "$(date -u -d '-60 days' +%Y-%m-%dT%H:%M:%SZ)" --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      --period 2592000 --statistics SampleCount $P --query 'sum(Datapoints[].SampleCount)' --output text) || exit 1
+    echo "$name / $st : $n"
+  done
+  echo "確認の照会は全部成功"
+) || echo "確認は失敗。この回の結果は使わない"
+```
+
+- 削除してよいのは、**3 つとも満たした時だけ**: ①2 列目がいま配備したスタック名 ②スタックのステージに `Stage` が無い ③`Stage` の呼び出し数が 0
+  - 呼び出しが 1 件も無いステージは、データ点が無いので 0 と出る。名前の指定が違っていても 0 と出るので、**環境名のステージの行に 0 より大きい数が出ていること**を、照会が正しく当たっている目印にする。環境名のステージも 0 の時や「取得に失敗」の時は、判定しない
+  - 最後の行が「確認の照会は全部成功」でない時（「確認は失敗」と出た時）は、判定しない
+- 3 つとも満たした時だけ、次を 1 行だけ流す。`target` が、上で確かめた API の ID のままであることを先に見る（`echo "$target"`）
+
+```bash
+aws apigateway delete-stage --rest-api-id "${target:?}" --stage-name Stage --profile "${PROFILE:?}" --region "${REGION:?}"
+```
+
+- 確認から削除までは、同じシェルで、`PROFILE`・`REGION`・`target` を変えずに続ける。途中でどれかを変えたら、確認からやり直す（確認した相手と、削除する相手がずれるため）
+- 値が空のまま（別のシェルで流した時など）だと、AWS を呼ばずに止まる。シェルの既定のアカウントを見て判断・削除しないためである
+  - 確認のブロックは、かっこの中の最初で `PROFILE`・`REGION`・`target`・`stack`・`env` を見る。どれかが空か、途中の照会が 1 つでも失敗すると、そこで全体が止まり、「確認は失敗」と出る
+  - 削除は 1 行で、`target`・`PROFILE`・`REGION` のどれかが空なら何も起きない
+- 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かない。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
+  - WAF 以外の守り（Cognito のオーソライザー、API のリソースポリシーによる送信元 IP の制限）が、このステージにどう効くかは API ごとに違う（例: phase1 の `/auth/login` にはオーソライザーが無い）。このステージで個別には確かめていないので、「認証があるから安全」とは扱わず、WAF が無いことだけで削除の対象にする
+- 新しい API を足す時: `AWS::Serverless::Api` を明示して `OpenApiVersion: '2.0'` を書き、Api イベントは必ず `RestApiId: !Ref <その API>` で指す（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・明示した API を指していない Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
+- 根拠: [AWS::Serverless::Api の OpenApiVersion](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-api.html)（「AWS SAM は既定で `Stage` というステージを作る。この値を設定すると作られない」）、[Api イベントの RestApiId](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-api.html)
 
 ### SAMのデプロイ用ローカル設定
 
@@ -309,6 +394,10 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 今回の台帳は空。仕組みの追加自体は脆弱性の使用許可ではなく、将来の実例外の登録にはAGENTS.mdとの整合と人の明示承認を別途確認する。例外中は修正済みと表示せず、修正版採用後に台帳から削除する。本番依存の監査は別途従来どおり実行する。
 
 2026-11-18 に初めての例外を登録した（[#224](https://github.com/yukiworkspace/EleKnowledge-AI/issues/224)）。修正版のない `picomatch` の GHSA-fc5q-39xc-vjpf（high）で、期限は 2026-12-18。`eslint-config-next` 経由の開発用の依存で、本番の依存監査には含まれない。同じ時に登録した `minimatch` の GHSA-g3hv-75wg-m249 は、typescript-eslint 8.73.0 と glob 14.0.6 で minimatch 11 系になり解消したため台帳から外した。picomatch は修正版が出たら依存を更新し、台帳から外す。
+
+> 最終検証: 2026-11-24 — GitHub の脆弱性情報（GHSA-fc5q-39xc-vjpf）と `npm run audit:all` の結果を照合
+
+2026-11-24 に picomatch の例外を台帳から外した。GHSA-fc5q-39xc-vjpf は 2026-11-18 に取り下げられており（GitHub の脆弱性情報の `withdrawn_at`）、`npm audit` は picomatch を検出しなくなった。依存の版は変えていない（picomatch は 4.0.7 のまま）。台帳は空で、`audit:all` は「未許可 0 件・期限付き例外 0 件」。例外を残したままにすると、期限（2026-12-18）を過ぎた日から、期限切れの記録として全 PR の監査が失敗する。
 
 ## 11. 変更履歴
 
