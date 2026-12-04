@@ -28,7 +28,7 @@ import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
-import { SEARCH_WAIT_NOTICE_AFTER_MS, searchWaitNotice } from '@/lib/search-wait-notice.mjs';
+import { useSearchWaitNotice } from '@/hooks/useSearchWaitNotice';
 import {
   availableResearchSources,
   normalizeResearchSources,
@@ -90,13 +90,6 @@ export default function ChatPage() {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  // 待ちが長いときだけ添える検索の案内（間があいた後の最初の検索は 20 秒ほどかかる）
-  const [searchWaitText, setSearchWaitText] = useState('');
-  useEffect(() => {
-    if (!loading) return;
-    const timer = setTimeout(() => setSearchWaitText(searchWaitNotice(SEARCH_WAIT_NOTICE_AFTER_MS)), SEARCH_WAIT_NOTICE_AFTER_MS);
-    return () => { clearTimeout(timer); setSearchWaitText(''); };
-  }, [loading]);
   const [error, setError] = useState('');
   const [userId, setUserId] = useState<string | null>(null);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
@@ -129,6 +122,7 @@ export default function ChatPage() {
   const [wishError, setWishError] = useState<string | null>(null);
   const isLawMode = ragMode === 'law';
   const researchModeAvailable = !isLawMode && RESEARCH_MODE_SETTING !== 'off';
+  const searchWait = useSearchWaitNotice({ loading, isLawMode, isResearch: answerMode === 'research' && researchModeAvailable });
   const researchIsRunning = researchJob?.status === 'queued' || researchJob?.status === 'running';
   // 表示中の告知（障害中・復旧・メンテナンスなど、チャット画面の帯に出すもの）
   const [notices, setNotices] = useState<Announcement[]>([]);
@@ -663,6 +657,7 @@ export default function ChatPage() {
       };
 
       setMessages(prev => [...prev, aiMessage]);
+      searchWait.recordAnswer(response.data.responseType); // 次の質問で、待ちの案内を出すかを決めるのに使う
 
       // 質問の文言から読み取った機種（2026-11-13 itai 決定）を、未選択のときだけ「機種」に入れる。
       // 2 問目以降の「それが〜」のように機種名のない質問でも絞り込みが続く。利用者は画面で外せる。
@@ -1044,7 +1039,7 @@ export default function ChatPage() {
                   }}
                 />
                 {/* Typing Indicator */}
-                {loading && <ChatTypingIndicator answerFirst={ANSWER_FIRST} notice={searchWaitText} />}
+                {loading && <ChatTypingIndicator answerFirst={ANSWER_FIRST} notice={searchWait.text} />}
                 <div ref={messagesEndRef} />
               </>
               </div>
