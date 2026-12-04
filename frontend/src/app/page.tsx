@@ -7,12 +7,15 @@ import { getCurrentUser, fetchUserAttributes, signOut } from 'aws-amplify/auth';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Loading } from '@/components/ui/Loading';
+import { ErrorMessage } from '@/components/ui/ErrorMessage';
 import { InfoModal, InfoModalPayload } from '@/components/ui/InfoModal';
 import { getUserInfo } from '@/lib/auth-helpers';
 import { getAnnouncements, Announcement } from '@/lib/announcements';
 import { AnnouncementsSection } from '@/components/announcements/AnnouncementsSection';
 import { MaintenanceBanner } from '@/components/announcements/MaintenanceBanner';
 import { AdminViewToggle } from '@/components/admin/AdminViewToggle';
+import { buildLoginPath } from '@/lib/login-redirect.mjs';
+import { isSignedOutError, PAGE_LOAD_FAILED_MESSAGE } from '@/lib/signed-out-error.mjs';
 
 const GUIDE_COLLAPSED_KEY = 'home:guideCollapsed';
 
@@ -33,6 +36,7 @@ export default function HomePage() {
   const router = useRouter();
   const [userAttributes, setUserAttributes] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [isDevBypass, setIsDevBypass] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
@@ -91,7 +95,9 @@ export default function HomePage() {
       const attributes = await fetchUserAttributes();
       setUserAttributes(attributes);
     } catch (err) {
-      router.push('/login');
+      // ログインが無い・切れた時だけログイン画面へ（ログイン画面はサインアウトする）。通信の失敗などはその場で案内する
+      if (isSignedOutError(err)) router.push(buildLoginPath(null));
+      else setLoadError(PAGE_LOAD_FAILED_MESSAGE);
     } finally {
       setLoading(false);
     }
@@ -128,6 +134,19 @@ export default function HomePage() {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <Loading size="lg" text="読み込み中..." />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4">
+        <div className="bg-white rounded-lg shadow-xl p-8 w-full max-w-[28rem] text-center">
+          <ErrorMessage message={loadError} variant="error" className="mb-6 text-left" />
+          <Button type="button" variant="primary" size="md" onClick={() => window.location.reload()} className="w-full">
+            再読み込み
+          </Button>
+        </div>
       </div>
     );
   }
