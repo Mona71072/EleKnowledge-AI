@@ -38,12 +38,11 @@ import { createJobPoller, type JobPoller, type ResearchJobStatus } from '@/lib/r
 import {
   BadFeedbackReasonId,
   FEEDBACK_COMMENT_MAX,
-  PRODUCT_WISH_TEXT_MAX,
-  submitProductWish,
 } from '@/lib/chat-failures';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
 import { useRagStream } from '@/hooks/useRagStream';
+import { useProductWish } from '@/hooks/useProductWish';
 
 interface ToastState {
   message: string;
@@ -114,13 +113,11 @@ export default function ChatPage() {
     () => router.push('/admin/knowledge/research'),
     () => setToast({ message: '調査候補を開けませんでした。もう一度お試しください。', variant: 'error' }),
   );
-  const [wishOpen, setWishOpen] = useState(false);
-  const [wishText, setWishText] = useState('');
-  // 要望の送信画面の題と説明（見つからない時の「この資料を入れてほしい」から開いたときは資料の依頼）
-  const [wishVariant, setWishVariant] = useState<'wish' | 'document_request'>('wish');
-  const [wishSubmitting, setWishSubmitting] = useState(false);
-  const [wishSent, setWishSent] = useState(false);
-  const [wishError, setWishError] = useState<string | null>(null);
+  // 要望の送信画面。状態と送信の処理は useProductWish が持つ
+  const {
+    wishOpen, wishText, wishVariant, wishSubmitting, wishSent, wishError,
+    setWishText, handleSubmitWish, openWishModal, closeWishModal,
+  } = useProductWish(currentSession, () => setToast({ message: '要望を送信しました。ありがとうございます。', variant: 'success' }));
   const isLawMode = ragMode === 'law';
   const researchModeAvailable = !isLawMode && RESEARCH_MODE_SETTING !== 'off';
   const researchIsRunning = researchJob?.status === 'queued' || researchJob?.status === 'running';
@@ -886,39 +883,6 @@ export default function ChatPage() {
     setPendingBadComment(existingComment || '');
   };
 
-  const handleSubmitWish = async () => {
-    const text = wishText.trim();
-    if (!text || wishSubmitting) return;
-    if (text.length > PRODUCT_WISH_TEXT_MAX) {
-      setWishError(`要望は ${PRODUCT_WISH_TEXT_MAX} 文字以内で入力してください`);
-      return;
-    }
-    setWishSubmitting(true);
-    setWishError(null);
-    try {
-      await submitProductWish(text, currentSession);
-      setWishText('');
-      setWishSent(true);
-      setToast({ message: '要望を送信しました。ありがとうございます。', variant: 'success' });
-      window.setTimeout(() => {
-        setWishOpen(false);
-        setWishSent(false);
-      }, 1800);
-    } catch (err) {
-      console.error('wish submit failed', err);
-      setWishError('要望の送信に失敗しました。もう一度お試しください。');
-    } finally {
-      setWishSubmitting(false);
-    }
-  };
-
-  const openWishModal = (variant: 'wish' | 'document_request' = 'wish') => {
-    setWishVariant(variant);
-    setWishError(null);
-    setWishSent(false);
-    setWishOpen(true);
-  };
-
   return (
     <div className={ANSWER_FIRST ? 'h-screen bg-ds-ground flex flex-col overflow-hidden' : 'h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex flex-col overflow-hidden'}>
       {/* 障害中・メンテナンスなどの帯（critical は閉じられない） */}
@@ -940,11 +904,7 @@ export default function ChatPage() {
         variant={wishVariant}
         onTextChange={setWishText}
         onSubmit={handleSubmitWish}
-        onClose={() => {
-          setWishOpen(false);
-          setWishError(null);
-          setWishSent(false);
-        }}
+        onClose={closeWishModal}
       />
 
       {toast && (
