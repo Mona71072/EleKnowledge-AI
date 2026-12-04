@@ -857,8 +857,10 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     # 共有 dev の KB（Y8CYI3385E）では、`in` も list 型の要素・string 型の両方に一致し、
     # listContains の orAll と同じ資料を返した（6 機種 × 3 問・上位 100 件）。
     # これは実機の挙動で API の保証ではないので、検索後の model_type_matches は残す。
-    # KB を切り替える時は同じ比較をやり直す。合わない KB は KB_PROFILE_JSON で
-    # listContains / equals を指定すれば、値ごとの orAll に戻る。
+    # 確かめたのは SAM テンプレートの既定の KB（Y8CYI3385E）だけ。別の KB を指定する
+    # スタックは、配備の前に同じ比較をやり直す。`in` が合わない KB は KB_PROFILE_JSON で
+    # listContains / equals を指定すれば値ごとの orAll に戻るが、その形は 8〜10 個で
+    # 上限を超える（Y8CYI3385E は断らなかった）。通ると確かめた KB でだけ使う。
     # 根拠: docs/rag-model-filter-mapping-2026-08-26.md §4 の 2026-12-04 の追記
     model_type = filters.get('modelType')
     if model_type:
