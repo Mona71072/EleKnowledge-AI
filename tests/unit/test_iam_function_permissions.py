@@ -175,15 +175,16 @@ def test_rag_and_chat_roles_are_separate_and_restrict_api_actions():
     assert any("${KnowledgeBaseSourcePrefix}*" in str(resource) for resource in rag_resources)
     assert all("/index/" not in str(resource) for resource in rag_resources)
 
+    # 管理画面の失敗・要望一覧は日別 GSI の Query（issue #130）。chatlogs の Scan は持たない
     assert chat_actions == {
-        "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"
+        "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"
     }
     assert not any(action.startswith("bedrock:") or action.startswith("s3:") or action.startswith("lambda:") for action in chat_actions)
     chat_statements = _policy_statements(_policies(template, chat_role))
-    table_arn = "ChatLogsTableArn"
     index_arn = "${TableArn}/index/userId-timestamp-index"
+    metric_index_arn = "${TableArn}/index/metricDayShard-timestamp-index"
     assert all(statement.get("Resource") != "*" for statement in chat_statements)
-    assert any("Scan" in str(statement.get("Action")) and table_arn in str(statement.get("Resource")) for statement in chat_statements)
+    assert all("Scan" not in str(statement.get("Action")) for statement in chat_statements)
     table_query = next(
         statement for statement in chat_statements
         if "dynamodb:Query" in statement.get("Action", [])
@@ -196,11 +197,16 @@ def test_rag_and_chat_roles_are_separate_and_restrict_api_actions():
         and index_arn in str(statement.get("Resource"))
     )
     assert set(table_query["Action"]) == {
-        "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query", "dynamodb:Scan"
+        "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:Query"
     }
     assert table_query["Resource"] == [{"Fn::ImportValue": "${ProjectName}-${Environment}-ChatLogsTableArn"}]
     assert index_arn in str(index_query["Resource"])
-    assert all(index_arn not in str(statement.get("Resource")) for statement in chat_statements if statement.get("Action") != ["dynamodb:Query"])
+    assert metric_index_arn in str(index_query["Resource"])
+    for arn in (index_arn, metric_index_arn):
+        assert all(arn not in str(statement.get("Resource")) for statement in chat_statements if statement.get("Action") != ["dynamodb:Query"])
+    # 一覧のシャード数は書込み側と同じ値を読む（chatlog_metric_keys が CHATLOGS_METRIC_SHARDS を見る）
+    chat_env = template["Resources"]["ChatManagementFunction"]["Properties"]["Environment"]["Variables"]
+    assert chat_env["CHATLOGS_METRIC_SHARDS"] == "10"
 
     rag_policy_names = {policy["PolicyName"] for policy in _policies(template, rag_role) if isinstance(policy, dict)}
     chat_policy_names = {policy["PolicyName"] for policy in _policies(template, chat_role) if isinstance(policy, dict)}
@@ -347,3 +353,41 @@ def test_glossary_read_is_limited_to_configured_object_and_current_account():
         "StringEquals": {"aws:ResourceAccount": "AWS::AccountId"}
     }
     assert "SSE-S3" in template["Parameters"]["GlossaryBucket"]["Description"]
+
+
+def test_rag_generation_deadline_parameter_defaults_to_no_deadline_and_matches_the_app():
+    """生成の期限は環境ごとに指定でき、既定は 0（期限なし）。受け付ける値は app.py の検査と同じ
+    （0 または下限〜上限）。Number の MinValue / MaxValue では穴のある範囲を表せないので AllowedPattern で拒む。"""
+    import ast
+
+    template = _template("phase2-template.yaml")
+    param = template["Parameters"]["GenerationDeadlineSeconds"]
+    assert param["Type"] == "String" and param["Default"] == "0"
+    env = template["Resources"]["RagFunction"]["Properties"]["Environment"]["Variables"]
+    assert env["GENERATION_DEADLINE_SECONDS"] == "GenerationDeadlineSeconds"
+
+    source = (ROOT / "lambda" / "rag" / "rag-function" / "app.py").read_text(encoding="utf-8")
+    values = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in {"SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS", "GENERATION_RETURN_MARGIN_SECONDS",
+                        "GENERATION_DEADLINE_MAX_SECONDS", "GENERATION_DEADLINE_MIN_SECONDS"}:
+                values[name] = eval(compile(ast.Expression(node.value), "app.py", "eval"), {}, dict(values))
+    low, high = values["GENERATION_DEADLINE_MIN_SECONDS"], values["GENERATION_DEADLINE_MAX_SECONDS"]
+    assert (low, high) == (3.5, 28.5)
+
+    pattern = re.compile(param["AllowedPattern"])
+    assert pattern.fullmatch(param["Default"])
+    samples = ["0", "0.0", "1", "2", "3", "3.4", "3.49", "3.5", "3.50", "3.51", "4", "9.9", "10", "19.99",
+               "20", "26", "27.9", "28", "28.0", "28.4", "28.49", "28.5", "28.50", "28.51", "28.6", "29",
+               "30", "100", "-1", "", "abc", "26.", ".5", "026"]
+    for raw in samples:
+        try:
+            value = float(raw)
+            expected = value == 0 or low <= value <= high
+        except ValueError:
+            expected = False
+        if raw in {"26.", ".5", "026"}:
+            expected = False  # 数としては読めても、テンプレートでは書き方を一つに絞る
+        assert bool(pattern.fullmatch(raw)) is expected, raw

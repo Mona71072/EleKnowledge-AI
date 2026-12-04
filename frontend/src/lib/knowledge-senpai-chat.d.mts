@@ -11,6 +11,8 @@ export type SenpaiChatLane = {
   status: SenpaiLaneStatus;
   answer?: ResearchAnswer;
   message?: string;
+  /** status が error の時だけ。サーバーが何も保存していない失敗で、同じ相談で続けて質問してよい。 */
+  retryable?: boolean;
 };
 
 export type SenpaiSynthesisState = {
@@ -58,6 +60,9 @@ export type SenpaiChatTurn = {
   /** The question that `supplement` answers. */
   supplementOf?: string;
 };
+
+/** 続けて質問できない相談か。やり直せる失敗（retryable）は止まったに数えない。 */
+export function isContinuationPaused(snapshot: SenpaiChatSnapshot, researchEnabled: boolean): boolean;
 
 export type SenpaiChatSnapshot = {
   conversationId?: string;

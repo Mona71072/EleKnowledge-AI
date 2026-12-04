@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { getUserInfo } from '@/lib/auth-helpers';
+import { readUserInfo } from '@/lib/auth-helpers';
 
-export type AdminGateState = 'loading' | 'ok' | 'denied';
+/** error: ログインの状態を確かめられなかった（通信の失敗など）。ログイン画面へは送らず、その場で案内する */
+export type AdminGateState = 'loading' | 'ok' | 'denied' | 'error';
 
 /**
  * Client-side admin gate. API routes must still enforce 403 server-side.
@@ -17,13 +18,18 @@ export function useAdminGate(): AdminGateState {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const info = await getUserInfo();
+      const result = await readUserInfo();
       if (cancelled) return;
-      if (!info) {
+      // 通信の失敗でログイン画面へ送ると、ログイン画面がサインアウトさせる。ログインが無い・切れた時だけ送る
+      if (result.status === 'failed') {
+        setState('error');
+        return;
+      }
+      if (result.status === 'signedOut') {
         router.replace('/login');
         return;
       }
-      setState(info.isAdmin ? 'ok' : 'denied');
+      setState(result.info.isAdmin ? 'ok' : 'denied');
     })();
     return () => {
       cancelled = true;

@@ -107,7 +107,7 @@ def main():
     service = Service(Store(directory / 'ledger.sqlite3'), LocalWork(Store(directory / 'work.sqlite3')),
                       LocalCanonical(Store(directory / 'canonical.sqlite3')), synthetic_policy(), enabled=True)
     server = HTTPServer(('127.0.0.1', args.port), make_handler(service, args.origin))
-    print(f'Synthetic I1 only: http://127.0.0.1:{args.port}; persistent local ledger ready.', flush=True)
+    print(f'Synthetic I1 only: http://127.0.0.1:{server.server_port}; persistent local ledger ready.', flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

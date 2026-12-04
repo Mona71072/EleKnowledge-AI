@@ -1,4 +1,5 @@
-import { getIdToken, authHeaders } from './auth-helpers';
+import { readIdToken } from './auth-helpers';
+import { requestApiJson } from './api-error-message.mjs';
 
 const CHAT_API_URL = process.env.NEXT_PUBLIC_CHAT_API_URL || '';
 
@@ -144,25 +145,9 @@ export function formatCategoryKey(key: string): string {
   return CATEGORY_LABELS[key] || key;
 }
 
-async function chatRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = await getIdToken();
-  const res = await fetch(`${CHAT_API_URL}${path}`, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...authHeaders(token), ...(init?.headers || {}) },
-  });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      message = data.message || data.error || message;
-    } catch {
-      /* ignore */
-    }
-    const err = new Error(message) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-  return res.json() as Promise<T>;
+/** 失敗した時は、利用者に出してよい日本語の文を持つ ApiRequestError を投げる（英語の本文は出さない） */
+function chatRequest<T>(path: string, what: string, init?: RequestInit): Promise<T> {
+  return requestApiJson<T>({ url: `${CHAT_API_URL}${path}`, init, what, readToken: readIdToken });
 }
 
 export interface FailuresQuery {
@@ -176,7 +161,7 @@ export async function getChatFailures(kind: FailureKind = 'all', limit = 50, que
   if (query.since) params.set('since', query.since);
   if (query.until) params.set('until', query.until);
   if (query.triage && query.triage !== 'all') params.set('triage', query.triage);
-  return chatRequest<FailuresResponse>(`/chat/admin/failures?${params.toString()}`);
+  return chatRequest<FailuresResponse>(`/chat/admin/failures?${params.toString()}`, '失敗の一覧を読み込めませんでした');
 }
 
 /** admin: 振り分けを保存（assistant / product_wish の行） */
@@ -187,6 +172,7 @@ export async function updateTriage(sessionId: string, messageId: string, input: 
   if (input.ref) body.ref = input.ref;
   const res = await chatRequest<{ triage: Triage }>(
     `/chat/admin/messages/${encodeURIComponent(sessionId)}/${encodeURIComponent(messageId)}/triage`,
+    '対応の状況を保存できませんでした',
     { method: 'PUT', body: JSON.stringify(body) },
   );
   return res.triage;
@@ -219,12 +205,12 @@ export async function submitProductWish(
 ): Promise<{ message: string; messageId: string; timestamp: string }> {
   const body: Record<string, string> = { text: text.trim() };
   if (sessionId) body.sessionId = sessionId;
-  return chatRequest(`/chat/suggestions`, { method: 'POST', body: JSON.stringify(body) });
+  return chatRequest(`/chat/suggestions`, '要望を送れませんでした', { method: 'POST', body: JSON.stringify(body) });
 }
 
 /** admin: 改善要望一覧 */
 export async function getAdminSuggestions(limit = 30): Promise<SuggestionsResponse> {
-  return chatRequest<SuggestionsResponse>(`/chat/admin/suggestions?limit=${limit}`);
+  return chatRequest<SuggestionsResponse>(`/chat/admin/suggestions?limit=${limit}`, '要望の一覧を読み込めませんでした');
 }
 
 /** golden_set.jsonl 1行分の候補（未ラベル）。工事番号等は人が一般化すること。 */

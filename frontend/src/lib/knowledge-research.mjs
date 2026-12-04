@@ -5,6 +5,18 @@ const MAX_TIMEOUT_MS = 120_000;
 const MAX_QUERY_LENGTH = 2_000;
 const RESPONSE_TYPES = new Set(['pages', 'clarify', 'not_found']);
 const KNOWHOW_NOT_READY_MESSAGE = 'ノウハウMarkdownの検索準備ができていません。管理者が取込設定を確認してください。';
+// SYNC: rag の app.py の GENERATION_TIMEOUT_RESPONSE の message と同じ文面（サーバーの本文はそのまま出さない）。
+const GENERATION_TIMEOUT_MESSAGE = '回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。';
+
+/** エラー応答の本文の `error`（文字列）を返す。読めなければ undefined。 */
+async function readErrorName(response) {
+  try {
+    const body = typeof response.json === 'function' ? await response.json() : undefined;
+    return body && typeof body === 'object' && typeof body.error === 'string' ? body.error : undefined;
+  } catch {
+    return undefined;
+  }
+}
 const KNOWHOW_SOURCE_IDS = Object.freeze({
   lists_item: 'list_item_id',
   onenote_page: 'onenote_id',
@@ -50,11 +62,15 @@ const RESPONSE_FIELDS = [
 
 /** A safe, user-facing error from the development research client. */
 export class KnowledgeResearchError extends Error {
-  /** @param {KnowledgeResearchErrorCode} code @param {string} message */
-  constructor(code, message) {
+  /**
+   * @param {KnowledgeResearchErrorCode} code @param {string} message
+   * @param {{ retryable?: boolean }} [options] retryable: サーバーが何も保存せずに失敗した（同じ会話で再送してよい）
+   */
+  constructor(code, message, options = {}) {
     super(message);
     this.name = 'KnowledgeResearchError';
     this.code = code;
+    this.retryable = options.retryable === true;
   }
 }
 
@@ -489,7 +505,17 @@ export async function queryKnowledgeSource({ baseUrl, getToken, fetchImpl = fetc
       }
       if (!response.ok) {
         if (response.status === 401) fail('auth', 'ログイン状態を確認できませんでした。再ログインしてください');
-        if (includeKnowhow === true && response.status === 503) fail('unavailable', KNOWHOW_NOT_READY_MESSAGE);
+        if (response.status === 503) {
+          // 503 は 2 種類ある: ノウハウの検索準備がまだ（KnowledgeUnavailable）と、回答の作成の時間切れ
+          // （GenerationTimeout。再送してよい）。本文が読めない 503 は従来どおり準備がまだとして扱う。
+          const errorName = await readErrorName(response);
+          if (errorName === 'GenerationTimeout') {
+            throw new KnowledgeResearchError('timeout', GENERATION_TIMEOUT_MESSAGE, { retryable: true });
+          }
+          if (includeKnowhow === true && (errorName === undefined || errorName === 'KnowledgeUnavailable')) {
+            fail('unavailable', KNOWHOW_NOT_READY_MESSAGE);
+          }
+        }
         if (response.status === 403) fail('unavailable', mode === 'law' ? '法令KBを現在利用できません' : '検索サービスを現在利用できません');
         if (response.status >= 500) fail('server', '検索サービスでエラーが発生しました。時間をおいてお試しください');
         fail('unavailable', '検索サービスを現在利用できません');
