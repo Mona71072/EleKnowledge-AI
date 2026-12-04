@@ -1,9 +1,9 @@
 'use client';
 
 import { useState } from 'react';
+import { announcementSeverityMeta } from '@/lib/announcement-display.mjs';
 import {
   Announcement,
-  SEVERITY_META,
   isMaintenanceActive,
   absoluteTime,
 } from '@/lib/announcements';
@@ -23,7 +23,7 @@ export function MaintenanceBanner({ announcements }: { announcements: Announceme
   return (
     <div className="space-y-px">
       {active.map((a) => {
-        const sev = SEVERITY_META[a.severity];
+        const sev = announcementSeverityMeta(a.severity);
         const canDismiss = a.severity !== 'critical';
         return (
           <div

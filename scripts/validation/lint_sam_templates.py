@@ -38,14 +38,6 @@ ALLOWLIST = {
         ("Resources", "CurrentLawsDataSource", "Properties", "DataSourceConfiguration", "ManagedKnowledgeBaseConnectorConfiguration"),
         "Additional properties are not allowed (",
     ),
-    # This template is explicitly documented as an old POC; do not mistake it
-    # for the active Phase 3 stack. Its Python 3.8 runtime is not deployable.
-    (
-        "infrastructure/sam/phase3-troubleshooting-small.yaml",
-        "E2533",
-        ("Resources", "TroubleshootingSmallOrchestratorFunction", "Properties", "Runtime"),
-        "Runtime 'python3.8' was deprecated",
-    ),
 }
 
 

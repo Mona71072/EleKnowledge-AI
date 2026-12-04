@@ -20,6 +20,3 @@ export const ALL_MODEL_TYPES: KbModelOption[] = KB_MODEL_TYPES.map(({ value, lab
   label,
   targets: [...targets],
 }));
-
-/** 互換: 6 項目のため ALL と同一 */
-export const POPULAR_MODEL_TYPES: KbModelOption[] = ALL_MODEL_TYPES;

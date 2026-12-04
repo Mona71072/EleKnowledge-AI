@@ -1,6 +1,6 @@
 import type { FormEvent, RefObject, UIEvent } from 'react';
 import type { SenpaiHistoryEntry } from '@/hooks/useSenpaiHistory';
-import type { SenpaiChatSnapshot, SenpaiChatTurn as Turn } from '@/lib/knowledge-senpai-chat.mjs';
+import { isContinuationPaused, type SenpaiChatSnapshot, type SenpaiChatTurn as Turn } from '@/lib/knowledge-senpai-chat.mjs';
 import type { FieldReport } from '@/lib/knowledge-senpai-field-report.mjs';
 import { EXAMPLE_QUESTIONS, clarifyOriginalTruncated, clarifySupplementLimit } from '@/lib/knowledge-senpai-research-view.mjs';
 import { SenpaiChatHeader } from './SenpaiChatHeader';
@@ -76,13 +76,8 @@ function EmptyState({ research, onPick }: { research: boolean; onPick: (value: s
   );
 }
 
-/** 続けて質問できない相談か（履歴が途中まで・機能オフの環境の調査相談・両方の検索が失敗）。 */
-export function isContinuationPaused(snapshot: SenpaiChatSnapshot, researchEnabled: boolean) {
-  const latestTurn = snapshot.turns.at(-1);
-  return snapshot.complete === false || (!researchEnabled && Boolean(latestTurn?.research))
-    || (!snapshot.running && Boolean(latestTurn) && !latestTurn!.research
-      && [latestTurn!.normal, latestTurn!.law].every((lane) => lane.status !== 'success'));
-}
+// 判定は node --test で確かめられるよう lib に置く（呼び出し側の import 先は変えない）。
+export { isContinuationPaused };
 
 /**
  * 先輩チャットの画面全体。状態・通信・コントローラは持たず、props だけで描画する

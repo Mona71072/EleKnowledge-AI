@@ -401,6 +401,9 @@ Resources:
         gyoumu012Usage: !Ref CostUsage
       Name: !Sub troubleshooting-api-${Environment}
       StageName: !Ref Environment
+      # SECURITY: SAM が WAF の付かない `Stage` ステージを余分に作らないための指定。
+      # 値は '2.0' のまま（定義の形式は Swagger 2.0 で変わらない）。消さないこと。
+      OpenApiVersion: '2.0'
       Auth:
         DefaultAuthorizer: CognitoAuthorizer
         Authorizers:

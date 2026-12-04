@@ -4,7 +4,7 @@ last-verified: 2026-09-09
 related-code: scripts/eval/run_model_bakeoff.py
 ---
 
-> 参考比較。issue #86 で Sonnet 5 採用を決定した後、jp.（国内推論）プロファルを持つ Sonnet 4.6 / Opus 4.8 を同じ 32 問・同じ検索結果で生成したもの。**決定の根拠ではなく、「遅い」の声が出たときの代替モデル選定の材料**として保存する。本編: [eval-2026-09-09-model-bakeoff.md](./eval-2026-09-09-model-bakeoff.md)
+> 参考比較。issue #86 で Sonnet 5 採用を決定した後、jp.（国内推論）プロファルを持つ Sonnet 4.6 / Opus 4.8 を同じ 32 問・同じ検索結果で生成したもの。**決定の根拠ではなく、「遅い」の声が出たときの代替モデル選定の材料**として保存する。本編: [eval-2026-09-09-model-bakeoff.md](../eval-2026-09-09-model-bakeoff.md)
 
 # RAG 生成モデル 切替前比較（2026-09-09 22:34）
 

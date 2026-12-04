@@ -268,10 +268,14 @@ related-code:
 | イベント | 内容 |
 |---|---|
 | `stage` | 段階の開始と完了。道具の呼び出しの要約（検索語、資料名、ページ） |
+| `context` | 質問から読み取った機種（`modelFromQuestion`）。検索より前 |
+| `sources` | 資料の一覧と前提（`pageCandidates`・`sourceDocuments`・`citations`・`assumptions`）。生成より前 |
 | `delta` | 回答本文の続き |
 | `citation` | 引用 1 件 |
 | `artifact` | 成果物。`{ "type": "checklist", "title", "status": "draft", "rows": [{ "item", "evidence": [n], "state": "grounded" \| "unknown" }] }` |
 | `done` / `error` | 終了 |
+
+`context` と `sources` は、通常モードの回答のストリーミング（[設計案](./design-2026-11-20-rag-streaming.md) 3 章。2026-11-20、`itai` 環境で試行）で足した。段階 5 のうち「ストリーミング」だけを、この設計案で先に扱う。
 
 成果物の確定は `POST /rag/artifacts/{id}/confirm` で記録する（誰が・いつ）。上限つきのループは固定手順をやめる変更なので、[2 モードの決定記録](./decisions-2026-09-24-rag-two-modes.md)の D6 を見直す共同決定が先に要る。
 
