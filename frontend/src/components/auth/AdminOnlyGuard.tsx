@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { Loading } from '@/components/ui/Loading';
 import { useAdminGate } from '@/hooks/useAdminGate';
+import { PageLoadError } from '@/components/ui/PageLoadError';
+import { PAGE_LOAD_FAILED_MESSAGE } from '@/lib/signed-out-error.mjs';
 
 interface AdminOnlyGuardProps {
   children: React.ReactNode;
@@ -33,6 +35,8 @@ export function AdminOnlyGuard({
       </div>
     );
   }
+
+  if (state === 'error') return <PageLoadError message={PAGE_LOAD_FAILED_MESSAGE} backHref={backHref} backLabel={backLabel} />;
 
   if (state === 'denied') {
     return (

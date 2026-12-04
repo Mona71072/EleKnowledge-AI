@@ -271,11 +271,6 @@
             "type": "related",
             "target": "model_abbreviation:AC-PB",
             "source": "knowledge/registry/APPLICABILITY-TAXONOMY.md"
-          },
-          {
-            "type": "related",
-            "target": "model_abbreviation:AC-CB",
-            "source": "knowledge/registry/APPLICABILITY-TAXONOMY.md"
           }
         ]
       },
@@ -309,11 +304,6 @@
           {
             "type": "related",
             "target": "control_method:VFGR",
-            "source": "knowledge/registry/APPLICABILITY-TAXONOMY.md"
-          },
-          {
-            "type": "related",
-            "target": "model_abbreviation:AC-PB",
             "source": "knowledge/registry/APPLICABILITY-TAXONOMY.md"
           },
           {
