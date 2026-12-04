@@ -63,13 +63,10 @@ test('聞き返しは検索しないので「前の検索した回答」に数�
 
 test('画面が条件と時間を見て案内を渡し、部品は読み上げにも届く形で出す', () => {
   const page = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
-  const hook = readFileSync(new URL('../src/hooks/useSearchWaitNotice.ts', import.meta.url), 'utf8');
   const part = readFileSync(new URL('../src/components/chat/ChatMessageBubble.tsx', import.meta.url), 'utf8');
-  assert.match(page, /useSearchWaitNotice\(\{ loading, isLawMode, isResearch: answerMode === 'research' \}\)/);
-  assert.match(page, /searchWait\.recordAnswer\(response\.data\.responseType\)/);
-  assert.match(page, /<ChatTypingIndicator answerFirst=\{ANSWER_FIRST\} notice=\{searchWait\.text\} \/>/);
-  assert.match(hook, /isSearchWaitNoticeTarget\(\{\s*isLawMode, lastSearchedAnswerAt: lastSearchedAnswerAtRef\.current/);
-  assert.match(hook, /if \(!loading \|\| isResearch\) return;/);
-  assert.match(hook, /isSearchedResponse\(responseType\)/);
+  assert.match(page, /isSearchWaitNoticeTarget\(\{\s*isLawMode, lastSearchedAnswerAt: lastSearchedAnswerAtRef\.current/);
+  assert.match(page, /isSearchedResponse\(response\.data\.responseType\)\) lastSearchedAnswerAtRef\.current = Date\.now\(\)/);
+  assert.match(page, /answerMode === 'research'\) return;/);
+  assert.match(page, /<ChatTypingIndicator answerFirst=\{ANSWER_FIRST\} notice=\{searchWaitText\} \/>/);
   assert.match(part, /role="status" aria-live="polite"[^>]*>\s*\{notice\}/);
 });
