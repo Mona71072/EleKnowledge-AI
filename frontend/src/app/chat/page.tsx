@@ -652,7 +652,12 @@ export default function ChatPage() {
       };
       
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
-      if (streamingAllowed && ragMode === 'normal' && await runStream(payload, token, userMessage.id) === 'handled') return;
+      if (streamingAllowed && ragMode === 'normal') {
+        const streamed = await runStream(payload, token, userMessage.id);
+        // 受け付けられずに終わった時は、同期の失敗と同じく質問を入力欄に戻す
+        if (streamed === 'rejected' && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
+        if (streamed !== 'fallback') return;
+      }
 
       const response = await axios.post(`${API_URL}/rag/query`, payload, {
         headers: {

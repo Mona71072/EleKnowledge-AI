@@ -169,7 +169,7 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       resumeResearchJob: async () => {},
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
-      streamingAllowed: false, runStream: async () => 'unhandled', detachStream() {},
+      streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await import('../src/lib/chat-message-order.mjs').then((m) => Object.assign(context, m));
@@ -223,7 +223,7 @@ test('送信の前: 字数の上限を超えた質問は送らずに案内し、
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false,
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
-      streamingAllowed: false, runStream: async () => 'unhandled', detachStream() {},
+      streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
@@ -260,7 +260,7 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
       viewEpochRef,
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
-      streamingAllowed: false, runStream: async () => 'unhandled', detachStream() {},
+      streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
@@ -277,5 +277,60 @@ test('じっくり調べるの受付の失敗の文: 次に何をすればよい
   for (const text of Object.values(RESEARCH_SEND_ERROR_MESSAGES)) {
     assertUserFacing(text);
     assert.match(text, /ください。$/u);
+  }
+});
+
+test('ストリーミングの失敗も、同期の送信と同じ文にする（サーバー・Gateway の英語の文を出さない）', async () => {
+  const { chatStreamHttpErrorMessage, chatStreamErrorEventMessage } = await import('../src/lib/chat-send-error.mjs');
+  assert.equal(chatStreamHttpErrorMessage(429, { message: 'Too Many Requests' }), CHAT_SEND_ERROR_MESSAGES.rateLimited);
+  assert.equal(chatStreamHttpErrorMessage(504, { message: 'Endpoint request timed out' }), CHAT_SEND_ERROR_MESSAGES.timeout);
+  assert.equal(chatStreamHttpErrorMessage(502, null), CHAT_SEND_ERROR_MESSAGES.serverError);
+  assert.equal(
+    chatStreamHttpErrorMessage(400, { error: 'ValidationError', message: 'Query must be at most 2000 characters' }),
+    CHAT_SEND_ERROR_MESSAGES.tooLong,
+  );
+  // 途中で届く error のイベント: サーバーが用意した日本語の文は通し、それ以外は固定の文にする
+  const prepared = '処理に失敗しました。時間をおいて再度お試しください。';
+  assert.equal(chatStreamErrorEventMessage({ error: 'InternalServerError', message: prepared }), prepared);
+  assert.equal(chatStreamErrorEventMessage({ message: 'Unknown error' }), CHAT_SEND_ERROR_MESSAGES.serverError);
+  assert.equal(chatStreamErrorEventMessage(null), CHAT_SEND_ERROR_MESSAGES.serverError);
+
+  const hook = readFileSync(new URL('../src/hooks/useRagStream.ts', import.meta.url), 'utf8');
+  assert.equal(hook.includes('エラーが発生しました:'), false, '本文の英語をそのまま出す形を残さない');
+  assert.match(hook, /setError\(chatStreamHttpErrorMessage\(outcome\.status, outcome\.body/);
+  assert.match(hook, /setError\(chatStreamErrorEventMessage\(state\.error\)\)/);
+});
+
+test('ストリーミングが受け付けられずに終わったら質問を入力欄に戻し、届いた後の終わり方では戻さない', async () => {
+  for (const [result, switched, expectedInput, expectedPosts] of [
+    ['rejected', false, '盤の据付の基準は？', 0],
+    ['rejected', true, '', 0],
+    ['handled', false, '', 0],
+  ]) {
+    let input = '';
+    let posts = 0;
+    const viewEpochRef = { current: 0 };
+    const context = {
+      Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { posts += 1; return { data: {} }; }, get: async () => ({ data: {} }) },
+      crypto: { randomUUID: () => 'synthetic-request' }, console: { error() {} }, document: { visibilityState: 'visible' },
+      researchPollerRef: { current: { stopAll() {} } }, pendingResearchRequestRef: { current: null },
+      setError() {}, setInput: (value) => { input = typeof value === 'function' ? value(input) : value; },
+      setLoading() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {}, setMessages() {},
+      textareaRef: { current: null }, ragMode: 'normal', answerMode: 'normal', researchModeAvailable: true,
+      loading: false, researchIsRunning: false, userId: 'synthetic-user', readOnlySession: false, isLoadingSessions: false,
+      input: '盤の据付の基準は？', currentSession: 'synthetic-session', isLawMode: false,
+      selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
+      RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
+      getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
+      viewEpochRef, detachStream() {},
+      // 届いた順に出す処理（#250）が有効で、応答を待つ間に会話を切り替えることがある
+      streamingAllowed: true, runStream: async () => { if (switched) viewEpochRef.current += 1; return result; },
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+    };
+    await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
+    await compile(findVariable(chatAst, 'handleSendMessage'), context)();
+    // 送信した時点で入力欄は空になる。戻すのは、受け付けられなかった時で、会話を切り替えていない時だけ
+    assert.equal(input, expectedInput, `${result} switched=${switched}`);
+    assert.equal(posts, expectedPosts, '同期ではやり直さない');
   }
 });

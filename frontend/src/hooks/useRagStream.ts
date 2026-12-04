@@ -7,6 +7,7 @@ import {
   initialStreamState, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped, markUnconfirmed,
   readRagStream, reduceStreamEvent, streamMessagePatch,
 } from '@/lib/rag-stream.mjs';
+import { chatStreamErrorEventMessage, chatStreamHttpErrorMessage } from '@/lib/chat-send-error.mjs';
 
 // 途切れた回答を履歴から読み直す間隔と回数（2 秒おきに最大 60 秒）
 const RECOVERY_INTERVAL_MS = 2000;
@@ -90,7 +91,7 @@ export function useRagStream(options: RagStreamOptions) {
    */
   const runStream = async (
     payload: object, token: string, userMessageId: string,
-  ): Promise<'handled' | 'fallback'> => {
+  ): Promise<'handled' | 'fallback' | 'rejected'> => {
     const { setMessages, currentSession } = options;
     const localId = `stream-${crypto.randomUUID()}`;
     const controller = new AbortController();
@@ -161,12 +162,14 @@ export function useRagStream(options: RagStreamOptions) {
         if (options.handleAuthenticationError(Object.assign(new Error('stream'), { status: outcome.status }))) {
           return 'handled';
         }
-        options.setError(`エラーが発生しました: ${outcome.body?.message || outcome.status}`);
-        return 'handled';
+        // 同期の送信と同じ文にする（サーバー・Gateway の英語の文は出さない）。受け付けられていないので、
+        // 呼び出し側は質問を入力欄に戻してよい
+        options.setError(chatStreamHttpErrorMessage(outcome.status, outcome.body, (payload as { query?: string }).query));
+        return 'rejected';
       }
       if (outcome.outcome === 'error') {
         removePlaceholder();
-        options.setError(`エラーが発生しました: ${state.error?.message || 'Unknown error'}`);
+        options.setError(chatStreamErrorEventMessage(state.error));
         return 'handled';
       }
       if (outcome.outcome === 'done') {
