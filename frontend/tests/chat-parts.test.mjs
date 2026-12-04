@@ -104,7 +104,7 @@ test('チャット画面: オンの背景は bg-ds-ground、部品には切り�
   for (const name of ['ChatHeader', 'ChatSidebar', 'ChatEmptyState', 'ChatMessageBubble', 'ChatResearchStatus', 'ChatComposer', 'ProductWishModal']) {
     assert.match(page, new RegExp(`<${name}[^>]*?answerFirst=\\{ANSWER_FIRST\\}`), name);
   }
-  assert.match(page, /<ChatTypingIndicator answerFirst=\{ANSWER_FIRST\} notice=\{searchWaitText\} \/>/);
+  assert.match(page, /<ChatTypingIndicator answerFirst=\{ANSWER_FIRST\} notice=\{searchWait\.text\} \/>/);
   assert.match(page, /<ChatErrorBar answerFirst=\{ANSWER_FIRST\}/);
 });
 

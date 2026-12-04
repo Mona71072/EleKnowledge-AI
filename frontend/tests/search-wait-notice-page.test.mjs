@@ -3,99 +3,118 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import {
-  SEARCH_IDLE_BEFORE_NOTICE_MS, isSharedKbSearchAnswer, shouldOfferSearchWaitNotice,
-} from '../src/lib/search-wait-notice.mjs';
+import * as noticeLib from '../src/lib/search-wait-notice.mjs';
 
-// 画面の送信処理（handleSendMessage）を切り出して動かし、質問ごとに「待ちの案内を出してよいか」が
-// どう決まるかを確かめる。API は合成の応答を返す。
-const source = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
-const ast = ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const { SEARCH_IDLE_BEFORE_NOTICE_MS, SEARCH_WAIT_NOTICE_AFTER_MS, SEARCH_WAIT_NOTICE_TEXT } = noticeLib;
 
-function findVariable(name) {
-  let found;
-  function visit(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name) found = node.initializer.getText(ast);
-    ts.forEachChild(node, visit);
-  }
-  visit(ast);
-  assert.ok(found, `${name} must exist in the chat page`);
-  return found;
-}
-
-function compile(expression, context) {
-  const { outputText } = ts.transpileModule(`const actual = ${expression};`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+// 案内を出すかを決める hook（useSearchWaitNotice）を、React の代わりの小さな土台で実際に動かす。
+// 画面の描画のたびに hook が呼ばれ、待ち状態（loading）が変わると効果（useEffect）が動く、という流れだけを再現する。
+function mountHook() {
+  const source = readFileSync(new URL('../src/hooks/useSearchWaitNotice.ts', import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   });
-  return vm.runInNewContext(`(() => { ${outputText}\nreturn actual; })()`, context);
-}
-
-function setup() {
-  const state = { now: 1_800_000_000_000, responseType: 'pages', offers: [] };
+  const state = { now: 1_800_000_000_000 };
+  const timers = new Map();
+  let timerId = 0;
+  const slots = [];
+  let cursor = 0;
+  const react = {
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = initial;
+      return [slots[index], (value) => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }];
+    },
+    useRef(initial) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = { current: initial };
+      return slots[index];
+    },
+    useEffect(effect, deps) {
+      const index = cursor++;
+      const previous = slots[index];
+      if (previous && deps.every((dep, n) => dep === previous.deps[n])) return;
+      if (previous && typeof previous.cleanup === 'function') previous.cleanup();
+      slots[index] = { deps, cleanup: effect() };
+    },
+  };
   class FakeDate extends Date {
-    constructor() { super(state.now); }
     static now() { return state.now; }
   }
-  const context = {
-    Error, Date: FakeDate, console: { error() {} },
-    crypto: { randomUUID: () => 'synthetic-request' },
-    axios: {
-      // 回答を待っている間に、タイマーの効果が見る値を控える
-      post: async () => {
-        state.offers.push(context.offerSearchWaitNoticeRef.current);
-        return { data: { content: 'synthetic answer', responseType: state.responseType, aiMessageId: 'synthetic-ai' } };
-      },
-    },
-    lastSearchAnswerAtRef: { current: null }, offerSearchWaitNoticeRef: { current: false },
-    isSharedKbSearchAnswer, shouldOfferSearchWaitNotice,
-    pendingResearchRequestRef: { current: null }, textareaRef: { current: null },
-    setError() {}, setLoading() {}, setMessages() {}, setInput() {},
-    setStreamingMessageId() {}, setStreamingMessages() {},
-    setSelectedModel() {}, setModelPickedFromQuestion() {}, setCurrentSession() {},
-    modelFromQuestionToSelect: () => null,
-    fetchSessions: async () => {}, fetchSessionMessages: async () => {},
-    handleAuthenticationError: () => false,
-    getAuthToken: async () => 'synthetic-token',
-    ragMode: 'normal', answerMode: 'normal', researchModeAvailable: true,
-    loading: false, researchIsRunning: false, readOnlySession: false,
-    userId: 'synthetic-user', input: 'synthetic question', currentSession: 'synthetic-session',
-    isLawMode: false, selectedCategories: [], selectedModel: '',
-    API_URL: 'https://rag.invalid', RESEARCH_API_URL: 'https://research.invalid',
+  const moduleObject = { exports: {} };
+  vm.runInNewContext(outputText, {
+    module: moduleObject, exports: moduleObject.exports, Date: FakeDate,
+    require: (name) => (name === 'react' ? react : noticeLib),
+    setTimeout: (fn, ms) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; },
+    clearTimeout: (id) => { timers.delete(id); },
+  });
+  let props = { loading: false, isLawMode: false, isResearch: false };
+  let current = null;
+  const render = (next = {}) => {
+    props = { ...props, ...next };
+    cursor = 0;
+    current = moduleObject.exports.useSearchWaitNotice(props);
+    return current;
   };
-  const send = () => compile(findVariable('handleSendMessage'), context)();
-  return { context, state, send };
+  render();
+  return {
+    state, timers, render,
+    /** 質問を送る（待ちが始まる）。置かれたタイマーの数を返す */
+    send(next = {}) { render({ ...next, loading: true }); return timers.size; },
+    /** 回答が返る（種類を伝えてから、待ちが終わる） */
+    answer(responseType) { current.recordAnswer(responseType); render({ loading: false }); },
+    /** 置かれたタイマーを時間切れにして、描画し直す */
+    fire() { for (const [id, timer] of [...timers]) { timers.delete(id); timer.fn(); } return render().text; },
+  };
 }
 
-test('開いて最初の質問は出してよく、回答が返った直後の質問は出さず、10 分あいたらまた出してよい', async () => {
-  const { state, send } = setup();
-  await send();
-  state.now += 60_000;
-  await send();
-  state.now += SEARCH_IDLE_BEFORE_NOTICE_MS;
-  await send();
-  assert.deepEqual(state.offers, [true, false, true]);
+test('開いて最初の質問は、6 秒を超えたら案内を出し、回答が返ったら消す', () => {
+  const hook = mountHook();
+  assert.equal(hook.send(), 1);
+  assert.equal([...hook.timers.values()][0].ms, SEARCH_WAIT_NOTICE_AFTER_MS);
+  assert.equal(hook.render().text, '', '6 秒たつまでは出さない');
+  assert.equal(hook.fire(), SEARCH_WAIT_NOTICE_TEXT);
+  hook.answer('pages');
+  assert.equal(hook.render().text, '');
 });
 
-test('聞き返しの回答は検索をしていないので、次の質問でも出してよいまま', async () => {
-  const { state, send } = setup();
-  state.responseType = 'clarify';
-  await send();
-  state.now += 60_000;
-  state.responseType = 'pages';
-  await send();
-  state.now += 60_000;
-  await send();
-  assert.deepEqual(state.offers, [true, true, false]);
+test('回答が返った直後の質問では出さず、10 分あいたらまた出す', () => {
+  const hook = mountHook();
+  hook.send();
+  hook.answer('pages');
+  hook.state.now += 60_000;
+  assert.equal(hook.send(), 0, '1 分後の質問ではタイマーを置かない');
+  hook.answer('pages');
+  hook.state.now += SEARCH_IDLE_BEFORE_NOTICE_MS;
+  assert.equal(hook.send(), 1, '10 分あいた後の質問ではタイマーを置く');
 });
 
-test('法令モードでは出さず、法令の回答は共有のナレッジベースの検索に数えない', async () => {
-  const { context, state, send } = setup();
-  context.isLawMode = true;
-  context.ragMode = 'law';
-  await send();
-  state.now += 60_000;
-  context.isLawMode = false;
-  context.ragMode = 'normal';
-  await send();
-  assert.deepEqual(state.offers, [false, true]);
+test('聞き返しの回答は検索をしていないので、次の質問でも出してよいまま', () => {
+  const hook = mountHook();
+  hook.send();
+  hook.answer('clarify');
+  hook.state.now += 60_000;
+  assert.equal(hook.send(), 1);
+  hook.answer('not_found');
+  hook.state.now += 60_000;
+  assert.equal(hook.send(), 0, '見つからなかった回答も検索はしている');
+});
+
+test('法令モードとじっくり調査の受付では出さず、法令の回答は共有のナレッジベースの検索に数えない', () => {
+  const law = mountHook();
+  assert.equal(law.send({ isLawMode: true }), 0);
+  law.answer(undefined);
+  law.state.now += 60_000;
+  assert.equal(law.send({ isLawMode: false }), 1, '法令の回答の 1 分後でも、通常モードの最初の質問では出してよい');
+
+  const research = mountHook();
+  assert.equal(research.send({ isResearch: true }), 0);
+});
+
+test('回答が返る前に待ちが終わったら（失敗など）、タイマーを片付ける', () => {
+  const hook = mountHook();
+  assert.equal(hook.send(), 1);
+  hook.render({ loading: false });
+  assert.equal(hook.timers.size, 0);
+  assert.equal(hook.render().text, '');
 });

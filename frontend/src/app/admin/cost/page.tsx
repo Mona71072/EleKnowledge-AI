@@ -82,7 +82,7 @@ export default function CostPage() {
         <span className="text-gray-400">出所で機械的に決まる。費用対効果の分母は「実額・確定」だけ</span>
       </div>
 
-      {error && <div className="mb-4 rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800">データを読み込めませんでした：{error}</div>}
+      {error && <div className="mb-4 rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800">{error}</div>}
 
       {loading && !data ? (
         <div className="p-12 flex justify-center">

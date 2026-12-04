@@ -91,7 +91,9 @@ export type ResearchAnswer = {
 
 export class KnowledgeResearchError extends Error {
   readonly code: KnowledgeResearchErrorCode;
-  constructor(code: KnowledgeResearchErrorCode, message: string);
+  /** サーバーが何も保存せずに失敗した（同じ会話で再送してよい）。 */
+  readonly retryable: boolean;
+  constructor(code: KnowledgeResearchErrorCode, message: string, options?: { retryable?: boolean });
 }
 
 export function normalizeStoredResearchAnswer(options: {

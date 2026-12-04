@@ -79,18 +79,21 @@ test('案内の文は、検索中と言い切らない', () => {
   assert.match(SEARCH_WAIT_NOTICE_TEXT, /^回答を準備しています。/);
 });
 
-test('画面は、送信の時点で案内を出してよいかを決め、検索した回答が返った時刻を覚える', () => {
+test('画面は案内の処理を hook に任せ、回答が返った時に種類を伝える', () => {
   const page = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
-  // 待ち状態を立てる前に決める（タイマーの効果は、待ち状態が立った後に動く）
-  assert.match(page, /offerSearchWaitNoticeRef\.current = shouldOfferSearchWaitNotice\(\{[\s\S]*?\}\);\s*setLoading\(true\);/);
-  assert.match(page, /if \(!loading \|\| !offerSearchWaitNoticeRef\.current\) return;/);
-  assert.match(page, /if \(isSharedKbSearchAnswer\(\{ isLawMode, responseType: response\.data\.responseType \}\)\) \{\s*lastSearchAnswerAtRef\.current = Date\.now\(\);/);
+  const hook = readFileSync(new URL('../src/hooks/useSearchWaitNotice.ts', import.meta.url), 'utf8');
+  assert.match(page, /const searchWait = useSearchWaitNotice\(\{ loading, isLawMode, isResearch: answerMode === 'research' && researchModeAvailable \}\);/);
+  assert.match(page, /searchWait\.recordAnswer\(response\.data\.responseType\);/);
+  // 待ちが始まった時点で決め、出してよい時だけタイマーを置く
+  assert.match(hook, /shouldOfferSearchWaitNotice\(\{\s*isLawMode, isResearch, lastSearchAnswerAt: lastSearchAnswerAtRef\.current, now: Date\.now\(\),\s*\}\)/);
+  assert.match(hook, /if \(isSharedKbSearchAnswer\(\{ isLawMode, responseType \}\)\) lastSearchAnswerAtRef\.current = Date\.now\(\);/);
 });
 
 test('画面が待ちの時間を数えて案内を渡し、部品は読み上げにも届く形で出す', () => {
   const page = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
   const part = readFileSync(new URL('../src/components/chat/ChatMessageBubble.tsx', import.meta.url), 'utf8');
-  assert.match(page, /searchWaitNotice\(SEARCH_WAIT_NOTICE_AFTER_MS\)/);
-  assert.match(page, /<ChatTypingIndicator answerFirst=\{ANSWER_FIRST\} notice=\{searchWaitText\} \/>/);
+  const hook = readFileSync(new URL('../src/hooks/useSearchWaitNotice.ts', import.meta.url), 'utf8');
+  assert.match(hook, /searchWaitNotice\(SEARCH_WAIT_NOTICE_AFTER_MS\)/);
+  assert.match(page, /<ChatTypingIndicator answerFirst=\{ANSWER_FIRST\} notice=\{searchWait\.text\} \/>/);
   assert.match(part, /role="status" aria-live="polite"[^>]*>\s*\{notice\}/);
 });

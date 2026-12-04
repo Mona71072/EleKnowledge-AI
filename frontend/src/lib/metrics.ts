@@ -1,4 +1,5 @@
-import { getIdToken, authHeaders } from './auth-helpers';
+import { readIdToken } from './auth-helpers';
+import { requestApiJson } from './api-error-message.mjs';
 
 const API_URL = process.env.NEXT_PUBLIC_APP_API_URL || '';
 
@@ -111,33 +112,18 @@ export interface CostResponse {
   projection: { queriesPerDay: number; monthlyUsd: number | null }[];
 }
 
-async function request<T>(path: string): Promise<T> {
-  const token = await getIdToken();
-  const res = await fetch(`${API_URL}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...authHeaders(token) },
-  });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      message = data.message || data.error || message;
-    } catch {
-      /* ignore */
-    }
-    const err = new Error(message) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-  return res.json() as Promise<T>;
+/** 失敗した時は、利用者に出してよい日本語の文を持つ ApiRequestError を投げる（英語の本文は出さない） */
+function request<T>(path: string, what: string): Promise<T> {
+  return requestApiJson<T>({ url: `${API_URL}${path}`, what, readToken: readIdToken });
 }
 
 export function getDashboard(trend: TrendDays = 14): Promise<DashboardResponse> {
-  return request<DashboardResponse>(`/admin/metrics/dashboard?trend=${trend}`);
+  return request<DashboardResponse>(`/admin/metrics/dashboard?trend=${trend}`, 'ダッシュボードのデータを読み込めませんでした');
 }
 
 export function getCost(month?: string): Promise<CostResponse> {
   const qs = month ? `?month=${encodeURIComponent(month)}` : '';
-  return request<CostResponse>(`/admin/metrics/cost${qs}`);
+  return request<CostResponse>(`/admin/metrics/cost${qs}`, '費用のデータを読み込めませんでした');
 }
 
 // Status palette (fixed, theme-independent) — mirrors dataviz status ramp.
