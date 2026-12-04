@@ -1,6 +1,7 @@
 import { Tag } from '@/components/ui/Tag';
 import type { ResearchJobStatus } from '@/lib/research-polling.mjs';
 import type { AnswerMode, ResearchQuota } from '@/types/chat';
+import { RESEARCH_STATUS_MESSAGES } from '@/lib/chat-page-messages.mjs';
 
 interface ChatResearchStatusProps {
   /** 回答を先に出す表示（NEXT_PUBLIC_ANSWER_FIRST=on）のとき true */
@@ -77,15 +78,15 @@ export function ChatResearchStatus({
                         </p>
                       ) : researchJob.status === 'failed' && researchJob.error?.code === 'DispatchTimeout' ? (
                         <p className={statusTextClass}>
-                          混み合っていて開始できませんでした。回数は消費していません。
+                          {RESEARCH_STATUS_MESSAGES.dispatchTimeout}
                         </p>
                       ) : researchJob.status === 'unavailable' ? (
                         <p className={statusTextClass}>
-                          結果を確認できませんでした。チャット履歴に回答が保存されている場合があります。
+                          {RESEARCH_STATUS_MESSAGES.unavailable}
                         </p>
                       ) : (
                         <p className={statusTextClass}>
-                          調査を完了できませんでした。通常モードで質問を続けられます。
+                          {RESEARCH_STATUS_MESSAGES.failed}
                         </p>
                       )}
                       {researchRateLimited && researchIsRunning && (
