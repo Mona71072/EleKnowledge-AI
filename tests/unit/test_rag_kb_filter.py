@@ -1,9 +1,10 @@
-"""Unit tests for RAG build_kb_filter (category + model_type listContains) and
+"""Unit tests for RAG build_kb_filter (category + model_type `in`) and
 model_type post-filters (element exact match / handled-model scope).
 
 fixture は実データ型8種（2026-08-26 全数実測 PR #55）:
   "AXIEZ" / ["AXIEZ"] / 多値list / "*" / ["*"] / "general" / ["general"] / カンマ連結文字列
 """
+import dataclasses
 import importlib.util
 import os
 import sys
@@ -25,74 +26,74 @@ def rag():
     return mod
 
 
-def test_model_filter_expands_ui_group_to_listcontains(rag):
-    """UI項目は展開機種ごとの listContains ＋ 共通(*/general) の orAll になる。
+def _model_clause(f):
+    return next(c for c in f["andAll"] if "in" in c and c["in"]["key"] == "model_type")
 
-    stringContains（部分一致・誤マッチ752件）と equals ""（空欄は実データ0件）は
-    もう使わない（verification-2026-08-26 §5.4）。
+
+def test_model_filter_is_one_in_clause_with_expanded_values(rag):
+    """UI項目は 展開機種 → * → general → 部位・道具名 の値の一覧 1 個の `in` になる。
+
+    orAll に並べると 8〜10 個になり、ユーザーガイドの上限（orAll は最大 5 個）を超えるため
+    1 個にまとめる（PR #282、2026-12-04 itai の実 KB 比較で listContains の orAll と同じ結果）。
+    stringContains（部分一致・誤マッチ752件）と equals ""（空欄は実データ0件）は使わない。
     """
     f = rag.build_kb_filter({"modelType": "AXIEZ"}, categories=["C資料"])
-    assert f["andAll"]
-    model_clause = next(c for c in f["andAll"] if "orAll" in c)
-    values = model_clause["orAll"]
-    assert values[:5] == [
-        {"listContains": {"key": "model_type", "value": "AXIEZ"}},
-        {"listContains": {"key": "model_type", "value": "AXIEZ(KE-WF・KE-HF)"}},
-        {"listContains": {"key": "model_type", "value": "駅舎エレ"}},
-        {"listContains": {"key": "model_type", "value": "*"}},
-        {"listContains": {"key": "model_type", "value": "general"}},
-    ]
-    assert _part_clause_values(values[5:]) == set(rag.PART_OR_TOOL_MODEL_TYPES)
-
-
-def _part_clause_values(clauses):
-    return {c["listContains"]["value"] for c in clauses}
+    assert f["andAll"][0] == {"equals": {"key": "category", "value": "C資料"}}
+    assert f["andAll"][1] == {"in": {"key": "model_type", "value": [
+        "AXIEZ", "AXIEZ(KE-WF・KE-HF)", "駅舎エレ", "*", "general",
+        *sorted(rag.PART_OR_TOOL_MODEL_TYPES),
+    ]}}
 
 
 def test_model_filter_includes_part_or_tool_values_as_common(rag):
-    """部位・道具の名前が入る資料は機種指定の orAll に5値とも入る（問い4 暫定）。"""
+    """部位・道具の名前が入る資料は機種指定の `in` に5値とも入る（問い4 暫定）。"""
     expected = {
         "レールブラケット", "ボルトナット・アンカーボルト", "その他上部作業床",
         "LINKs上部作業床", "治工具",
     }
     assert set(rag.PART_OR_TOOL_MODEL_TYPES) == expected
     f = rag.build_kb_filter({"modelType": "NEXCUBE"})
-    model_clause = next(c for c in f["andAll"] if "orAll" in c)
-    assert _part_clause_values(model_clause["orAll"]) >= expected
+    assert set(_model_clause(f)["in"]["value"]) >= expected
     # 機種未指定の検索は従来どおり model_type 句を持たない
-    assert "orAll" not in rag.build_kb_filter({}) and "andAll" not in rag.build_kb_filter({})
+    assert "andAll" not in rag.build_kb_filter({})
 
 
-def test_model_filter_has_no_stringcontains_or_empty_equals(rag):
-    """全 UI 項目で stringContains / equals "" 句が生成されないこと。"""
+def test_model_filter_stays_within_documented_limits(rag):
+    """全 UI 項目で、orAll を使わず、andAll は 2 個、空文字や重複の値が無い。"""
     for ui_key in rag.UI_MODEL_FILTERS:
         f = rag.build_kb_filter({"modelType": ui_key})
-        model_clause = next(c for c in f["andAll"] if "orAll" in c)
-        for cond in model_clause["orAll"]:
-            assert set(cond) == {"listContains"}
-            assert cond["listContains"]["value"] != ""
+        assert len(f["andAll"]) == 2
+        assert "orAll" not in str(f) and "stringContains" not in str(f)
+        values = _model_clause(f)["in"]["value"]
+        assert "" not in values
+        assert len(values) == len(set(values))
 
 
 def test_model_filter_single_target_ui_items(rag):
-    """単一機種の UI 項目（例 AXIEZ-LINKs）は自身 + 共通の3句。"""
-    f = rag.build_kb_filter({"modelType": "AXIEZ-LINKs"})
-    model_clause = next(c for c in f["andAll"] if "orAll" in c)
-    assert model_clause["orAll"][:3] == [
-        {"listContains": {"key": "model_type", "value": "AXIEZ-LINKs"}},
-        {"listContains": {"key": "model_type", "value": "*"}},
-        {"listContains": {"key": "model_type", "value": "general"}},
-    ]
-    assert _part_clause_values(model_clause["orAll"][3:]) == set(rag.PART_OR_TOOL_MODEL_TYPES)
+    """単一機種の UI 項目（例 AXIEZ-LINKs）は 自身 + 共通 + 部位・道具名。"""
+    values = _model_clause(rag.build_kb_filter({"modelType": "AXIEZ-LINKs"}))["in"]["value"]
+    assert values == ["AXIEZ-LINKs", "*", "general", *sorted(rag.PART_OR_TOOL_MODEL_TYPES)]
 
 
 def test_model_filter_unknown_value_falls_back_to_itself(rag):
-    """UI_MODEL_FILTERS に無い値はその値1つの listContains にフォールバック。"""
-    f = rag.build_kb_filter({"modelType": "NEXIEZ-MR"})
-    model_clause = next(c for c in f["andAll"] if "orAll" in c)
-    assert model_clause["orAll"][0] == {
-        "listContains": {"key": "model_type", "value": "NEXIEZ-MR"}
-    }
-    assert len(model_clause["orAll"]) == 3 + len(rag.PART_OR_TOOL_MODEL_TYPES)
+    """UI_MODEL_FILTERS に無い値はその値1つにフォールバック。"""
+    values = _model_clause(rag.build_kb_filter({"modelType": "NEXIEZ-MR"}))["in"]["value"]
+    assert values[0] == "NEXIEZ-MR"
+    assert len(values) == 3 + len(rag.PART_OR_TOOL_MODEL_TYPES)
+
+
+def test_model_filter_part_value_is_not_duplicated(rag):
+    """指定値が部位・道具名そのものでも、一覧に重複させない。"""
+    values = _model_clause(rag.build_kb_filter({"modelType": "治工具"}))["in"]["value"]
+    assert values.count("治工具") == 1
+
+
+def test_model_filter_equals_profile_keeps_or_of_equals(rag, monkeypatch):
+    """プロファイルの演算子が equals のときだけ、従来どおり equals の orAll にする。"""
+    monkeypatch.setattr(rag, "KB_PROFILE", dataclasses.replace(
+        rag.KB_PROFILE, model_type_filter_operator="equals"))
+    clause = rag.build_kb_filter({"modelType": "AXIEZ-LINKs"})["andAll"][1]
+    assert clause["orAll"][0] == {"equals": {"key": "model_type", "value": "AXIEZ-LINKs"}}
 
 
 def test_all_search_applies_allowed_category_filter(rag):
@@ -125,7 +126,7 @@ def test_model_only_filter_still_applies_category_allowlist(rag):
     assert f["andAll"][0] == {
         "in": {"key": "category", "value": list(rag.ALLOWED_CATEGORY_VALUES)}
     }
-    assert "orAll" in f["andAll"][1]
+    assert f["andAll"][1]["in"]["key"] == "model_type"
 
 
 def test_unknown_category_key_falls_back_to_allowlist(rag):

@@ -66,17 +66,10 @@ def test_default_profile_and_retrieve_request_are_unchanged(rag_app, monkeypatch
                     "andAll": [
                         {"equals": {"key": "category", "value": "C資料"}},
                         {
-                            "orAll": [
-                                {"listContains": {"key": "model_type", "value": "AXIEZ"}},
-                                {"listContains": {"key": "model_type", "value": "AXIEZ(KE-WF・KE-HF)"}},
-                                {"listContains": {"key": "model_type", "value": "駅舎エレ"}},
-                                {"listContains": {"key": "model_type", "value": "*"}},
-                                {"listContains": {"key": "model_type", "value": "general"}},
-                                *[
-                                    {"listContains": {"key": "model_type", "value": t}}
-                                    for t in sorted(rag_app.PART_OR_TOOL_MODEL_TYPES)
-                                ],
-                            ]
+                            "in": {"key": "model_type", "value": [
+                                "AXIEZ", "AXIEZ(KE-WF・KE-HF)", "駅舎エレ", "*", "general",
+                                *sorted(rag_app.PART_OR_TOOL_MODEL_TYPES),
+                            ]}
                         },
                     ]
                 },

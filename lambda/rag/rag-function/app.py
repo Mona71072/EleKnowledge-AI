@@ -370,7 +370,7 @@ PART_OR_TOOL_MODEL_TYPES = frozenset({
 })
 
 # UI の機種絞り込み項目 → 対象 model_type（要素完全一致）。
-# 選択時は展開された各機種の listContains を orAll で検索前フィルタに掛ける。
+# 選択時は展開された機種・共通値・部位/道具名を 1 個の `in` にまとめて検索前フィルタに掛ける。
 # UI項目別の実測母数（AXIEZ 1,137 / AXIEZ-LINKs 913 / NEXCUBE 485 /
 # メルシティ 292 / メルワイド 291 / エスカレーター 83 ＋共通819常時）:
 # docs/rag-model-filter-mapping-2026-08-26.md §1（PR #54）
@@ -795,6 +795,14 @@ def _to_dynamodb_value(value):
     return value
 
 
+def _model_type_clause(values: list) -> dict:
+    """model_type の検索前フィルタ 1 句。既定は値の一覧 1 個の `in`（build_kb_filter の説明参照）。"""
+    key = KB_PROFILE.model_type_key
+    if KB_PROFILE.model_type_filter_operator == 'equals':
+        return {'orAll': [{'equals': {'key': key, 'value': v}} for v in values]}
+    return {'in': {'key': key, 'value': values}}
+
+
 def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     """
     Build a Bedrock retrievalConfiguration filter from frontend filters.
@@ -838,8 +846,14 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     # 旧 stringContains の部分一致誤マッチ（AXIEZ⊂['AXIEZ-LINKs'] 等・実測752件）は
     # listContains 化で検索前に消える。
     #
-    # UI 項目は UI_MODEL_FILTERS で複数 model_type に展開し、各機種の listContains を
-    # orAll で合成する（UI に無い値はその値1つの listContains にフォールバック）。
+    # UI 項目は UI_MODEL_FILTERS で複数 model_type に展開し、共通値・部位/道具名と合わせて
+    # 値の一覧 1 個の `in` にまとめる（UI に無い値はその値 1 つにフォールバック）。
+    # orAll に並べると 8〜10 個になり、ユーザーガイドの上限（orAll は最大 5 個）を超えるため。
+    # `in` は string 型・list 型の要素の両方に当たり、listContains の orAll と同じ結果になる
+    # ことを共有 dev の KB Y8CYI3385E で確認した（2026-12-04 itai、6 機種×3 問の 18 通りで
+    # 上位 100 件が一致・条件外 0 件。PR #282）。これも実機の挙動で、API リファレンスの保証ではない。
+    # 検索後の model_type_matches は安全弁として残す。
+    # プロファイルの演算子が equals のときだけ、従来どおり equals の orAll にする（list 型に当たらないため）。
     #
     # 全機種共通（model_type が '*' / 'general'。計819件）は機種指定時も常に対象と
     # するため OR で含める。空文字・空配列・キー欠落は実データ0件のため、
@@ -854,23 +868,11 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     model_type = filters.get('modelType')
     if model_type:
         targets = UI_MODEL_FILTERS.get(model_type, (model_type,))
-        clauses.append({
-            'orAll': [
-                *[{KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': t
-                }} for t in targets],
-                {KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': '*'
-                }},
-                {KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': 'general'
-                }},
-                # 部位・道具の名前が入る資料は機種指定時も共通扱い（PART_OR_TOOL_MODEL_TYPES）
-                *[{KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': t
-                }} for t in sorted(PART_OR_TOOL_MODEL_TYPES)],
-            ]
-        })
+        # 部位・道具の名前が入る資料は機種指定時も共通扱い（PART_OR_TOOL_MODEL_TYPES）
+        values = list(dict.fromkeys(
+            [*targets, '*', 'general', *sorted(PART_OR_TOOL_MODEL_TYPES)]
+        ))
+        clauses.append(_model_type_clause(values))
 
     # Bedrock APIはandAllに最低2つの要素が必要なため、1つの場合は直接その条件を使用
     if len(clauses) == 1:
@@ -2967,7 +2969,7 @@ def handle_rag_request(event, context, started_at):
         "filters": {
             "category": "spec",        # CATEGORY_MAP の安定キー
             "modelType": "AXIEZ"       # UI項目名。UI_MODEL_FILTERS で機種へ展開し
-                                       # listContains（要素完全一致）で絞り込む
+                                       # 値の一覧の `in`（要素完全一致）で絞り込む
         }
     }
     """
