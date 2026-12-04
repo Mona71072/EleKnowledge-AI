@@ -239,6 +239,22 @@ Authorization: Bearer <IdToken>
 { "error": "InternalServerError", "message": "処理に失敗しました。時間をおいて再度お試しください。", "requestId": "<requestId>" }
 ```
 
+### 生成の時間切れは 503 `GenerationTimeout`（やり直さない）
+
+> 最終検証: 2026-12-03 — 生成の時間切れの 503・既定の期限なし・やり直しの回数を app.py・telemetry.py・単体テスト（tests/unit/test_rag_generation_timeout.py）と照合（未デプロイ。マージ・SAM デプロイ後に有効。実環境での発生は未確認）
+
+同期の回答（通常・法令・先輩チャット）の生成が、読み取りの時間切れ（`BEDROCK_READ_TIMEOUT`、既定 25 秒）や Bedrock の `ModelTimeoutException` になった時は、同じ生成をやり直さず **503** を返す。回答は保存しない。`rag_error` は `statusCode=503`・`stage=generate` で出る。
+
+```json
+{ "error": "GenerationTimeout", "message": "回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。", "requestId": "<requestId>" }
+```
+
+- **既定は生成の期限なし。** 読み取りの期限は、検索などに時間を使っても短くしない。生成が返れば、受付から 29 秒を過ぎていても成功として保存する（利用者には API Gateway の 504 が返る。保存された回答は、会話を開き直すと読める）。
+- 29 秒を過ぎてから時間切れになった時は、利用者には先に 504 が返っており、回答は保存されない。
+- SAM のパラメータ `GenerationDeadlineSeconds`（環境変数 `GENERATION_DEADLINE_SECONDS`。0 か 3.5〜28.5、既定 0）を指定した時だけ、読み取りの期限を、受付からその秒数までの残りに合わせて短くする（生成が終わる時刻や 503 が届く時刻の保証ではない）。
+- スロットリング・一時的な 5xx・接続の失敗は、最初を含め 5 回までやり直す（期限を指定した時は、待った後の残りが `GENERATION_RETRY_MIN_REMAINING_SECONDS`、既定 10 秒以上ある時だけ）。
+- 503 には、ノウハウ検索の準備ができていない時の `KnowledgeUnavailable` もある。呼び出し側は `error` の名前で見分ける。
+
 CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文・質問文は含まない）。API Gateway のアクセスログも本契約の対象とし、`path` は含めず `resourcePath` を記録する。送信元 IP・User-Agent・利用者 ID（sub）は記録しない。
 
 全行の共通項目: `schemaVersion`（現在 `1`）, `event`, `requestId`（API Gateway のリクエスト ID。アクセスログの `requestId` と同じ値）, `route`（API Gateway の `resourcePath`。パス値は含まない）, `statusCode`（HTTP 応答が決まる前の行は `null`）, `latencyMs`（リクエスト開始からその行を出すまでの経過ミリ秒）, `ragLogicVersion`（SAMの必須パラメータ`RagLogicVersion`から環境変数`RAG_LOGIC_VERSION`へ渡す、検証済みソースのGit SHA）。旧配信や環境変数未設定時の互換フォールバックだけを`unknown`とする。
@@ -251,7 +267,7 @@ CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文�
 |---|---|---|
 | `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`。ストリーミング（`POST /rag/query/stream`。`itai` 環境のみ、develop マージ前）のときは `streamed`（`true`）・`firstEventMs`・`firstDeltaMs` が付く。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
 | `stream_emit_failed` | `name`（イベントの名前）, `errorType`（例外の種類）。共通項目は付かない | ストリーミングの途中経過を 1 件組み立てられなかった（回答は続ける）。`itai` 環境のみ、develop マージ前 |
-| `rag_error` | `statusCode`（500）, `stage`（retrieve / generate / save / history / `unknown`）, `errorCode`, `exceptionClass`, `errorFingerprint` | 500 の段階と原因。同一原因の集約は `errorFingerprint` で行う |
+| `rag_error` | `statusCode`（500。生成の時間切れは 503）, `stage`（retrieve / generate / save / history / `unknown`）, `errorCode`, `exceptionClass`, `errorFingerprint` | 500 の段階と原因。同一原因の集約は `errorFingerprint` で行う |
 | `document_open` | `statusCode`（200）, `documentName` | 資料到達の追跡 |
 | `reformulation` | `statusCode` は `null`（共通項目のみ） | 直前の回答に言い換えの印（`reformulatedAt`）を付けた |
 | `law_reference_coverage` | `statusCode` は `null`。件数（選択・参照・全文・部分・省略）、参照文字数、理由別件数 | 法令の参照本文の取得範囲。本文は出さない |
