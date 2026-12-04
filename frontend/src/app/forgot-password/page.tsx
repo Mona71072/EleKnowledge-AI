@@ -126,9 +126,9 @@ export default function ForgotPasswordPage() {
       } else if (kind === 'delivery-failure') {
         setError(DELIVERY_FAILURE_MESSAGE.replace('確認コード', 'リセットコード'));
       } else if (err.name === 'UserNotFoundException') {
-        setError('このメールアドレスで登録されたアカウントが見つかりません。');
+        setError('このメールアドレスで登録されたアカウントが見つかりません。メールアドレスを確かめて、もう一度入力してください。');
       } else if (err.name === 'InvalidParameterException') {
-        setError('メールアドレスが確認されていないため、パスワードをリセットできません。');
+        setError('メールアドレスの確認が済んでいないため、パスワードをリセットできません。先に、登録の時に届いたメールの確認コードでメールアドレスの確認を済ませてください。メールが見当たらない時は、管理者にお問い合わせください。');
       } else if (err.name === 'LimitExceededException' || err.name === 'TooManyRequestsException') {
         setError('試行回数が多すぎます。しばらくしてからもう一度お試しください。');
       } else if (err.message?.includes('Network')) {
@@ -173,7 +173,7 @@ export default function ForgotPasswordPage() {
       console.error('Confirm reset password error:', err);
 
       if (err.name === 'CodeMismatchException') {
-        setError('リセットコードが正しくありません。');
+        setError('リセットコードが正しくありません。メールに届いたリセットコードを確かめて、もう一度入力してください。');
       } else if (err.name === 'ExpiredCodeException') {
         setError('リセットコードの有効期限が切れています。最初からやり直してください。');
       } else if (err.name === 'InvalidPasswordException') {

@@ -1,4 +1,5 @@
 import { fetchAuthSession } from 'aws-amplify/auth';
+import { readAuthSession } from './signed-out-error.mjs';
 
 const ADMIN_GROUP = process.env.NEXT_PUBLIC_ADMIN_GROUP || 'admin';
 
@@ -15,15 +16,53 @@ export interface UserInfo {
   isAdmin: boolean;
 }
 
-/** Cognito ID token as a bearer string (or null when unauthenticated). */
+/** ID トークンを読んだ結果。failed は通信の失敗など（ログインが無いとは限らない） */
+export type IdTokenResult = { status: 'ok'; token: string } | { status: 'signedOut' } | { status: 'failed' };
+
+/**
+ * ID トークンを読む。ログインが無い・切れた（signedOut）と、通信の失敗など（failed）を分けて返す。
+ * failed の時にログイン画面へ送ると、ログイン画面がサインアウトさせるため、その場で案内する。
+ */
+export async function readIdToken(): Promise<IdTokenResult> {
+  if (devBypass()) return { status: 'ok', token: 'dev-token' };
+  const result = await readAuthSession(() => fetchAuthSession());
+  if (result.status !== 'ok') return result;
+  const token = result.session.tokens?.idToken?.toString();
+  return token ? { status: 'ok', token } : { status: 'signedOut' };
+}
+
+/** Cognito ID token as a bearer string (or null when unauthenticated or unreadable). */
 export async function getIdToken(): Promise<string | null> {
-  if (devBypass()) return 'dev-token';
-  try {
-    const session = await fetchAuthSession();
-    return session.tokens?.idToken?.toString() || null;
-  } catch {
-    return null;
-  }
+  const result = await readIdToken();
+  return result.status === 'ok' ? result.token : null;
+}
+
+/** 利用者の情報を読んだ結果。failed は通信の失敗など（ログインが無いとは限らない） */
+export type UserInfoResult = { status: 'ok'; info: UserInfo } | { status: 'signedOut' } | { status: 'failed' };
+
+/** 利用者の情報を読む。ログインが無い・切れた（signedOut）と、通信の失敗など（failed）を分けて返す。 */
+export async function readUserInfo(): Promise<UserInfoResult> {
+  if (devBypass()) return { status: 'ok', info: (await getUserInfo())! };
+  const result = await readAuthSession(() => fetchAuthSession());
+  if (result.status !== 'ok') return result;
+  const info = userInfoFromSession(result.session);
+  return info ? { status: 'ok', info } : { status: 'signedOut' };
+}
+
+function userInfoFromSession(session: Awaited<ReturnType<typeof fetchAuthSession>>): UserInfo | null {
+  const payload = session.tokens?.idToken?.payload as Record<string, unknown> | undefined;
+  if (!payload) return null;
+  const rawGroups = payload['cognito:groups'];
+  const groups = Array.isArray(rawGroups)
+    ? (rawGroups as string[])
+    : typeof rawGroups === 'string'
+      ? rawGroups.split(',').map((g) => g.trim())
+      : [];
+  return {
+    email: (payload.email as string) || '',
+    name: (payload.name as string) || (payload.email as string) || 'ユーザー',
+    isAdmin: groups.includes(ADMIN_GROUP),
+  };
 }
 
 /** Resolve identity + admin membership from the Cognito ID token claims. */
@@ -36,24 +75,8 @@ export async function getUserInfo(): Promise<UserInfo | null> {
       isAdmin: process.env.NEXT_PUBLIC_DEV_ADMIN === 'true',
     };
   }
-  try {
-    const session = await fetchAuthSession();
-    const payload = session.tokens?.idToken?.payload as Record<string, unknown> | undefined;
-    if (!payload) return null;
-    const rawGroups = payload['cognito:groups'];
-    const groups = Array.isArray(rawGroups)
-      ? (rawGroups as string[])
-      : typeof rawGroups === 'string'
-        ? rawGroups.split(',').map((g) => g.trim())
-        : [];
-    return {
-      email: (payload.email as string) || '',
-      name: (payload.name as string) || (payload.email as string) || 'ユーザー',
-      isAdmin: groups.includes(ADMIN_GROUP),
-    };
-  } catch {
-    return null;
-  }
+  const result = await readUserInfo();
+  return result.status === 'ok' ? result.info : null;
 }
 
 export function authHeaders(token: string | null): Record<string, string> {

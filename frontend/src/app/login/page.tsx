@@ -8,12 +8,17 @@ import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
 import { ErrorMessage } from '@/components/ui/ErrorMessage';
 import { Card } from '@/components/ui/Card';
+import { Notice } from '@/components/ui/Notice';
 import { safeNextPath } from '@/lib/safe-next-path.mjs';
+import { LOGIN_EXPIRED_NOTICE, LOGIN_REASON_EXPIRED, parseLoginReason } from '@/lib/login-redirect.mjs';
+import { loginErrorMessage, loginNextStep } from '@/lib/login-error.mjs';
 
 function LoginContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const nextPath = safeNextPath(searchParams.get('next'));
+  // 認証切れで移ってきた時だけ案内を出す（決めた値以外は無視し、URL の文字列は画面に出さない）
+  const sessionExpired = parseLoginReason(searchParams.getAll('reason')) === LOGIN_REASON_EXPIRED;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -94,11 +99,15 @@ function LoginContent() {
       const trimmedPassword = password.trim();
 
       // サインイン実行
-      await signIn({
+      const result = await signIn({
         username: trimmedEmail,
         password: trimmedPassword,
       });
 
+      // 確認が済んでいない・再設定が要る時、signIn は例外を投げずに結果で返す。見ずに進むとログイン画面へ戻されて繰り返す
+      const step = loginNextStep(result);
+      if (step.kind === 'confirmSignUp') { setError(step.message); router.push(`/verify?email=${encodeURIComponent(trimmedEmail)}`); return; }
+      if (step.kind !== 'done') { setError(step.message); return; }
       router.push(nextPath);
     } catch (err: any) {
       console.error('Login error details:', {
@@ -108,20 +117,9 @@ function LoginContent() {
         timestamp: new Date().toISOString()
       });
       
-      if (err.name === 'UserNotConfirmedException') {
-        setError('メールアドレスの確認が必要です。確認メールをチェックしてください。');
-        router.push(`/verify?email=${encodeURIComponent(email)}`);
-      } else if (err.name === 'NotAuthorizedException') {
-        setError('メールアドレスまたはパスワードが正しくありません。');
-      } else if (err.name === 'UserNotFoundException') {
-        setError('このメールアドレスで登録されたアカウントが見つかりません。');
-      } else if (err.name === 'TooManyRequestsException') {
-        setError('ログイン試行が多すぎます。後でもう一度お試しください。');
-      } else if (err.message?.includes('Network')) {
-        setError('ネットワーク接続エラーです。インターネット接続を確認してください。');
-      } else {
-        setError(`ログインに失敗しました: ${err.message || 'Unknown error'}`);
-      }
+      // Cognito の英語の文は出さない。確認が済んでいない時は確認の画面へ移る
+      setError(loginErrorMessage(err));
+      if (err.name === 'UserNotConfirmedException') router.push(`/verify?email=${encodeURIComponent(email)}`);
     } finally {
       setLoading(false);
     }
@@ -152,6 +150,11 @@ function LoginContent() {
           
           <Card variant="elevated" padding="lg">
             <form className="space-y-6" onSubmit={handleSubmit}>
+          {sessionExpired && (
+            <Notice tone="caution" role="status" data-testid="login-expired-notice">
+              {LOGIN_EXPIRED_NOTICE}
+            </Notice>
+          )}
           {error && (
             <ErrorMessage 
               message={error} 

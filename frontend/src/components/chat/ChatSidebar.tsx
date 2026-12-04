@@ -1,4 +1,5 @@
 import type { Session } from '@/types/chat';
+import { CHAT_PAGE_MESSAGES } from '@/lib/chat-page-messages.mjs';
 
 interface ChatSidebarProps {
   /** 回答を先に出す表示（NEXT_PUBLIC_ANSWER_FIRST=on）のとき true */
@@ -7,6 +8,8 @@ interface ChatSidebarProps {
   open: boolean;
   onClose: () => void;
   isLoadingSessions: boolean;
+  /** 会話の一覧を読み込めなかった（「まだ会話はありません」と取り違えないようにする） */
+  loadFailed?: boolean;
   sessions: Session[];
   currentSession: string | null;
   onNewSession: () => void;
@@ -24,6 +27,7 @@ export function ChatSidebar({
   open,
   onClose,
   isLoadingSessions,
+  loadFailed = false,
   sessions,
   currentSession,
   onNewSession,
@@ -86,7 +90,7 @@ export function ChatSidebar({
               </div>
             ) : sessions.length === 0 ? (
               <div className={answerFirst ? 'p-4 text-center text-ds-sub text-sm' : 'p-4 text-center text-gray-500 text-sm'}>
-                セッションはまだありません
+                {loadFailed ? CHAT_PAGE_MESSAGES.sessionsUnavailable : CHAT_PAGE_MESSAGES.sessionsEmpty}
               </div>
             ) : (
               <div className="space-y-0.5 p-1">
@@ -128,7 +132,7 @@ export function ChatSidebar({
                             : 'opacity-0 group-hover:opacity-100 ml-1.5 text-gray-400 hover:text-red-600 flex-shrink-0 transition-all duration-200 hover:bg-red-50 rounded p-0.5'
                         }
                         title="削除"
-                        aria-label="セッションを削除"
+                        aria-label="会話を削除"
                       >
                         <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

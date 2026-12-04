@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/Input';
 import { Loading } from '@/components/ui/Loading';
 import { ErrorMessage } from '@/components/ui/ErrorMessage';
 import { documentHref } from '@/lib/documents';
+import { apiErrorMessage, axiosFailure } from '@/lib/api-error-message.mjs';
 
 const ALLOWED_MODELS = ['KE-LG', 'KM-LD', 'CM-MA', 'ME-CH'] as const;
 
@@ -171,11 +172,8 @@ export default function TroubleshootingPage() {
 
       setResult(response.data);
     } catch (err: any) {
-      const msg =
-        err.response?.data?.error ||
-        err.response?.data?.message ||
-        'エラーが発生しました。しばらく待ってから再度お試しください。';
-      setApiError(msg);
+      // サーバーの英語・例外の文は出さない（4xx の日本語の理由だけ添える）
+      setApiError(apiErrorMessage('分析できませんでした', axiosFailure(err), { serverText: true }));
     } finally {
       setSubmitting(false);
     }
