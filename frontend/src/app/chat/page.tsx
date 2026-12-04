@@ -28,9 +28,7 @@ import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
-import {
-  SEARCH_WAIT_NOTICE_AFTER_MS, isSearchWaitNoticeTarget, isSearchedResponse, searchWaitNotice,
-} from '@/lib/search-wait-notice.mjs';
+import { SEARCH_WAIT_NOTICE_AFTER_MS, searchWaitNotice } from '@/lib/search-wait-notice.mjs';
 import {
   availableResearchSources,
   normalizeResearchSources,
@@ -92,9 +90,13 @@ export default function ChatPage() {
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  // 待ちが長いときだけ添える検索の案内（10 分以上あいた後の最初の検索は 20 秒ほどかかる。法令は出さない）
+  // 待ちが長いときだけ添える検索の案内（間があいた後の最初の検索は 20 秒ほどかかる）
   const [searchWaitText, setSearchWaitText] = useState('');
-  const lastSearchedAnswerAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!loading) return;
+    const timer = setTimeout(() => setSearchWaitText(searchWaitNotice(SEARCH_WAIT_NOTICE_AFTER_MS)), SEARCH_WAIT_NOTICE_AFTER_MS);
+    return () => { clearTimeout(timer); setSearchWaitText(''); };
+  }, [loading]);
   const [error, setError] = useState('');
   const [userId, setUserId] = useState<string | null>(null);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
@@ -127,15 +129,6 @@ export default function ChatPage() {
   const [wishError, setWishError] = useState<string | null>(null);
   const isLawMode = ragMode === 'law';
   const researchModeAvailable = !isLawMode && RESEARCH_MODE_SETTING !== 'off';
-  useEffect(() => {
-    if (!loading || answerMode === 'research') return;
-    const target = isSearchWaitNoticeTarget({
-      isLawMode, lastSearchedAnswerAt: lastSearchedAnswerAtRef.current, sentAt: Date.now(),
-    });
-    if (!target) return;
-    const timer = setTimeout(() => setSearchWaitText(searchWaitNotice(SEARCH_WAIT_NOTICE_AFTER_MS)), SEARCH_WAIT_NOTICE_AFTER_MS);
-    return () => { clearTimeout(timer); setSearchWaitText(''); };
-  }, [loading, answerMode, isLawMode]);
   const researchIsRunning = researchJob?.status === 'queued' || researchJob?.status === 'running';
   // 表示中の告知（障害中・復旧・メンテナンスなど、チャット画面の帯に出すもの）
   const [notices, setNotices] = useState<Announcement[]>([]);
@@ -670,7 +663,6 @@ export default function ChatPage() {
       };
 
       setMessages(prev => [...prev, aiMessage]);
-      if (isSearchedResponse(response.data.responseType)) lastSearchedAnswerAtRef.current = Date.now();
 
       // 質問の文言から読み取った機種（2026-11-13 itai 決定）を、未選択のときだけ「機種」に入れる。
       // 2 問目以降の「それが〜」のように機種名のない質問でも絞り込みが続く。利用者は画面で外せる。
