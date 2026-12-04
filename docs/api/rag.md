@@ -216,7 +216,10 @@ Authorization: Bearer <IdToken>
 |---|---|---|
 | 400 | `InvalidDocumentUri` | `s3://` でない / bucket・key 欠落 / キーに `..` を含む / 許可外バケット（KB データソースの prefix 配下と documents バケット以外）。**存在するバケット名を外部に教えないため、これらは区別せず 400 に丸める** |
 | 401 | `Unauthorized` | 未認証 |
+| 403 | （API Gateway / WAF の本文） | 許可された IP の外など。**Lambda は 403 を返さない**（Lambda より前の WAF の IP 許可・API のリソースポリシーから返る）。ログインし直しても直らないので、フロントの `/doc` はログイン画面へ送らず、「この資料を開くことが許可されませんでした。社内のネットワークから接続しているかを確かめてください。…」と表示する |
 | 502 | `PresignFailed` | S3 プリサイン発行の失敗 |
+
+> 最終検証: 2026-12-03 — 403 の行だけ。Lambda が 403 を返さないことを `handle_document_request`（app.py）で、フロントの扱いを `frontend/src/lib/documents.ts` と単体テストで確認。WAF・API Gateway が返す 403 の実際の本文は未実測
 
 **期限切れプリサイン URL の想定挙動（設計）:**
 

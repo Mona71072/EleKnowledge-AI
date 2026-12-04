@@ -1,4 +1,6 @@
-import { getIdToken, authHeaders } from './auth-helpers';
+import { readIdToken } from './auth-helpers';
+import { requestApiJson } from './api-error-message.mjs';
+import { describeAnnouncementSaveFailure } from './announcement-save-error.mjs';
 
 const API_URL = process.env.NEXT_PUBLIC_APP_API_URL || '';
 
@@ -44,39 +46,22 @@ export interface AnnouncementInput {
   showInChat?: boolean;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = await getIdToken();
-  const res = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeaders(token),
-      ...(init?.headers || {}),
-    },
-  });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      message = data.message || data.error || message;
-    } catch {
-      /* ignore */
-    }
-    const err = new Error(message) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-  return res.json() as Promise<T>;
+/**
+ * 失敗した時は、利用者に出してよい日本語の文を持つ ApiRequestError を投げる（英語の本文は出さない）。
+ * what は「何ができなかったか」（例: 「お知らせを読み込めませんでした」）。
+ */
+function request<T>(path: string, what: string, init?: RequestInit, describe?: typeof describeAnnouncementSaveFailure): Promise<T> {
+  return requestApiJson<T>({ url: `${API_URL}${path}`, init, what, readToken: readIdToken, describe });
 }
 
 /** Public feed: currently-published announcements. */
 export function getAnnouncements(limit = 10): Promise<AnnouncementsResponse> {
-  return request<AnnouncementsResponse>(`/announcements?limit=${limit}`);
+  return request<AnnouncementsResponse>(`/announcements?limit=${limit}`, 'お知らせを読み込めませんでした');
 }
 
 /** Admin: いま表示中の全件（公開中かつ未終了）。件数で切らない。「いま表示中」欄の戻し忘れ警告に使う。 */
 export function listActiveAnnouncements(): Promise<{ announcements: Announcement[] }> {
-  return request<{ announcements: Announcement[] }>(`/admin/announcements/active`);
+  return request<{ announcements: Announcement[] }>(`/admin/announcements/active`, 'いま表示中のお知らせを読み込めませんでした');
 }
 
 /** Admin: one page of announcements across all statuses (newest publishAt first). nextToken は次ページ、null なら末尾。 */
@@ -87,33 +72,36 @@ export function listAllAnnouncements(
   if (options.limit !== undefined) params.set('limit', String(options.limit));
   if (options.nextToken) params.set('nextToken', options.nextToken);
   const qs = params.toString();
-  return request<{ announcements: Announcement[]; nextToken: string | null }>(`/admin/announcements${qs ? `?${qs}` : ''}`);
+  return request<{ announcements: Announcement[]; nextToken: string | null }>(`/admin/announcements${qs ? `?${qs}` : ''}`, 'お知らせの一覧を読み込めませんでした');
 }
 
 /** Admin: create. */
 export function createAnnouncement(input: AnnouncementInput) {
-  return request<{ announcementId: string; status: string }>(`/admin/announcements`, {
+  return request<{ announcementId: string; status: string }>(`/admin/announcements`, '保存できませんでした', {
     method: 'POST',
     body: JSON.stringify(input),
-  });
+  }, describeAnnouncementSaveFailure);
 }
 
 /** Admin: update. */
 export function updateAnnouncement(id: string, input: Partial<AnnouncementInput>) {
-  return request<{ announcementId: string; status: string }>(`/admin/announcements/${id}`, {
+  return request<{ announcementId: string; status: string }>(`/admin/announcements/${id}`, '保存できませんでした', {
     method: 'PUT',
     body: JSON.stringify(input),
-  });
+  }, describeAnnouncementSaveFailure);
 }
 
 /** Admin: 表示終了（削除ではなく endAt を今にする。履歴が残る） */
 export function endAnnouncementNow(id: string) {
-  return updateAnnouncement(id, { endAt: new Date().toISOString() });
+  return request<{ announcementId: string; status: string }>(`/admin/announcements/${id}`, '表示を終了できませんでした', {
+    method: 'PUT',
+    body: JSON.stringify({ endAt: new Date().toISOString() }),
+  });
 }
 
 /** Admin: delete. */
 export function deleteAnnouncement(id: string) {
-  return request<{ message: string }>(`/admin/announcements/${id}`, { method: 'DELETE' });
+  return request<{ message: string }>(`/admin/announcements/${id}`, '削除できませんでした', { method: 'DELETE' });
 }
 
 /** Relative time in Japanese ("3日前"), with absolute fallback for the title attr. */

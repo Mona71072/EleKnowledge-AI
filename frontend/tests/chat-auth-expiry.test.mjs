@@ -32,6 +32,9 @@ function compile(expression, context) {
   return vm.runInNewContext(`(() => { ${outputText}\nreturn actual; })()`, context);
 }
 
+// 送信の前の字数の判定と、会話の一覧の失敗の印（この検査の 401 の経路では使わない）
+import { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong } from '../src/lib/chat-send-error.mjs';
+
 function setup() {
   const events = { redirects: [], errors: [], stopped: 0, requests: 0 };
   const context = {
@@ -54,6 +57,7 @@ function setup() {
   };
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);
+  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {}, viewEpochRef: { current: 0 } });
   return { context, events };
 }
 
