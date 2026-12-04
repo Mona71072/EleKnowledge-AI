@@ -121,6 +121,6 @@ def test_blank_generation_is_not_returned_as_success(monkeypatch):
     monkeypatch.setattr(rag, "BEDROCK_MODEL_ID", "global.openai.gpt-6-luna")
     monkeypatch.setattr(rag, "select_retrieval_results", lambda *a, **k: [])
     monkeypatch.setattr(rag, "build_claude_messages", lambda *a, **k: [{"role": "user", "content": "q"}])
-    monkeypatch.setattr(rag, "bedrock_runtime", _EmptyClient())
+    monkeypatch.setattr(rag, "_sync_generation_client", lambda read_timeout: _EmptyClient())
     with pytest.raises(rag.EmptyGenerationError):
         rag.generate_response_with_claude("質問", {"retrievalResults": []}, search_query="質問")

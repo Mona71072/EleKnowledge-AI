@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/Button';
 import { Loading } from '@/components/ui/Loading';
 import { ErrorMessage } from '@/components/ui/ErrorMessage';
 import { documentHref } from '@/lib/documents';
+import { apiErrorMessage, axiosFailure } from '@/lib/api-error-message.mjs';
 
 const API_BASE = process.env.NEXT_PUBLIC_TROUBLESHOOTING_API_URL || '';
 
@@ -102,7 +103,7 @@ function HistoryContent() {
       );
       setDetail(response.data);
     } catch (err: any) {
-      setError(err.response?.data?.error || '詳細の取得に失敗しました');
+      setError(apiErrorMessage('詳細を読み込めませんでした', axiosFailure(err), { serverText: true }));
     } finally {
       setDetailLoading(false);
     }
@@ -123,8 +124,7 @@ function HistoryContent() {
       try {
         await fetchList();
       } catch (err: any) {
-        const msg = err.response?.data?.error || err.response?.data?.message || '履歴の取得に失敗しました';
-        setError(msg);
+        setError(apiErrorMessage('履歴を読み込めませんでした', axiosFailure(err), { serverText: true }));
       }
       setPageLoading(false);
     };

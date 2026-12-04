@@ -65,10 +65,13 @@ Lists `Model=VFGLF` だけでは MRL/MR は決まらない — **Lists 機種ラ
 | Nexcube | 超高速 | MR | ME-CH | VFGH |
 | Nexcube | 高速 | MR | ME-CM | VFGH |
 | Nexcube | 低速 | （画像判読不可） | ME-BL | VFEL |
-| MELCITY / MELWIDE | 小形 MRL | MRL | AC-PB, AC-CB | VFGR |
-| 荷物用 MRL | 荷物 MRL | MRL | KF-ETC, KF-MTC | VFGLB |
-| 中小形荷物 | MR | MR | FE-TA, FM-TA | VFEL |
+| MELCITY（メルシティ） | 小形 MRL | MRL | AC-PB | VFGR |
+| MELWIDE（メルワイド） | 小形 MRL | MRL | AC-CB | VFGR |
+| 機械室レス荷物用 | 荷物用 MRL | MRL | KF-ETC, KF-MTC | VFGLB |
+| 中小形荷物用エレベーター | 中小形荷物用 | MR | FE-TA, FM-TA | VFEL |
 | 駅舎用 | MRL | MRL | KE-SA, KE-SAT, KM-SA, KM-SAT | VFGL |
+
+**2026-12-04 の訂正（itai が「エレベーター機種略称一覧」で確認）:** MELCITY と MELWIDE は 1 行にまとめていたが、AC-PB は MELCITY、AC-CB は MELWIDE に 1 つずつ当たるので行を分けた。荷物用の 2 行は商品名を一覧の表記（機械室レス荷物用・中小形荷物用エレベーター）に合わせた。
 
 表の **CMR** 列は提供画像の原文。**テーマカードの `machine_room` は MRL / MR のみ** — CMR 行の機種（CM-MA, CM-LB, KM-LD）は **`MR`** と書く。
 

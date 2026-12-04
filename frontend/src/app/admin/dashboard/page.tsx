@@ -64,7 +64,7 @@ export default function DashboardPage() {
       </div>
 
       {error && (
-        <div className="mb-4 rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800">データを読み込めませんでした：{error}</div>
+        <div className="mb-4 rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800">{error}</div>
       )}
 
       {loading && !data ? (

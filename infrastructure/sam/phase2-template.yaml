@@ -292,6 +292,20 @@ Parameters:
     MinValue: 60
     MaxValue: 900
     Description: RAG Lambda function timeout (seconds)
+
+  # 同期の回答の生成の期限（受付からの秒）。既定 0 = 期限なし（読み取りの期限 25 秒のまま。時間切れはやり直さず 503）。
+  # 0 以外を指定した時だけ、生成の呼び出しがその時刻までに戻るように読み取りの期限を短くする（間に合わなければ
+  # 503 GenerationTimeout）。読み取りの期限は応答を待つ 1 回ごとの上限なので、応答が分かれて届くと過ぎることがある。
+  # 受付からの秒で、検索などの前処理を含む。小さい値では生成を呼べず 503 になる（実用は 26〜28.5）。
+  # 範囲は app.py の GENERATION_DEADLINE_MIN_SECONDS / MAX_SECONDS と同じ（下限 = 接続 2 + 余裕 0.5 + 読み取り 1、
+  # 上限 = API Gateway の 29 秒 - 503 を返す余裕 0.5）。Number の MinValue / MaxValue では「0 または 3.5〜28.5」の
+  # 穴のある範囲を表せないため、String の AllowedPattern で配備の時点で拒む（範囲外を通すと関数の起動が止まる）
+  GenerationDeadlineSeconds:
+    Type: String
+    Default: '0'
+    AllowedPattern: '^(0(\.0+)?|3\.[5-9][0-9]*|([4-9]|1[0-9]|2[0-7])(\.[0-9]+)?|28(\.([0-4][0-9]*|50*))?)$'
+    ConstraintDescription: must be 0 (no deadline) or a number from 3.5 to 28.5
+    Description: Seconds from request start by which the synchronous answer generation call must return (0 = no deadline)
   
   RagLambdaMemory:
     Type: Number
@@ -705,15 +719,19 @@ Resources:
                   - dynamodb:PutItem
                   - dynamodb:UpdateItem
                   - dynamodb:Query
-                  - dynamodb:Scan
                 Resource:
                   - Fn::ImportValue: !Sub ${ProjectName}-${Environment}-ChatLogsTableArn
+              # 管理画面の失敗・要望一覧は日別 GSI を Query する（issue #130。テーブルの Scan は付けない）
               - Effect: Allow
                 Action:
                   - dynamodb:Query
                 Resource:
                   - !Sub
                     - ${TableArn}/index/userId-timestamp-index
+                    - TableArn:
+                        Fn::ImportValue: !Sub ${ProjectName}-${Environment}-ChatLogsTableArn
+                  - !Sub
+                    - ${TableArn}/index/metricDayShard-timestamp-index
                     - TableArn:
                         Fn::ImportValue: !Sub ${ProjectName}-${Environment}-ChatLogsTableArn
       Tags:
@@ -760,6 +778,7 @@ Resources:
           LAW_DATA_BUCKET_OWNER: !If [LawFullTextDevEnabled, !Ref AWS::AccountId, '']
           BEDROCK_MODEL_ID: !Ref BedrockModelId
           BEDROCK_REQUEST_STYLE: !Ref BedrockRequestStyle
+          GENERATION_DEADLINE_SECONDS: !Ref GenerationDeadlineSeconds
           # 履歴一覧の見出し生成。既定は BEDROCK_MODEL_ID と同じモデル（追加の IAM 不要）
           SESSION_TITLE_LLM: !Ref SessionTitleLlm
           RAG_SEARCH_TYPE: !Ref RagSearchType
@@ -987,6 +1006,9 @@ Resources:
       PropagateTags: true
       Name: !Sub rag-api-${Environment}
       StageName: !Ref Environment
+      # SECURITY: SAM が WAF の付かない `Stage` ステージを余分に作らないための指定。
+      # 値は '2.0' のまま（定義の形式は Swagger 2.0 で変わらない）。消さないこと。
+      OpenApiVersion: '2.0'
       Cors:
         AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
         AllowHeaders: "'Content-Type,Authorization'"
@@ -1038,6 +1060,9 @@ Resources:
       PropagateTags: true
       Name: !Sub chat-api-${Environment}
       StageName: !Ref Environment
+      # SECURITY: SAM が WAF の付かない `Stage` ステージを余分に作らないための指定。
+      # 値は '2.0' のまま（定義の形式は Swagger 2.0 で変わらない）。消さないこと。
+      OpenApiVersion: '2.0'
       Cors:
         AllowMethods: "'GET,POST,PUT,DELETE,OPTIONS'"
         AllowHeaders: "'Content-Type,Authorization'"

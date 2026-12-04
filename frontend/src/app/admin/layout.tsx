@@ -9,6 +9,8 @@ import { useAdminGate } from '@/hooks/useAdminGate';
 import { AdminViewToggle } from '@/components/admin/AdminViewToggle';
 import { Loading } from '@/components/ui/Loading';
 import { Button } from '@/components/ui/Button';
+import { PageLoadError } from '@/components/ui/PageLoadError';
+import { PAGE_LOAD_FAILED_MESSAGE } from '@/lib/signed-out-error.mjs';
 
 /**
  * Admin console shell (A-18): guards admin access (client-side; API enforces 403),
@@ -48,6 +50,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       </div>
     );
   }
+
+  if (gate === 'error') return <PageLoadError message={PAGE_LOAD_FAILED_MESSAGE} />;
 
   if (gate === 'denied') {
     return (
