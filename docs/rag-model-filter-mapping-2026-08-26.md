@@ -96,7 +96,7 @@ UI カテゴリチップ（安定キー）→ 実 category → スコープ適�
   - 6 機種 × 3 問の 18 通りで、値ごとの `orAll`（5 値なしの 3〜5 個・5 値つきの 8〜10 個）と、同じ値の `in` は同じ 100 件を返した。条件外の資料は 0 件（1,800 件中）。
   - `orAll` 8 個・10 個も断られなかった（この KB では上限は効いていない）。
 - 注意: `in` が list 型の要素に一致するのは実機の挙動で、API の保証ではない（下の注と同じ扱い）。検索後の `model_type_matches` は残すが、検索前に落ちた資料は検索後の絞り込みでは戻らない。確かめたのは SAM テンプレートの既定の KB（`Y8CYI3385E`）だけなので、別の KB を指定するスタックは、配備の前に同じ比較をやり直す。
-- 戻し方: `in` が合わない KB は、`KB_PROFILE_JSON` の `model_type_filter_operator` に `listContains` / `equals` を指定すると、値ごとの `orAll` に戻る。ただしその形は 8〜10 個で上限を超える（`Y8CYI3385E` は断らなかった）。その形が通ると実機で確かめた KB でだけ使う。
+- 戻し方: `in` が合わない KB は、`KB_PROFILE_JSON` の `model_type_filter_operator` に `listContains` / `equals` を指定すると、値ごとの `orAll` に戻る。ただしその形は 8〜10 個で上限を超える（`Y8CYI3385E` は断らなかった）。その形が通ることと、string 型・list 型の資料が両方返ることを実機で確かめた KB でだけ使う（`equals` は属性値との一致、`listContains` はリストの要素との一致が API の定義で、型の混在への当たり方は KB ごとに確かめる）。
 - 適用: コードの変更だけで、AWS には未反映（RAG Lambda の SAM デプロイ後に適用）。
 
 > **注:** `listContains` の型混在（list / string）に対する挙動（カンマ連結 string は完全一致で拾えない等）は

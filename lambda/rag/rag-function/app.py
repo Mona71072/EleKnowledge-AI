@@ -860,7 +860,8 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     # 確かめたのは SAM テンプレートの既定の KB（Y8CYI3385E）だけ。別の KB を指定する
     # スタックは、配備の前に同じ比較をやり直す。`in` が合わない KB は KB_PROFILE_JSON で
     # listContains / equals を指定すれば値ごとの orAll に戻るが、その形は 8〜10 個で
-    # 上限を超える（Y8CYI3385E は断らなかった）。通ると確かめた KB でだけ使う。
+    # 上限を超える（Y8CYI3385E は断らなかった）。通ることと、string 型・list 型の資料が
+    # 両方返ることを確かめた KB でだけ使う。
     # 根拠: docs/rag-model-filter-mapping-2026-08-26.md §4 の 2026-12-04 の追記
     model_type = filters.get('modelType')
     if model_type:
