@@ -33,6 +33,8 @@ interface SourceDocumentListProps {
   hrefFor: (doc: SourceDocumentItem, page?: number) => string | undefined;
   /** 回答を先に出す表示（NEXT_PUBLIC_ANSWER_FIRST=on）。画面の共通デザイン基準の見た目にする */
   answerFirst: boolean;
+  /** 回答の文字が届いている途中。引いた資料が増えるたびに一覧が縮まないよう、先頭 3 件は出したままにする */
+  streaming?: boolean;
 }
 
 const PRIMARY_COUNT = 3;
@@ -50,13 +52,15 @@ const DocIcon = ({ className }: { className: string }) => (
  * 回答の「参考資料」の一覧。先頭 3 件を出し、残りは「さらに N 件表示」で開く。
  * オフのときの見た目は、切り出す前の chat/page.tsx と同じ。
  */
-export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirst }: SourceDocumentListProps) {
+export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirst, streaming = false }: SourceDocumentListProps) {
   if (!docs.length) return null;
   // 本文で引いた資料（番号つき）は全部出す。本文の番号から行を探せなくなるため、畳まない
   const citedCount = answerFirst ? docs.filter((doc) => typeof doc.citeNumber === 'number').length : 0;
   const primaryCount = citedCount > 0 ? citedCount : PRIMARY_COUNT;
-  const primaryDocs = docs.slice(0, primaryCount);
-  const extraDocs = docs.slice(primaryCount);
+  // 文字が届いている途中は、引いた資料が 1 件でも先頭 3 件を出したままにする（一覧が縮んで動かないように）
+  const shownCount = streaming ? Math.max(primaryCount, PRIMARY_COUNT) : primaryCount;
+  const primaryDocs = docs.slice(0, shownCount);
+  const extraDocs = docs.slice(shownCount);
 
   if (answerFirst) {
     // 同じ資料の複数ページが検索で当たることがあるので、ページごとに開けるようにする（行全体は 1 つのリンクにしない）

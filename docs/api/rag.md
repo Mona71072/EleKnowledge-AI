@@ -133,6 +133,54 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 
 ---
 
+## POST /rag/query/stream
+
+> 最終検証: 2026-11-25 — 使える人（403 `StreamingNotAllowed`）と「呼び出し側の決まり」（404 の区別を含む）を、#250 の `2ffdf9e5` のコード・単体テストと照合。それ以外は 2026-11-20 に `itai` 環境（`rag-stream-itai`、`194f7cb3`）で、単体テスト・同じ質問 30 問の実測・画面から確認した内容のまま。共有 dev には 2026-11-24 に `28b449d7` を SAM 配備済み（`rag-stream-dev`、`RAG_STREAMING_AUDIENCE=admin`。配備後の状態は AWS で確認、画面からの確認は前）。`develop` へのマージ・画面の配信・本番への配備は前。設計は [design-2026-11-20-rag-streaming.md](../design-2026-11-20-rag-streaming.md)。
+
+`POST /rag/query` と同じ処理を行い、回答を届いた順に返す。スタックのパラメータ `RagStreamingEnabled` が `true` のときだけ存在する（既定は `false`）。
+
+**使える人:** スタックのパラメータ `RagStreamingAudience` で決まる。`admin`（既定）は Cognito の管理者グループだけ、`all` は全員。対象の外の利用者には、検索・生成・保存の前に **403** を返す（下の JSON）。`code` が `StreamingNotAllowed` のときは何も処理されていないので、呼び出し側は同じ質問を `POST /rag/query` へ送ってよい。画面は `NEXT_PUBLIC_RAG_STREAMING`（`admin`／`on`）で同じ対象に合わせ、対象の外の利用者ではこの経路を呼ばない。
+
+```json
+{ "error": "Forbidden", "code": "StreamingNotAllowed", "message": "Streaming is not available for this user" }
+```
+
+**対象のモード:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。これらは `POST /rag/query` を使う。
+
+**Request:** `POST /rag/query` と同じ（`sessionId`・`query`・`mode`・`filters`）。メソッドは POST だけ。
+
+**Response（200）:** `Content-Type: text/event-stream`。1 つのイベントは `event: 名前` と `data: JSON` の 2 行と空行。
+
+| 順 | event | data | 出る時 |
+|---|---|---|---|
+| 1 | `stage` | `{ "key": "accepted", "sessionId" }` | 入力の検査と所有者の確認の直後 |
+| 2 | `context` | `{ "modelFromQuestion" }` | 同上。質問から機種を読むのは今は先輩チャットだけなので、`develop` では常に `null`（項目の形だけ先に決めておく） |
+| 3 | `stage` | `{ "key": "search", "state": "start" }` → `{ "key": "search", "state": "done", "count" }` | 検索の前後。`count` は生成に渡す資料の件数（見つからないときは 0） |
+| 4 | `sources` | `{ "pageCandidates", "sourceDocuments", "citations" }` | 生成の前。回答（`responseType: pages`）のときだけ |
+| 5 | `stage` | `{ "key": "answer", "state": "start" }` | 生成の開始 |
+| 6 | `delta` | `{ "text" }` | 回答本文の続き。何回も届く |
+| 7 | `done` | `POST /rag/query` の 200 の本文と同じ JSON | 保存の後 |
+| — | `error` | `POST /rag/query` の 500 の本文と同じ JSON | 始まった後に失敗した時。`done` の代わり |
+
+- 回答の冒頭の注記（機種未指定のときの 1 文など）は、最初の `delta` で届く。
+- `delta` の `text` を順につないだものは、`done` の `content` と一致する。
+- 聞き返し（`clarify`）と見つからない（`not_found`）は `delta` を送らない。
+- 送るものが無い間は、10 秒おきに空のコメント行（`: ping`）を送る。イベントではない。
+- 入力の誤り・認証の失敗・所有者の不一致は、ストリームを始めずに `POST /rag/query` と同じ 400・401・403・404・409 を返す。
+- 始まった後の失敗は、ステータスが 200 のまま `error` が届く。`done` も `error` も届かずに終わったら、通信が途切れている。
+
+**呼び出し側の決まり**
+
+- 同じ質問を自動で `POST /rag/query` へ送り直してよいのは、**処理されていないと応答で分かったときだけ**。経路が無い（API Gateway の 403 `Missing Authentication Token`、または Lambda の返事ではない 404）ときと、対象の外（403 `StreamingNotAllowed`）のとき。
+  - Lambda が返す 404（本文に `error` がある。会話が存在しない・他人のものの `NotFound`「Session not found」）は、経路が無い 404 ではない。要求が届いた上での返事なので送り直さず、エラーとして扱う。
+- それ以外は送り直さない。200 が返った後はもちろん、**応答が返る前に通信が切れたときも送り直さない**（要求がサーバーに届いていることがあり、サーバーは最後まで走って回答を保存するので、2 回保存される）。会話の ID が分かっていれば、`GET /chat/sessions/{sessionId}/messages` で保存済みの回答を読む。
+- 読み取りを途中でやめても、サーバーの処理は止まらない。回答は保存される。
+- `userId` は ID トークンから決まる。要求の本文の `userId` は使わない（`POST /rag/query` と同じ）。
+
+**`itai` 環境の試行との違い:** `itai` ブランチの実装は、`itai` にだけある項目（注記を省く `omitNotices`、`sources` の `assumptions`）も扱う。`develop` には `POST /rag/query` にその項目が無いので、この節には書いていない。項目を `develop` に入れるときに、この節へ足す。
+
+**ログ:** `rag_request` の 1 行に `streamed: true`・`firstEventMs`・`firstDeltaMs` が付く（`route` は `/rag/query/stream`）。本文と `delta` の中身は出さない。
+
 ## GET /rag/document
 
 > 最終検証: 2026-09-25 — document_open の記録条件・失敗時の継続を #111 実装と照合（未デプロイ。#111 のマージ・デプロイ後に有効）
@@ -168,7 +216,10 @@ Authorization: Bearer <IdToken>
 |---|---|---|
 | 400 | `InvalidDocumentUri` | `s3://` でない / bucket・key 欠落 / キーに `..` を含む / 許可外バケット（KB データソースの prefix 配下と documents バケット以外）。**存在するバケット名を外部に教えないため、これらは区別せず 400 に丸める** |
 | 401 | `Unauthorized` | 未認証 |
+| 403 | （API Gateway / WAF の本文） | 許可された IP の外など。**Lambda は 403 を返さない**（Lambda より前の WAF の IP 許可・API のリソースポリシーから返る）。ログインし直しても直らないので、フロントの `/doc` はログイン画面へ送らず、「この資料を開くことが許可されませんでした。社内のネットワークから接続しているかを確かめてください。…」と表示する |
 | 502 | `PresignFailed` | S3 プリサイン発行の失敗 |
+
+> 最終検証: 2026-12-03 — 403 の行だけ。Lambda が 403 を返さないことを `handle_document_request`（app.py）で、フロントの扱いを `frontend/src/lib/documents.ts` と単体テストで確認。WAF・API Gateway が返す 403 の実際の本文は未実測
 
 **期限切れプリサイン URL の想定挙動（設計）:**
 
@@ -191,6 +242,22 @@ Authorization: Bearer <IdToken>
 { "error": "InternalServerError", "message": "処理に失敗しました。時間をおいて再度お試しください。", "requestId": "<requestId>" }
 ```
 
+### 生成の時間切れは 503 `GenerationTimeout`（やり直さない）
+
+> 最終検証: 2026-12-03 — 生成の時間切れの 503・既定の期限なし・やり直しの回数を app.py・telemetry.py・単体テスト（tests/unit/test_rag_generation_timeout.py）と照合（未デプロイ。マージ・SAM デプロイ後に有効。実環境での発生は未確認）
+
+同期の回答（通常・法令・先輩チャット）の生成が、読み取りの時間切れ（`BEDROCK_READ_TIMEOUT`、既定 25 秒）や Bedrock の `ModelTimeoutException` になった時は、同じ生成をやり直さず **503** を返す。回答は保存しない。`rag_error` は `statusCode=503`・`stage=generate` で出る。
+
+```json
+{ "error": "GenerationTimeout", "message": "回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。", "requestId": "<requestId>" }
+```
+
+- **既定は生成の期限なし。** 読み取りの期限は、検索などに時間を使っても短くしない。生成が返れば、受付から 29 秒を過ぎていても成功として保存する（利用者には API Gateway の 504 が返る。保存された回答は、会話を開き直すと読める）。
+- 29 秒を過ぎてから時間切れになった時は、利用者には先に 504 が返っており、回答は保存されない。
+- SAM のパラメータ `GenerationDeadlineSeconds`（環境変数 `GENERATION_DEADLINE_SECONDS`。0 か 3.5〜28.5、既定 0）を指定した時だけ、読み取りの期限を、受付からその秒数までの残りに合わせて短くする（生成が終わる時刻や 503 が届く時刻の保証ではない）。
+- スロットリング・一時的な 5xx・接続の失敗は、最初を含め 5 回までやり直す（期限を指定した時は、待った後の残りが `GENERATION_RETRY_MIN_REMAINING_SECONDS`、既定 10 秒以上ある時だけ）。
+- 503 には、ノウハウ検索の準備ができていない時の `KnowledgeUnavailable` もある。呼び出し側は `error` の名前で見分ける。
+
 CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文・質問文は含まない）。API Gateway のアクセスログも本契約の対象とし、`path` は含めず `resourcePath` を記録する。送信元 IP・User-Agent・利用者 ID（sub）は記録しない。
 
 全行の共通項目: `schemaVersion`（現在 `1`）, `event`, `requestId`（API Gateway のリクエスト ID。アクセスログの `requestId` と同じ値）, `route`（API Gateway の `resourcePath`。パス値は含まない）, `statusCode`（HTTP 応答が決まる前の行は `null`）, `latencyMs`（リクエスト開始からその行を出すまでの経過ミリ秒）, `ragLogicVersion`（SAMの必須パラメータ`RagLogicVersion`から環境変数`RAG_LOGIC_VERSION`へ渡す、検証済みソースのGit SHA）。旧配信や環境変数未設定時の互換フォールバックだけを`unknown`とする。
@@ -201,8 +268,9 @@ CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文�
 
 | event | 主な項目（共通項目に加えて） | 用途 |
 |---|---|---|
-| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
-| `rag_error` | `statusCode`（500）, `stage`（retrieve / generate / save / history / `unknown`）, `errorCode`, `exceptionClass`, `errorFingerprint` | 500 の段階と原因。同一原因の集約は `errorFingerprint` で行う |
+| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`。ストリーミング（`POST /rag/query/stream`。`itai` 環境のみ、develop マージ前）のときは `streamed`（`true`）・`firstEventMs`・`firstDeltaMs` が付く。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
+| `stream_emit_failed` | `name`（イベントの名前）, `errorType`（例外の種類）。共通項目は付かない | ストリーミングの途中経過を 1 件組み立てられなかった（回答は続ける）。`itai` 環境のみ、develop マージ前 |
+| `rag_error` | `statusCode`（500。生成の時間切れは 503）, `stage`（retrieve / generate / save / history / `unknown`）, `errorCode`, `exceptionClass`, `errorFingerprint` | 500 の段階と原因。同一原因の集約は `errorFingerprint` で行う |
 | `document_open` | `statusCode`（200）, `documentName` | 資料到達の追跡 |
 | `reformulation` | `statusCode` は `null`（共通項目のみ） | 直前の回答に言い換えの印（`reformulatedAt`）を付けた |
 | `law_reference_coverage` | `statusCode` は `null`。件数（選択・参照・全文・部分・省略）、参照文字数、理由別件数 | 法令の参照本文の取得範囲。本文は出さない |

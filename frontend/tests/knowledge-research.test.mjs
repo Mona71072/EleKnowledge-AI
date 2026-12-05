@@ -274,8 +274,35 @@ test('does not accept unsolicited privileged Markdown payloads and reports an un
   }), (error) => {
     assert.equal(error.code, 'unavailable');
     assert.equal(error.message, 'ノウハウMarkdownの検索準備ができていません。管理者が取込設定を確認してください。');
+    assert.equal(error.retryable, false);
     return true;
   });
+});
+
+test('tells a generation timeout (503 GenerationTimeout) apart from an unprepared knowhow index', async () => {
+  const notReady = 'ノウハウMarkdownの検索準備ができていません。管理者が取込設定を確認してください。';
+  const timeoutMessage = '回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。';
+  const query = (body, includeKnowhow, json) => queryKnowledgeSource({
+    baseUrl: BASE, getToken: async () => TOKEN, mode: 'normal', query: 'question',
+    ...(includeKnowhow ? { includeKnowhow: true } : {}),
+    fetchImpl: async () => (json ? { ok: false, status: 503, json } : response(body, 503)),
+  });
+
+  for (const includeKnowhow of [true, false]) {
+    await assert.rejects(query({ error: 'GenerationTimeout', message: 'server text', requestId: 'r' }, includeKnowhow), (error) => {
+      assert.equal(error.code, 'timeout');
+      assert.equal(error.message, timeoutMessage);
+      assert.equal(error.retryable, true);
+      return true;
+    });
+  }
+  await assert.rejects(query({ error: 'KnowledgeUnavailable', message: 'x' }, true),
+    (error) => error.code === 'unavailable' && error.message === notReady && error.retryable === false);
+  await assert.rejects(query(undefined, true, async () => { throw new SyntaxError('not json'); }),
+    (error) => error.code === 'unavailable' && error.message === notReady);
+  await assert.rejects(query({ error: 'InternalServerError' }, true),
+    (error) => error.code === 'server' && error.retryable === false);
+  await assert.rejects(query({ error: 'KnowledgeUnavailable' }, false), (error) => error.code === 'server');
 });
 
 test('continues only the requested mode session and rejects invalid or mismatched session identifiers', async () => {

@@ -1,4 +1,6 @@
 """EleKnowledge RAG Lambda: Knowledge Base 検索と Bedrock 生成。"""
+import functools
+import random
 import hashlib
 import json
 import os
@@ -14,6 +16,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from urllib.parse import urlparse
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import ConnectionClosedError, ConnectionError as BotoConnectionError
+from botocore.exceptions import ReadTimeoutError
 from botocore.config import Config
 from botocore.config import Config as BotoConfig
 try:
@@ -149,6 +153,9 @@ KNOWHOW_ENABLED = os.environ.get('KNOWHOW_ENABLED', 'false').strip().lower() == 
 KNOWHOW_INDEX_BUCKET = os.environ.get('KNOWHOW_INDEX_BUCKET', '').strip()
 KNOWHOW_INDEX_KEY = os.environ.get('KNOWHOW_INDEX_KEY', '').strip()
 ADMIN_GROUP_NAME = os.environ.get('ADMIN_GROUP_NAME', 'admin').strip() or 'admin'
+# POST /rag/query/stream を使える人。'all' のときだけ全員、それ以外の値（未設定を含む）は管理者だけ。
+RAG_STREAMING_AUDIENCE = os.environ.get('RAG_STREAMING_AUDIENCE', 'admin').strip().lower()
+STREAMING_NOT_ALLOWED_CODE = 'StreamingNotAllowed'
 LAW_DATA_BUCKET_NAME = os.environ.get('LAW_DATA_BUCKET_NAME', '').strip()
 LAW_DATA_BUCKET_OWNER = os.environ.get('LAW_DATA_BUCKET_OWNER', '').strip()
 LAW_FULL_TEXT_MAX_DOCUMENTS = 6
@@ -273,6 +280,74 @@ bedrock_runtime = boto3.client(
         connect_timeout=5,
     ),
 )
+# 同期の回答（POST /rag/query）の生成だけは、上のクライアントを使わない（2026-12-03）。
+# botocore の standard / adaptive の再試行は、読み取りの時間切れ（ReadTimeoutError は HTTPClientError）
+# も同じ生成をやり直す対象にし、設定では外せない（boto3 の Retries ガイド・botocore retries/standard.py）。
+# 25 秒の時間切れのあとにやり直すと、Lambda は同じ生成を最初から繰り返して動き続ける
+# （PR #270 の実測で 48〜136 秒）。そこで SDK の再試行を切り、時間切れではやり直さず、
+# スロットリング等の再試行は invoke_generation_within_deadline が判断する。
+SYNC_GENERATION_READ_TIMEOUT_SECONDS = int(os.environ.get('BEDROCK_READ_TIMEOUT', '25'))
+SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS = 2
+# Config の max_attempts は最初の 1 回を含まない（boto3 Retries ガイド）。従来と同じ回数にそろえる。
+SYNC_GENERATION_MAX_ATTEMPTS = 1 + int(os.environ.get('BEDROCK_MAX_ATTEMPTS', '4'))
+# 期限つき（下の GENERATION_DEADLINE_SECONDS を指定した時）だけ: スロットリング等のあとにやり直すのは、
+# 待った後の期限までの残りがこの秒数以上ある時だけ。通常の生成は 10〜20 秒かかり、これより少ないと、
+# やり直しても期限で切れて費用だけかかる（PR #270 と同じ考え方）。期限なし（既定）では使わない。
+GENERATION_RETRY_MIN_REMAINING_SECONDS = float(
+    os.environ.get('GENERATION_RETRY_MIN_REMAINING_SECONDS', '10')
+)
+# 生成の期限（受付からの秒）。既定は「期限なし」（2026-12-03 itai 決定）。
+# - 期限なし（未設定・空・0）: 読み取りの期限は BEDROCK_READ_TIMEOUT（25 秒）のまま。残り時間で短くせず、
+#   残りが少なくてもモデルを呼ぶ。生成が 25 秒以内に返れば、受付から 29 秒を過ぎていても成功として保存する
+#   （利用者には API Gateway の 504 が返る。保存された回答は会話を開き直すと読める。画面が自動で読み直すのは
+#   PR #255 が入った後）。
+#   期限で打ち切ると、今は成功している遅い回答がエラーになる（共有 dev の 11/19 以降の 66 件で、29 秒の 504 は
+#   7 件なのに、期限 26 秒では 25〜26 件、28.5 秒でも 16〜18 件が間に合わない）。
+# - 期限つき（3.5〜28.5 の値）: 生成の呼び出しを戻したい時刻（成功でも時間切れでも）。読み取りの期限は、
+#   ここまでの残りから接続の期限（SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS）と戻ってからの余裕を引いて決める。
+#   短くするのは読み取り 1 回ごとの上限で、生成が終わる時刻や 503 が利用者に届く時刻を保証するものではない
+#   （クライアントの用意に時間がかかった時・応答が分かれて届いた時・生成の前の処理が期限を過ぎた時は超える）。
+#   時間切れの 503 を、なるべく 29 秒の前に返したい時に使う。
+# 戻ってから 503 を組み立てて返すまでの余裕（例外の処理・ログ 2 行・JSON。実測ではミリ秒単位）。
+GENERATION_RETURN_MARGIN_SECONDS = 0.5
+# 上限: 時間切れの 503 も 29 秒までに返すため、29 秒から 503 を返す余裕を引いた値まで。
+GENERATION_DEADLINE_MAX_SECONDS = 29 - GENERATION_RETURN_MARGIN_SECONDS
+# 下限: 接続の期限・戻ってからの余裕・読み取り 1 秒（読み取りの期限は整数秒）を取れなければ、生成を一度も
+# 呼べず、生成が要る質問がすべて 503 になる。
+GENERATION_DEADLINE_MIN_SECONDS = SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS + GENERATION_RETURN_MARGIN_SECONDS + 1
+
+
+def _parse_generation_deadline(raw) -> float | None:
+    """GENERATION_DEADLINE_SECONDS を読む。未設定・空・0 は期限なし（None）。範囲外は起動時に止める。"""
+    if raw is None or not str(raw).strip():
+        return None
+    value = float(raw)
+    if value == 0:
+        return None
+    if not GENERATION_DEADLINE_MIN_SECONDS <= value <= GENERATION_DEADLINE_MAX_SECONDS:
+        raise ValueError(
+            f'GENERATION_DEADLINE_SECONDS must be 0 (no deadline) or between '
+            f'{GENERATION_DEADLINE_MIN_SECONDS} and {GENERATION_DEADLINE_MAX_SECONDS}')
+    return value
+
+
+GENERATION_DEADLINE_SECONDS = _parse_generation_deadline(os.environ.get('GENERATION_DEADLINE_SECONDS'))
+
+
+@functools.lru_cache(maxsize=None)
+def _sync_generation_client(read_timeout_seconds: int):
+    """同期の生成用のクライアント（読み取りの期限ごとに 1 つ。SDK の再試行なし）。"""
+    return boto3.client(
+        'bedrock-runtime',
+        region_name=AWS_REGION,
+        config=Config(
+            connect_timeout=SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS,
+            read_timeout=read_timeout_seconds,
+            retries={'total_max_attempts': 1},
+        ),
+    )
+
+
 bedrock_runtime_query_rewrite = None
 # 非同期の見出しタスク起動は回答を待たせない短いクライアントで行う。
 lambda_client = boto3.client('lambda', region_name=AWS_REGION,
@@ -313,6 +388,123 @@ def _get_query_rewrite_client():
             ),
         )
     return bedrock_runtime_query_rewrite
+
+
+class GenerationTimeoutError(Exception):
+    """同期の生成が読み取りの期限（期限つきの時は生成の期限）までに終わらなかった。やり直さずに利用者へ返す。"""
+
+
+# 504 は画面（PR #255）が「API Gateway で切れたので保存された回答を読み直す」合図に使う。
+# この失敗では回答を保存しないので 503 にする（形は 500 と同じ error / message / requestId）。
+GENERATION_TIMEOUT_RESPONSE = {
+    'status_code': 503,
+    'error_name': 'GenerationTimeout',
+    'message': '回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。',
+    'stage': 'generate',
+}
+
+
+# 再試行の待ち時間の基準（boto3 の standard と同じ: スロットリング 1 秒・一時的な失敗 50 ミリ秒、上限 20 秒）
+GENERATION_RETRY_THROTTLE_BASE_SECONDS = 1.0
+GENERATION_RETRY_TRANSIENT_BASE_SECONDS = 0.05
+GENERATION_RETRY_MAX_BACKOFF_SECONDS = 20
+_GENERATION_THROTTLE_CODES = frozenset({
+    'Throttling', 'ThrottlingException', 'TooManyRequestsException', 'ServiceUnavailableException',
+})
+# モデル側の時間切れ（408）。botocore も再試行しない。読み取りの時間切れと同じ案内にする。
+_GENERATION_TIMEOUT_CODES = frozenset({'ModelTimeoutException'})
+
+
+def _generation_failure_kind(error) -> str | None:
+    """'timeout'（やり直さない）・'throttle' / 'transient'（残り時間があればやり直す）・None（やり直さない）。"""
+    if isinstance(error, ReadTimeoutError):
+        return 'timeout'
+    if isinstance(error, ClientError):
+        code = (error.response.get('Error') or {}).get('Code')
+        status = (error.response.get('ResponseMetadata') or {}).get('HTTPStatusCode')
+        if code in _GENERATION_TIMEOUT_CODES:
+            return 'timeout'
+        if code in _GENERATION_THROTTLE_CODES or status == 429:
+            return 'throttle'
+        return 'transient' if status in (500, 502, 503, 504) else None
+    if isinstance(error, (BotoConnectionError, ConnectionClosedError)):
+        return 'transient'
+    return None
+
+
+def _log_generation_attempt(event_name: str, call_name: str, attempt: int, started: float,
+                            request_id: str = None, **fields) -> None:
+    # 質問文・本文・userId は出さない。再試行の行は、成功したやり直しで P1-rag-error-lines が鳴らないよう
+    # Error / Exception の語を含めない（失敗を返す時は error_response の rag_error 行が鳴らす）。
+    # requestId（API Gateway）は rag_error / rag_request の行と突き合わせるため。渡されない呼び出しでは省く。
+    print(json.dumps({
+        'event': event_name, **({'requestId': request_id} if request_id else {}),
+        'call': call_name, 'attempt': attempt,
+        'elapsedMs': int((time.monotonic() - started) * 1000), **fields,
+    }, separators=(',', ':')))
+
+
+def invoke_generation_within_deadline(deadline, model_id: str, system_prompt: str,
+                                      messages: list, call_name: str = 'answer',
+                                      invoke=None, request_id: str = None, **kwargs) -> tuple:
+    """同期の回答の生成。読み取りの時間切れではやり直さず GenerationTimeoutError を出す。
+
+    deadline が None（既定の「期限なし」）: 読み取りの期限は BEDROCK_READ_TIMEOUT のまま。スロットリング・
+    一時的な 5xx・接続の失敗は、従来の SDK の再試行と同じく回数（SYNC_GENERATION_MAX_ATTEMPTS）の中で
+    やり直す（時間切れのやり直しだけを外した形）。
+    deadline（time.monotonic() 基準）を渡した時: この呼び出しを戻したい時刻。読み取りの期限は、残りから
+    接続の期限と戻ってからの余裕を引いた整数秒（上限は BEDROCK_READ_TIMEOUT）。やり直すのは、待った後の
+    残りが GENERATION_RETRY_MIN_REMAINING_SECONDS 以上ある時だけ。
+    invoke は invoke_generation と同じ形の生成関数（API の引用の経路などを同じ規則で呼ぶため）。
+    request_id は API Gateway のリクエスト ID（ログの行に付ける。生成には渡さない）。
+    """
+    invoke = invoke or invoke_generation
+    if kwargs.get('on_text') is not None:
+        # 本文を流す呼び出し（ストリーミング。生成関数に on_text が渡る）は、途中まで流した本文を
+        # 流し直さないよう、ここではやり直さず、期限も付けず、共有のクライアントで 1 回だけ呼ぶ。
+        # 共有のクライアントの SDK の再試行は、流し始める前の要求にしか効かない。
+        return invoke(bedrock_runtime, model_id, system_prompt, messages,
+                      call_name=call_name, **kwargs)
+    log = functools.partial(_log_generation_attempt, request_id=request_id)
+    started = time.monotonic()
+    attempt = 0
+    while True:
+        attempt += 1
+        read_timeout = SYNC_GENERATION_READ_TIMEOUT_SECONDS
+        if deadline is not None:
+            # 接続に上限いっぱいかかっても、deadline を超えて戻らないように引く
+            usable = (deadline - time.monotonic() - SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS
+                      - GENERATION_RETURN_MARGIN_SECONDS)
+            read_timeout = min(read_timeout, int(usable))
+        if read_timeout < 1:
+            log('generation_timeout', call_name, attempt, started, cause='no_time_left',
+                retried=False, readTimeoutSeconds=None, deadlineSet=deadline is not None)
+            raise GenerationTimeoutError('no time left for generation')
+        try:
+            return invoke(_sync_generation_client(read_timeout), model_id, system_prompt, messages,
+                          call_name=call_name, **kwargs)
+        except (ClientError, BotoCoreError) as error:
+            kind = _generation_failure_kind(error)
+            if kind == 'timeout':
+                log(
+                    'generation_timeout', call_name, attempt, started, retried=False,
+                    cause='model_timeout' if isinstance(error, ClientError) else 'read_timeout',
+                    readTimeoutSeconds=read_timeout, deadlineSet=deadline is not None,
+                )
+                raise GenerationTimeoutError('generation timed out') from error
+            if kind is None or attempt >= SYNC_GENERATION_MAX_ATTEMPTS:
+                raise
+            base = (GENERATION_RETRY_THROTTLE_BASE_SECONDS if kind == 'throttle'
+                    else GENERATION_RETRY_TRANSIENT_BASE_SECONDS)
+            delay = random.random() * min(GENERATION_RETRY_MAX_BACKOFF_SECONDS,
+                                          base * (2 ** (attempt - 1)))
+            if (deadline is not None and deadline - time.monotonic() - delay
+                    < GENERATION_RETRY_MIN_REMAINING_SECONDS):
+                log('generation_retry_skipped', call_name, attempt, started, reason=kind)
+                raise
+            log('generation_retry', call_name, attempt, started,
+                reason=kind, delayMs=int(delay * 1000))
+            time.sleep(delay)
 
 
 # フロントの安定キー → Knowledge Base の実メタデータ `category` 値。
@@ -647,7 +839,10 @@ def enqueue_session_title(session_id: str, message_id: str, user_id: str, query:
         return
     try:
         lambda_client.invoke(
-            FunctionName=os.environ['AWS_LAMBDA_FUNCTION_NAME'],
+            # rag-stream は Web Adapter の後ろで動き、この内部の呼び出しを受けられない。
+            # SESSION_TITLE_FUNCTION_NAME で同期の rag を指す（未設定なら今までどおり自分自身）。
+            FunctionName=(os.environ.get('SESSION_TITLE_FUNCTION_NAME')
+                          or os.environ['AWS_LAMBDA_FUNCTION_NAME']),
             InvocationType='Event',
             Payload=json.dumps({
                 '_internalTask': 'session-title',
@@ -2228,13 +2423,22 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
                       max_tokens: int = None, temperature: float = None,
                       apply_generation_settings: bool = True,
                       ensure_ascii: bool = True,
-                      call_name: str = 'answer') -> tuple:
-    """モデル能力に応じて生成し、本文・usage・停止理由を返す。"""
+                      call_name: str = 'answer',
+                      on_text=None) -> tuple:
+    """モデル能力に応じて生成し、本文・usage・停止理由を返す。
+
+    on_text を渡すと、同じ要求をストリーミングの API（converse_stream /
+    invoke_model_with_response_stream）で呼び、本文の続きが届くたびに on_text(文字列) を呼ぶ。
+    返す本文は、on_text に渡した文字列を順につないだものと同じ。
+    """
     api, content, usage, stop_reason = _call_generation_api(
         client, model_id, system_prompt, messages, max_tokens=max_tokens,
         temperature=temperature, apply_generation_settings=apply_generation_settings,
-        ensure_ascii=ensure_ascii, call_name=call_name,
+        ensure_ascii=ensure_ascii, call_name=call_name, on_text=on_text,
     )
+    if api == 'stream':
+        # ストリーミングの経路は、つないだ本文をそのまま返す
+        return content, usage, stop_reason
     if api == 'converse':
         text = ''.join(
             block.get('text', '') for block in content
@@ -2250,6 +2454,8 @@ def invoke_generation_with_citations(client, model_id: str, system_prompt: str, 
 
     生成の設定（max_tokens・thinking・effort）は invoke_generation と同じ。応答の形が想定と違えば
     citation_rendering.CitationResponseError を投げる（呼び出し側が従来の経路でやり直す）。
+    ストリーミング（on_text）は受けない。本文を出しながら出典を足す処理が無いため
+    （docs/design-2026-11-20-rag-streaming.md S8・L6）。
     """
     api, content, usage, stop_reason = _call_generation_api(
         client, model_id, system_prompt, messages, call_name=call_name,
@@ -2263,8 +2469,12 @@ def _call_generation_api(client, model_id: str, system_prompt: str, messages: li
                          max_tokens: int = None, temperature: float = None,
                          apply_generation_settings: bool = True,
                          ensure_ascii: bool = True,
-                         call_name: str = 'answer') -> tuple:
-    """モデルの種類で converse / invoke_model を呼び、(api, 応答の content, usage, 停止理由) を返す。"""
+                         call_name: str = 'answer',
+                         on_text=None) -> tuple:
+    """モデルの種類で converse / invoke_model を呼び、(api, 応答の content, usage, 停止理由) を返す。
+
+    on_text を渡すとストリーミングの API で呼び、('stream', つないだ本文, usage, 停止理由) を返す。
+    """
     profile = get_model_profile(model_id)
     request_body = build_generation_request(
         system_prompt, messages, model_id, max_tokens=max_tokens,
@@ -2278,6 +2488,9 @@ def _call_generation_api(client, model_id: str, system_prompt: str, messages: li
         inference_config = {'maxTokens': request_body['max_tokens']}
         if profile.sampling and 'temperature' in request_body:
             inference_config['temperature'] = request_body['temperature']
+        if on_text is not None:
+            return ('stream', *_converse_stream(
+                client, model_id, converse_messages, system, inference_config, call_name, on_text))
         response = client.converse(
             modelId=model_id,
             messages=converse_messages,
@@ -2298,6 +2511,9 @@ def _call_generation_api(client, model_id: str, system_prompt: str, messages: li
             'cacheWriteInputTokens': usage.get('cacheWriteInputTokens', 0),
         }, stop_reason
 
+    if on_text is not None:
+        return ('stream', *_invoke_model_stream(
+            client, model_id, json.dumps(request_body, ensure_ascii=ensure_ascii), call_name, on_text))
     response = client.invoke_model(
         modelId=model_id,
         body=json.dumps(request_body, ensure_ascii=ensure_ascii),
@@ -2317,6 +2533,74 @@ def _call_generation_api(client, model_id: str, system_prompt: str, messages: li
     }, stop_reason
 
 
+def _converse_stream(client, model_id: str, converse_messages: list, system,
+                     inference_config: dict, call_name: str, on_text) -> tuple:
+    """converse_stream で生成し、本文の続きを on_text に渡す。考える過程のブロックは渡さない。"""
+    response = client.converse_stream(
+        modelId=model_id,
+        messages=converse_messages,
+        system=system,
+        inferenceConfig=inference_config,
+    )
+    parts = []
+    usage = {}
+    stop_reason = None
+    for item in response.get('stream') or []:
+        text = ((item.get('contentBlockDelta') or {}).get('delta') or {}).get('text')
+        if isinstance(text, str) and text:
+            parts.append(text)
+            on_text(text)
+        if 'messageStop' in item:
+            stop_reason = (item.get('messageStop') or {}).get('stopReason')
+        if 'metadata' in item:
+            usage = (item.get('metadata') or {}).get('usage') or {}
+    if stop_reason == 'max_tokens':
+        print(json.dumps({
+            'event': 'generation_truncated', 'api': 'converse', 'call': call_name,
+        }, separators=(',', ':')))
+    return ''.join(parts), {
+        'inputTokens': usage.get('inputTokens'),
+        'outputTokens': usage.get('outputTokens'),
+        'cacheReadInputTokens': usage.get('cacheReadInputTokens', 0),
+        'cacheWriteInputTokens': usage.get('cacheWriteInputTokens', 0),
+    }, stop_reason
+
+
+def _invoke_model_stream(client, model_id: str, body: str, call_name: str, on_text) -> tuple:
+    """invoke_model_with_response_stream で生成し、本文の続きを on_text に渡す。"""
+    response = client.invoke_model_with_response_stream(modelId=model_id, body=body)
+    parts = []
+    usage = {}
+    stop_reason = None
+    for item in response.get('body') or []:
+        raw = (item.get('chunk') or {}).get('bytes')
+        if not raw:
+            continue
+        data = json.loads(raw)
+        kind = data.get('type')
+        if kind == 'content_block_delta':
+            delta = data.get('delta') or {}
+            text = delta.get('text')
+            if delta.get('type') == 'text_delta' and isinstance(text, str) and text:
+                parts.append(text)
+                on_text(text)
+        elif kind == 'message_start':
+            usage.update((data.get('message') or {}).get('usage') or {})
+        elif kind == 'message_delta':
+            usage.update(data.get('usage') or {})
+            stop_reason = (data.get('delta') or {}).get('stop_reason') or stop_reason
+    if stop_reason == 'max_tokens':
+        print(json.dumps({
+            'event': 'generation_truncated', 'api': 'invoke', 'call': call_name,
+        }, separators=(',', ':')))
+    return ''.join(parts), {
+        'inputTokens': usage.get('input_tokens'),
+        'outputTokens': usage.get('output_tokens'),
+        'cacheReadInputTokens': usage.get('cache_read_input_tokens', 0),
+        'cacheWriteInputTokens': usage.get('cache_creation_input_tokens', 0),
+    }, stop_reason
+
+
 def extract_response_text(response_body: dict) -> str:
     """content から最初の text ブロックを返す（thinking ブロックが先頭に来る場合に備える）。"""
     for block in response_body.get("content") or []:
@@ -2325,10 +2609,12 @@ def extract_response_text(response_body: dict) -> str:
     return ""
 
 
-def _generate_knowhow_text(system_prompt: str, messages: list) -> str:
+def _generate_knowhow_text(system_prompt: str, messages: list, generation_deadline=None,
+                           request_id: str = None) -> str:
     """ノウハウ回答の生成。空・空白のみは成功として扱わない。"""
-    text = invoke_generation(
-        bedrock_runtime, BEDROCK_MODEL_ID, system_prompt, messages, call_name='knowhow_answer',
+    text = invoke_generation_within_deadline(
+        generation_deadline, BEDROCK_MODEL_ID, system_prompt, messages, call_name='knowhow_answer',
+        request_id=request_id,
     )[0]
     if not isinstance(text, str) or not text.strip():
         raise EmptyGenerationError('empty generation')
@@ -2397,9 +2683,15 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
                                   mode: str = "normal", search_query: str = None,
                                   rank_key: str = None, return_meta: bool = False,
                                   api_citations: bool = False, law_api_citations: bool = False,
-                                  request_deadline: float = None):
+                                  request_deadline: float = None,
+                                  on_text=None, generation_deadline: float = None,
+                                  request_id: str = None):
     """
     設定された Bedrock モデルと Knowledge Base の検索結果から回答を生成する。
+    generation_deadline（time.monotonic() 基準）までに終わらなければ、やり直さず GenerationTimeoutError。
+
+    on_text を渡すと、本文の続きが届くたびに on_text(文字列) を呼ぶ（ストリーミング。
+    docs/design-2026-11-20-rag-streaming.md）。
 
     return_meta=True のときは (本文, 生成メタ) を返す（検索トレース用）。生成メタは
     promptVersion・modelId・requestStyle・thinking・トークン数・停止理由・時間を持つ。
@@ -2411,6 +2703,10 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
 
     law_api_citations=True（法令モード・ノウハウなし・出典になる法令の参照ありのときだけ効く）は、
     同じ仕組みで法令の参照を渡し、本文に「（法令名 条文）」を足す。api_citations とは独立。
+
+    on_text を渡した時（ストリーミング）は、api_citations・law_api_citations が True でも従来の経路で生成する。
+    request_deadline は新しい経路の失敗後に従来の経路でやり直すかの判定だけに使い、生成そのものの期限は
+    generation_deadline（両方の経路に効く。時間切れは従来の経路でもやり直さない）。
 
     Args:
         query: Raw user turn (saved to history as-is)
@@ -2436,9 +2732,14 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
         system_prompt = build_system_prompt(mode, has_knowhow_candidates(kb_results.get('_knowhow')))
 
         citation_fallback = None
-        use_law_citations = (law_api_citations and mode == 'law' and not kb_results.get('_knowhow')
+        # ストリーミング（on_text あり）では API の引用を使わず、従来の出典の経路で流す。本文を出しながら
+        # 出典を足す処理が無いため（docs/design-2026-11-20-rag-streaming.md S8・L6）。ハンドラも渡さないが、
+        # 直接呼ばれた時のためにここでも外す
+        use_law_citations = (law_api_citations and on_text is None and mode == 'law'
+                             and not kb_results.get('_knowhow')
                              and is_law_api_citation_eligible(selected_results))
-        use_normal_citations = (api_citations and mode != 'law' and not kb_results.get('_knowhow')
+        use_normal_citations = (api_citations and on_text is None and mode != 'law'
+                                and not kb_results.get('_knowhow')
                                 and is_api_citation_eligible(selected_results))
         if use_normal_citations or use_law_citations:
             generation_started = time.perf_counter()
@@ -2448,7 +2749,11 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
                     system_prompt, generation_started, return_meta,
                     glossary_entries=kb_results.get('_glossary'),
                     law=use_law_citations,
+                    generation_deadline=generation_deadline, request_id=request_id,
                 )
+            except GenerationTimeoutError:
+                # 時間切れは従来の経路でもやり直さない（#277。やり直しても間に合わない）
+                raise
             except Exception as exc:  # noqa: BLE001
                 # 失敗までに時間がかかっていたら、やり直さない（やり直すと API Gateway の 29 秒を超える）
                 # 要求全体の期限までの残りが、従来の生成に必要な見込みより少なくても、やり直さない
@@ -2471,9 +2776,10 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
         )
 
         generation_started = time.perf_counter()
-        assistant_message, usage, stop_reason = invoke_generation(
-            bedrock_runtime, BEDROCK_MODEL_ID, system_prompt, messages,
+        assistant_message, usage, stop_reason = invoke_generation_within_deadline(
+            generation_deadline, BEDROCK_MODEL_ID, system_prompt, messages, request_id=request_id,
             call_name='answer',
+            **({'on_text': on_text} if on_text is not None else {}),
         )
         if not isinstance(assistant_message, str) or not assistant_message.strip():
             raise EmptyGenerationError('empty generation')
@@ -2528,10 +2834,13 @@ def api_citation_law_system_prompt(system_prompt: str) -> str:
 def _generate_with_api_citations(query: str, selected_results: list, chat_history: list,
                                  search_query: str, system_prompt: str, started: float,
                                  return_meta: bool, glossary_entries: list = None,
-                                 law: bool = False):
+                                 law: bool = False, generation_deadline: float = None,
+                                 request_id: str = None):
     """API の引用の経路で生成し、出典表記つきの本文を返す（例外は呼び出し側で従来の経路へ）。
 
     law=True は法令モード（法令の指示・法令の search_result・「（法令名 条文）」の表記）。
+    生成は従来の経路と同じ invoke_generation_within_deadline で呼ぶ（同じクライアント・同じ期限
+    generation_deadline・時間切れでやり直さない規則。時間切れは GenerationTimeoutError）。
     """
     if law:
         cited_prompt = api_citation_law_system_prompt(system_prompt)
@@ -2545,8 +2854,9 @@ def _generate_with_api_citations(query: str, selected_results: list, chat_histor
             query, selected_results, chat_history, search_query=search_query,
             glossary_entries=glossary_entries,
         )
-    blocks, usage, stop_reason = invoke_generation_with_citations(
-        bedrock_runtime, BEDROCK_MODEL_ID, cited_prompt, messages, call_name='answer',
+    blocks, usage, stop_reason = invoke_generation_within_deadline(
+        generation_deadline, BEDROCK_MODEL_ID, cited_prompt, messages, call_name='answer',
+        invoke=invoke_generation_with_citations, request_id=request_id,
     )
     rendered = citation_rendering.render_cited_answer(blocks, sources)
     if not rendered['text'].strip():
@@ -3439,6 +3749,65 @@ def get_chat_history(session_id: str, limit: int = 10, mode: str = 'normal') -> 
 
 
 
+MODEL_UNSPECIFIED_NOTICE = (
+    '※機種未指定のため、一般資料・取扱機種スコープ内の候補を含みます。'
+    '特定機種の事実としては断定しないでください。'
+)
+
+
+def answer_notices(model_from_question, mode: str, filters: dict, page_candidates) -> str:
+    """回答（候補あり）の本文の冒頭に足す注記文を返す（無ければ空文字）。
+
+    生成の結果に依らないので、生成の前に決められる（ストリーミングでは先に送る）。
+    """
+    prefix = ''
+    if model_from_question:
+        prefix = question_model.notice(model_from_question) + '\n\n' + prefix
+    if mode != 'law' and not filters.get('modelType') and page_candidates:
+        # 機種未指定の一般検索であることを明示（断定防止）
+        prefix = MODEL_UNSPECIFIED_NOTICE + '\n\n' + prefix
+    return prefix
+
+
+def streaming_allowed_for(event) -> bool:
+    """ストリーミングの対象か。RAG_STREAMING_AUDIENCE が 'all' なら全員、それ以外は Cognito の管理者だけ。"""
+    return RAG_STREAMING_AUDIENCE == 'all' or is_admin_caller(event)
+
+
+def handle_stream_request(event, context, progress):
+    """POST /rag/query/stream の本体（stream_app が呼ぶ）。処理は同期と同じ handle_rag_request。
+
+    progress は stream_events.ProgressSink。記録は同期と同じ rag_request の 1 行で、
+    最初のイベント・最初の文字までの時間を足す（本文は出さない）。
+    """
+    started_at = time.perf_counter()
+    if not streaming_allowed_for(event):
+        # SECURITY: 画面のフラグは防御にならない（ログイン済みなら経路を直接呼べる）。対象の外は
+        # 検索も生成も保存もせずに断る。code を見た画面は、同期の経路でやり直してよい。
+        response = {
+            'statusCode': 403,
+            'headers': {
+                'Content-Type': 'application/json',
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Headers': 'Content-Type,Authorization',
+                'Access-Control-Allow-Methods': 'POST,OPTIONS',
+            },
+            'body': json.dumps({
+                'error': 'Forbidden',
+                'code': STREAMING_NOT_ALLOWED_CODE,
+                'message': 'Streaming is not available for this user',
+            }),
+        }
+    else:
+        response = handle_rag_request(event, context, started_at, progress=progress)
+    telemetry.log_request(event, response, started_at, extra={
+        'streamed': True,
+        'firstEventMs': progress.first_event_ms,
+        'firstDeltaMs': progress.first_delta_ms,
+    })
+    return response
+
+
 def lambda_handler(event, context):
     """1 リクエスト 1 行の構造化ログを出す外側。本体は handle_rag_request。"""
     # 非同期の見出し生成は HTTP リクエストではない。statusCode=0・requestId 空の
@@ -3451,9 +3820,13 @@ def lambda_handler(event, context):
     return response
 
 
-def handle_rag_request(event, context, started_at):
+def handle_rag_request(event, context, started_at, progress=None):
     """
     Handle RAG query
+
+    progress（省略可）は途中経過を出す口（stream_events.ProgressSink）。渡されたときだけ、
+    受付・検索・資料の一覧・回答本文の続きを順に出す。戻り値は同期と同じ（呼び出し側が
+    done / error として送る）。
     
     Expected event body:
     {
@@ -3474,6 +3847,12 @@ def handle_rag_request(event, context, started_at):
 
     # 見出し生成は非同期であり、通常応答はBedrock見出し生成を待たない。
     request_deadline = time.monotonic() + RESPONSE_TIME_BUDGET_SECONDS
+    # 回答の生成の期限（受付から GENERATION_DEADLINE_SECONDS）。既定は期限なし（None）。名前を request_deadline と
+    # 分けるのは、他の経路（API の引用など）が request_deadline を自分の判定に使っており、引数が重ならないようにするため。
+    generation_deadline = (
+        None if GENERATION_DEADLINE_SECONDS is None
+        else request_deadline + (GENERATION_DEADLINE_SECONDS - RESPONSE_TIME_BUDGET_SECONDS)
+    )
 
     # CORS headers
     headers = {
@@ -3714,6 +4093,15 @@ def handle_rag_request(event, context, started_at):
                     }, ensure_ascii=False),
                 }
 
+        if progress is not None and (mode == 'law' or include_knowhow):
+            # 設計 S8: ストリーミングは通常チャットの通常モードだけ。法令モード・先輩チャットは
+            # 同期の POST /rag/query を使う（途中経過を出す前に断るので、通常の 400 になる）
+            return validation_error('Streaming supports the normal mode only')
+        if progress is not None:
+            # 入力の検査と所有者の確認が済んだ。検索より前に、受け付けたことを知らせる
+            progress.emit('stage', {'key': 'accepted', 'sessionId': session_id})
+            progress.emit('context', {'modelFromQuestion': model_from_question})
+
         # Get chat history for context
         chat_history = get_chat_history(session_id, limit=5, mode=mode)
         # 直前の回答が「候補あり」で評価が無く 10 分以内なら、言い換えの印を付ける（暗黙の失敗信号）
@@ -3765,7 +4153,8 @@ def handle_rag_request(event, context, started_at):
         if knowhow_only:
             response_type, ai_response = knowhow_answer.answer(
                 query, knowhow_payload, chat_history,
-                _generate_knowhow_text,
+                functools.partial(_generate_knowhow_text, generation_deadline=generation_deadline,
+                                  request_id=telemetry.request_id_of(event)),
             )
             if model_from_question:
                 ai_response = question_model.notice(model_from_question) + '\n' + ai_response
@@ -3870,6 +4259,8 @@ def handle_rag_request(event, context, started_at):
             }
 
         # --- retrieve ---
+        if progress is not None:
+            progress.emit('stage', {'key': 'search', 'state': 'start'})
         # 検索トレース用（UI・生成には渡さない）
         trace_attempts = []
         rewrite_trace = knowhow_rewrite_trace
@@ -3965,6 +4356,9 @@ def handle_rag_request(event, context, started_at):
 
         # --- 弱い検索ゲート（作文で埋めない） ---
         if is_weak_retrieval(retrieval_results, mode='normal'):
+            if progress is not None:
+                # 見つからないときも検索の完了を知らせる（生成に渡す資料は 0 件）
+                progress.emit('stage', {'key': 'search', 'state': 'done', 'count': 0})
             response_type = 'not_found'
             ai_response = (
                 '現行法令データから十分な根拠を確認できませんでした。'
@@ -4063,17 +4457,39 @@ def handle_rag_request(event, context, started_at):
             kb_results.get('_lawSelectedResults') if mode == 'law'
             else select_retrieval_results(retrieval_results, mode=mode, rank_key=RERANK_RANK_KEY)
         ) or []
+        notice_prefix = answer_notices(model_from_question, mode, filters, page_candidates)
+        # 途中経過の口があれば、資料の一覧を先に出してから本文の続きを出す
+        # （法令・先輩チャットは入口で断っているので、ここへ来るのは通常モードだけ）
+        early_citations = None
+        if progress is not None:
+            early_citations = extract_citations(kb_results, mode, rank_key=RERANK_RANK_KEY)
+            progress.emit('stage', {'key': 'search', 'state': 'done',
+                                    'count': len(selected_for_model)})
+            progress.emit('sources', {
+                'pageCandidates': page_candidates,
+                'citations': early_citations[0],
+                'sourceDocuments': early_citations[1],
+            })
+            progress.emit('stage', {'key': 'answer', 'state': 'start'})
+            progress.delta(notice_prefix)
         generated = generate_response_with_claude(
             query, kb_results, chat_history, mode,
+            generation_deadline=generation_deadline,
+            request_id=telemetry.request_id_of(event),
             search_query=search_query,
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
             # 出典を API の引用で付ける（通常モードと法令モードは別の切り替え。先輩チャットは従来どおり）
             # 期限は、新しい経路が失敗した後に従来の経路でやり直すかの判定に使う（オンのときだけ渡す）
+            # ストリーミング（progress あり）では API の引用を使わない（設計 S8・L6。本文を出しながら出典を
+            # 足す処理が無い）。切り替えがオンでも従来の出典の経路で流す
             **({'api_citations': True, 'request_deadline': request_deadline}
-               if GENERATION_CITATIONS and mode != 'law' and not include_knowhow else {}),
+               if GENERATION_CITATIONS and mode != 'law' and not include_knowhow
+               and progress is None else {}),
             **({'law_api_citations': True, 'request_deadline': request_deadline}
-               if LAW_GENERATION_CITATIONS and mode == 'law' and not include_knowhow else {}),
+               if LAW_GENERATION_CITATIONS and mode == 'law' and not include_knowhow
+               and progress is None else {}),
+            **({'on_text': progress.delta} if progress is not None else {}),
         )
         # 生成メタはトレース用の任意情報。本文だけが返る実装（テストの差し替え等）でも応答は続ける
         if isinstance(generated, tuple):
@@ -4085,17 +4501,11 @@ def handle_rag_request(event, context, started_at):
             api_reference_list(api_citation_meta.get('references') or [])
             if api_citation_meta.get('mode') == 'api' else None
         )
-        if model_from_question:
-            ai_response = question_model.notice(model_from_question) + '\n\n' + ai_response
-        if mode != 'law' and not filters.get('modelType') and page_candidates:
-            # 機種未指定の一般検索であることを明示（断定防止）
-            ai_response = (
-                '※機種未指定のため、一般資料・取扱機種スコープ内の候補を含みます。'
-                '特定機種の事実としては断定しないでください。\n\n'
-                + ai_response
-            )
+        # 機種の読み取りの案内・機種未指定の注意は answer_notices で作った notice_prefix に寄せる
+        # （ストリーミングでは生成の前に送っている。API の引用の経路でも同じ前置きを付ける）
+        ai_response = notice_prefix + ai_response
 
-        citations, source_documents = extract_citations(
+        citations, source_documents = early_citations or extract_citations(
             kb_results, mode, rank_key=RERANK_RANK_KEY
         )
 
@@ -4168,6 +4578,12 @@ def handle_rag_request(event, context, started_at):
     except ClientError as e:
         # 段階（retrieve / generate / save）とエラーコードを構造化行に残し、利用者には一般化した本文だけを返す
         return telemetry.error_response(headers, e, started_at, event)
+
+    except GenerationTimeoutError as e:
+        # 生成が読み取りの期限（期限つきの時は生成の期限）までに終わらなかった。やり直しを促す本文で返し、
+        # 回答は保存しない。29 秒より前なら利用者に届く。期限なしで 29 秒を過ぎた時は、利用者には API Gateway の
+        # 504 が先に返っている（ClientError ではないので、ClientError の節の後でよい）
+        return telemetry.error_response(headers, e, started_at, event, **GENERATION_TIMEOUT_RESPONSE)
 
     except Exception as e:  # noqa: BLE001
         return telemetry.error_response(headers, e, started_at, event)

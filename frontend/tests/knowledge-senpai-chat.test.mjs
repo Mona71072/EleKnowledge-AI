@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createSenpaiChat } from '../src/lib/knowledge-senpai-chat.mjs';
+import { createSenpaiChat, isContinuationPaused } from '../src/lib/knowledge-senpai-chat.mjs';
+import { KnowledgeResearchError } from '../src/lib/knowledge-research.mjs';
 
 function answer(mode, sessionId, query = '質問') {
   return {
@@ -569,4 +570,59 @@ test('D16: with modes [normal] only the knowhow lane is queried and the law lane
   assert.equal(second.law.status, 'paused');
   assert.throws(() => createSenpaiChat({ modes: ['law'], querySource: async () => null }), (error) => error.code === 'validation');
   assert.throws(() => createSenpaiChat({ modes: ['normal', 'other'], querySource: async () => null }), (error) => error.code === 'validation');
+});
+
+test('a retryable failure (generation timeout, nothing saved) does not pause the lane, so the next send calls it again', async () => {
+  const calls = [];
+  let failedOnce = false;
+  const chat = createSenpaiChat({
+    querySource: async (request) => {
+      calls.push(request);
+      if (request.mode === 'normal' && !failedOnce) {
+        failedOnce = true;
+        throw new KnowledgeResearchError('timeout', '回答の作成に時間がかかりすぎたため、中断しました。', { retryable: true });
+      }
+      return answer(request.mode, request.mode === 'normal' ? 'technical-session' : 'law-session', request.query);
+    },
+  });
+
+  await chat.send('最初の質問');
+  await chat.send('もう一度');
+
+  const { turns } = chat.getSnapshot();
+  assert.equal(turns[0].normal.status, 'error');
+  assert.equal(turns[0].normal.message, '回答の作成に時間がかかりすぎたため、中断しました。');
+  assert.equal(turns[1].normal.status, 'success');
+  const normalCalls = calls.filter((call) => call.mode === 'normal');
+  assert.equal(normalCalls.length, 2);
+  assert.equal(normalCalls[1].sessionId, undefined);
+  chat.dispose();
+});
+
+test('a generation timeout in every lane still lets the same conversation continue', async () => {
+  const retryable = () => new KnowledgeResearchError('timeout', '回答の作成に時間がかかりすぎたため、中断しました。', { retryable: true });
+  const chat = createSenpaiChat({ querySource: async () => { throw retryable(); } });
+  await chat.send('最初の質問');
+  const snapshot = chat.getSnapshot();
+  assert.equal(snapshot.turns[0].normal.status, 'error');
+  assert.equal(snapshot.turns[0].normal.retryable, true);
+  assert.equal(snapshot.turns[0].law.retryable, true);
+  assert.equal(isContinuationPaused(snapshot, false), false);
+  chat.dispose();
+
+  const failing = createSenpaiChat({ querySource: async () => { throw new Error('temporary failure'); } });
+  await failing.send('最初の質問');
+  assert.equal(failing.getSnapshot().turns[0].normal.retryable, undefined);
+  assert.equal(isContinuationPaused(failing.getSnapshot(), false), true);
+  failing.dispose();
+});
+
+test('knowhow-only: a paused law lane plus a retryable knowhow error does not stop the conversation', () => {
+  const turn = (normal) => ({ id: 1, query: 'q', normal, law: { status: 'paused', message: '法令は使わない' } });
+  const snapshot = (normal, extra = {}) => ({ conversationId: null, running: false, turns: [turn(normal)], ...extra });
+  assert.equal(isContinuationPaused(snapshot({ status: 'error', message: 'm', retryable: true }), false), false);
+  assert.equal(isContinuationPaused(snapshot({ status: 'error', message: 'm' }), false), true);
+  assert.equal(isContinuationPaused(snapshot({ status: 'success' }), false), false);
+  assert.equal(isContinuationPaused(snapshot({ status: 'error', retryable: true }, { complete: false }), false), true);
+  assert.equal(isContinuationPaused({ conversationId: null, running: false, turns: [] }, false), false);
 });

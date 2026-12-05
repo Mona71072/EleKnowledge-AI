@@ -153,6 +153,11 @@ export function ChatMessageBubble({
       pages: entry.pages,
     }))
     : [];
+  // ストリーミングの回答（設計 docs/design-2026-11-20-rag-streaming.md 4 章）。
+  // 進み具合の 1 行は出そろうまで「情報」の色、出そろったら補足の文字にする。操作（コピー・評価）は出そろってから。
+  const stream = message.role === 'assistant' ? message.stream : undefined;
+  const streamRunning = Boolean(stream) && !['done', 'error', 'interrupted', 'stopped', 'unconfirmed'].includes(stream!.phase);
+  const streamUnfinished = Boolean(stream) && stream!.phase !== 'done';
   return (
                   <div
                     className={`flex min-w-0 animate-fade-in ${
@@ -184,6 +189,21 @@ export function ChatMessageBubble({
                           </div>
                           <span className={answerFirst ? 'text-xs font-semibold text-ds-sub' : 'text-xs font-semibold text-gray-500'}>EleKnowledge AI</span>
                         </div>
+                      )}
+
+                      {stream && stream.label && (
+                        <p
+                          role="status"
+                          aria-live="polite"
+                          className={streamRunning
+                            ? 'mb-2 flex items-center gap-2 text-[13px] text-ds-primary-strong'
+                            : 'mb-2 text-xs text-ds-sub'}
+                        >
+                          {streamRunning && (
+                            <span className="inline-block h-2 w-2 flex-none rounded-full bg-ds-primary animate-pulse motion-reduce:animate-none" aria-hidden />
+                          )}
+                          {stream.label}
+                        </p>
                       )}
 
                       {answerFirst && message.responseType === 'research' && (
@@ -289,7 +309,17 @@ export function ChatMessageBubble({
                                     )}
                                 </ReactMarkdown>
                               )}
+                              {/* 文字が出ている間の印（読み上げの対象にしない。動きを減らす設定では点滅しない） */}
+                              {stream && stream.phase === 'answering' && (
+                                <span className="inline-block h-2 w-2 rounded-full bg-ds-primary animate-pulse motion-reduce:animate-none" aria-hidden />
+                              )}
                             </div>
+                            )}
+                            {/* 止めた・途切れたときの案内（届いた分は上に残す） */}
+                            {stream && stream.notice && (
+                              <p role="status" className="rounded-xl border border-ds-caution-line bg-ds-caution-box px-3 py-2 text-[13px] text-ds-caution">
+                                {stream.notice}
+                              </p>
                             )}
                             {/* 見つからない時の案内と次の一手（「じっくり調べる」は出さない。#206 D11） */}
                             {answerFirst && message.responseType === 'not_found' && (
@@ -398,11 +428,13 @@ export function ChatMessageBubble({
                                 : documentHref(doc.sourceUri, ctx);
                             }}
                             answerFirst={answerFirst}
+                            streaming={streamUnfinished}
                           />
                         );
                       })()}
 
-                      {message.role === 'assistant' && (
+                      {/* ストリーミングの回答は、出そろって本物の id が付いてから操作を出す */}
+                      {message.role === 'assistant' && !streamUnfinished && (
                         <ChatMessageFeedback
                           messageId={message.id}
                           timestamp={message.timestamp}

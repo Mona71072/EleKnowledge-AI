@@ -21,6 +21,7 @@ import { announcementSeverityMeta, announcementStatusMeta, announcementTypeMeta 
 import { ANNOUNCEMENT_TEMPLATES, getTemplate, fillTemplate, templatePlaceholders } from '@/lib/announcement-templates.mjs';
 import { canEndAnnouncementNow, resolveAnnouncementPublishFields } from '@/lib/announcement-publish.mjs';
 import { appendAnnouncementPage, sortActiveAnnouncements } from '@/lib/announcement-list.mjs';
+import { announcementActionErrorMessage } from '@/lib/announcement-save-error.mjs';
 import { Button } from '@/components/ui/Button';
 import { Loading } from '@/components/ui/Loading';
 
@@ -229,7 +230,7 @@ export default function AdminAnnouncementsPage() {
       resetForm();
       await load();
     } catch (e) {
-      setError((e as Error).message);
+      setError(announcementActionErrorMessage(e, '保存できませんでした。少し待ってから、もう一度保存してください。'));
     } finally {
       setSaving(false);
     }
@@ -242,7 +243,7 @@ export default function AdminAnnouncementsPage() {
       if (editingId === a.announcementId) resetForm();
       await load();
     } catch (e) {
-      setError((e as Error).message);
+      setError(announcementActionErrorMessage(e, '表示を終了できませんでした。少し待ってから、もう一度お試しください。'));
     }
   };
 
@@ -257,7 +258,7 @@ export default function AdminAnnouncementsPage() {
       if (editingId === confirmDelete.announcementId) resetForm();
       await load();
     } catch (e) {
-      setDeleteError((e as Error).message || '削除に失敗しました');
+      setDeleteError(announcementActionErrorMessage(e, '削除できませんでした。少し待ってから、もう一度削除してください。'));
     } finally {
       deletingRef.current = false;
       setDeleting(false);
@@ -688,7 +689,7 @@ export default function AdminAnnouncementsPage() {
             </p>
             {deleteError && (
               <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 mb-4">
-                削除できませんでした: {deleteError}
+                {deleteError}
               </p>
             )}
             <div className="flex justify-end gap-3">

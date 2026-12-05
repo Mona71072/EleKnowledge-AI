@@ -25,6 +25,13 @@ SOURCES = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def generation_client_is_mock(rag_app, monkeypatch):
+    """生成は従来の経路も API の引用の経路も invoke_generation_within_deadline が作るクライアント
+    （_sync_generation_client）で呼ぶ。テストでは差し替えた bedrock_runtime を返す。"""
+    monkeypatch.setattr(rag_app, '_sync_generation_client', lambda read_timeout: rag_app.bedrock_runtime)
+
+
 @pytest.fixture(scope='module')
 def cr(load_rag_module):
     return load_rag_module('citation_rendering_under_test', 'citation_rendering.py')
@@ -770,3 +777,107 @@ def test_handler_passes_request_deadline_only_when_citations_are_on(rag_app, mon
     monkeypatch.setattr(rag_app, 'GENERATION_CITATIONS', True)
     rag_app.handle_rag_request(_event(), None, 1.0)
     assert isinstance(seen.get('request_deadline'), float)
+
+
+# --- develop（ストリーミング #250・生成の時間切れ #277）との取り込み（2026-12-06） ---
+
+class _StreamInvokeClient(_InvokeClient):
+    """invoke_model_with_response_stream も受ける（ストリーミングの従来の経路）。"""
+
+    def invoke_model_with_response_stream(self, **kwargs):
+        body = json.loads(kwargs['body'])
+        self.calls.append(body)
+        chunks = [
+            {'type': 'message_start', 'message': {'usage': {'input_tokens': 50}}},
+            {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': '流れる'}},
+            {'type': 'content_block_delta', 'delta': {'type': 'text_delta', 'text': '回答'}},
+            {'type': 'message_delta', 'delta': {'stop_reason': 'end_turn'},
+             'usage': {'output_tokens': 5}},
+        ]
+        return {'body': [{'chunk': {'bytes': json.dumps(c).encode('utf-8')}} for c in chunks]}
+
+
+@pytest.mark.parametrize('mode,kb_results,flag', [
+    ('normal', {'retrievalResults': [_kb(page=2, text='着工前に書類を確認する。')]}, 'api_citations'),
+])
+def test_streaming_ignores_api_citations_and_uses_legacy_path(
+        rag_app, monkeypatch, invoke_profile, mode, kb_results, flag):
+    # ストリーミング（on_text あり）では、切り替えがオンでも search_result を送らず従来の経路で流す
+    client = _StreamInvokeClient(CITED_INVOKE_RESPONSE)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    streamed = []
+    text, meta = rag_app.generate_response_with_claude(
+        'q', kb_results, None, mode, return_meta=True, on_text=streamed.append, **{flag: True})
+    assert text == '流れる回答' and streamed == ['流れる', '回答']
+    assert 'apiCitations' not in meta and meta['promptVersion'] == LEGACY_NORMAL_PROMPT_VERSION
+    assert len(client.calls) == 1
+    assert all(block.get('type') != 'search_result'
+               for message in client.calls[0]['messages']
+               for block in (message['content'] if isinstance(message['content'], list) else []))
+
+
+def test_handler_streaming_does_not_pass_citation_switches(rag_app, monkeypatch, handler_env):
+    seen = {}
+
+    def fake_generate(*args, **kwargs):
+        seen.clear()
+        seen.update(kwargs)
+        return '回答'
+
+    class Progress:
+        def emit(self, name, data):
+            pass
+
+        def delta(self, text):
+            pass
+
+    monkeypatch.setattr(rag_app, 'generate_response_with_claude', fake_generate)
+    monkeypatch.setattr(rag_app, 'GENERATION_CITATIONS', True)
+    rag_app.handle_rag_request(_event(), None, 1.0, progress=Progress())
+    assert 'on_text' in seen
+    assert 'api_citations' not in seen and 'request_deadline' not in seen
+    rag_app.handle_rag_request(_event(), None, 1.0)
+    assert seen.get('api_citations') is True and 'on_text' not in seen
+
+
+def test_citation_path_timeout_is_not_retried_on_legacy_path(rag_app, monkeypatch, invoke_profile, capsys):
+    # 新しい経路の時間切れは、残り時間があっても従来の経路でやり直さない（#277）
+    from botocore.exceptions import ReadTimeoutError
+
+    class TimeoutClient(_InvokeClient):
+        def invoke_model(self, **kwargs):
+            self.calls.append(json.loads(kwargs['body']))
+            raise ReadTimeoutError(endpoint_url='https://bedrock-runtime.example')
+
+    client = TimeoutClient()
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app.generate_response_with_claude(
+            'q', {'retrievalResults': [_kb(page=2)]}, None, 'normal', return_meta=True,
+            api_citations=True, request_deadline=rag_app.time.monotonic() + 60)
+    assert len(client.calls) == 1
+    assert 'generation_citations_fallback"' not in capsys.readouterr().out
+
+
+def test_citation_path_uses_generation_deadline(rag_app, monkeypatch, invoke_profile):
+    # 生成の期限に残りが無ければ、新しい経路も呼ばずに時間切れ（やり直さない）
+    client = _InvokeClient(CITED_INVOKE_RESPONSE)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    with pytest.raises(rag_app.GenerationTimeoutError):
+        rag_app.generate_response_with_claude(
+            'q', {'retrievalResults': [_kb(page=2)]}, None, 'normal', return_meta=True,
+            api_citations=True, generation_deadline=rag_app.time.monotonic())
+    assert client.calls == []
+
+
+def test_handler_citation_answer_gets_model_unspecified_notice_once(
+        rag_app, monkeypatch, handler_env, invoke_profile):
+    # 前置きの注記は notice_prefix（answer_notices）の 1 回だけ。API の引用の本文にも付く
+    monkeypatch.setattr(rag_app, 'GENERATION_CITATIONS', True)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', _InvokeClient(CITED_INVOKE_RESPONSE))
+    response = rag_app.handle_rag_request(_event(filters={}), None, 1.0)
+    body = json.loads(response['body'])
+    assert body['content'].startswith(rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n')
+    assert body['content'].count(rag_app.MODEL_UNSPECIFIED_NOTICE) == 1
+    assert body['content'].endswith('着工前に書類を確認する（AAA-01.pdf p.2）。\n')
+    assert body['references'][0]['documentName'] == 'AAA-01.pdf'

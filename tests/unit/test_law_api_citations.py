@@ -22,6 +22,13 @@ LABEL_3 = f'{LAW_TITLE} 第百二十九条の三'
 LABEL_4 = f'{LAW_TITLE} 第百二十九条の四'
 
 
+@pytest.fixture(autouse=True)
+def generation_client_is_mock(rag_app, monkeypatch):
+    """生成は従来の経路も API の引用の経路も invoke_generation_within_deadline が作るクライアント
+    （_sync_generation_client）で呼ぶ。テストでは差し替えた bedrock_runtime を返す。"""
+    monkeypatch.setattr(rag_app, '_sync_generation_client', lambda read_timeout: rag_app.bedrock_runtime)
+
+
 def _law(provision='第百二十九条の四', url=URL_4, text=BODY_4, coverage='full',
          provision_type='本則', law_title=LAW_TITLE, score=0.9):
     metadata = {
