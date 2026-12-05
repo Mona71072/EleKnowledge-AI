@@ -136,3 +136,22 @@ test('送った後に画面のモードを変えても、待っている質問�
   normal.state.now += 60_000;
   assert.equal(normal.send({ isLawMode: false }), 0, '検索した回答の 1 分後なので出さない');
 });
+
+test('届いた順に出した回答（ストリーミング）も、最後まで届いたら検索した回答として時刻を覚える', () => {
+  const stream = readFileSync(new URL('../src/hooks/useRagStream.ts', import.meta.url), 'utf8');
+  const page = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
+  // 伝えるのは、最後まで届いた時（done）だけ。止めた・途切れた時は伝えず、次の質問で案内を出す側に倒す
+  const done = stream.slice(stream.indexOf("outcome.outcome === 'done'"), stream.indexOf('// 止めた・途切れた: 届いた分を残す'));
+  assert.match(done, /options\.onAnswered\?\.\(patch\.responseType\)/);
+  assert.equal(stream.split('options.onAnswered').length - 1, 1, '伝える所は 1 か所だけ');
+  // 画面は、同期の回答と同じ記録の処理（recordAnswer）につなぐ
+  assert.match(page, /onAnswered: searchWait\.recordAnswer/);
+  assert.match(page, /searchWait\.recordAnswer\(response\.data\.responseType\)/);
+
+  // ストリーミングで答えた 1 分後に、同期の経路に落ちた質問: 案内は出さない
+  const hook = mountHook();
+  hook.send();
+  hook.answer('pages');
+  hook.state.now += 60_000;
+  assert.equal(hook.send(), 0);
+});

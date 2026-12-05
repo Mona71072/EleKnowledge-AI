@@ -409,7 +409,7 @@ export default function ChatPage() {
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
   const { streamActive, runStream, stopStream, detachStream } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
-    setError, setLoading, getAuthToken, handleAuthenticationError,
+    setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
     fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode) => fetchSessionMessages(id, mode),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
