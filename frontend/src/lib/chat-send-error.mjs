@@ -150,3 +150,24 @@ export function chatSendErrorMessage(err, options = {}) {
   if (status >= 400) return CHAT_SEND_ERROR_MESSAGES.badRequest;
   return CHAT_SEND_ERROR_MESSAGES.unknown;
 }
+
+/**
+ * ストリーミングの送信が 200 以外で返った時の文。同期の送信と同じ文にする（本文の英語は出さない）。
+ * @param {number} status
+ * @param {unknown} body 応答の本文（JSON を読めた時）
+ * @param {string | null} [query] 送った質問（400 の理由を字数で見分ける時に使う）
+ * @returns {string}
+ */
+export function chatStreamHttpErrorMessage(status, body, query) {
+  return chatSendErrorMessage({ response: { status, data: body } }, { query });
+}
+
+/**
+ * ストリーミングの途中で error のイベントが届いた時の文。サーバーが用意した日本語の文だけを通し、
+ * それ以外（英語の文・内部の文）は固定の文にする。
+ * @param {unknown} error error のイベントの中身
+ * @returns {string}
+ */
+export function chatStreamErrorEventMessage(error) {
+  return chatSendErrorMessage({ response: { status: 500, data: error } });
+}

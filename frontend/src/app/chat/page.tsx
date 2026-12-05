@@ -38,10 +38,11 @@ import { createJobPoller, type JobPoller, type ResearchJobStatus } from '@/lib/r
 import {
   BadFeedbackReasonId,
   FEEDBACK_COMMENT_MAX,
-  PRODUCT_WISH_TEXT_MAX,
-  submitProductWish,
 } from '@/lib/chat-failures';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
+import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
+import { useRagStream } from '@/hooks/useRagStream';
+import { useProductWish } from '@/hooks/useProductWish';
 
 interface ToastState {
   message: string;
@@ -112,13 +113,11 @@ export default function ChatPage() {
     () => router.push('/admin/knowledge/research'),
     () => setToast({ message: '調査候補を開けませんでした。もう一度お試しください。', variant: 'error' }),
   );
-  const [wishOpen, setWishOpen] = useState(false);
-  const [wishText, setWishText] = useState('');
-  // 要望の送信画面の題と説明（見つからない時の「この資料を入れてほしい」から開いたときは資料の依頼）
-  const [wishVariant, setWishVariant] = useState<'wish' | 'document_request'>('wish');
-  const [wishSubmitting, setWishSubmitting] = useState(false);
-  const [wishSent, setWishSent] = useState(false);
-  const [wishError, setWishError] = useState<string | null>(null);
+  // 要望の送信画面。状態と送信の処理は useProductWish が持つ
+  const {
+    wishOpen, wishText, wishVariant, wishSubmitting, wishSent, wishError,
+    setWishText, handleSubmitWish, openWishModal, closeWishModal,
+  } = useProductWish(currentSession, () => setToast({ message: '要望を送信しました。ありがとうございます。', variant: 'success' }));
   const isLawMode = ragMode === 'law';
   const researchModeAvailable = !isLawMode && RESEARCH_MODE_SETTING !== 'off';
   const researchIsRunning = researchJob?.status === 'queued' || researchJob?.status === 'running';
@@ -403,6 +402,22 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, [streamingMessages, streamingMessageId, messages]);
 
+  // 通常モードの回答を、届いた順に出すか（フラグと、対象が管理者だけのときは利用者のグループで決まる。既定はオフ）
+  const streamingAllowed = useStreamingAllowed();
+  // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
+  const { streamActive, runStream, stopStream, detachStream } = useRagStream({
+    apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
+    setError, setLoading, getAuthToken, handleAuthenticationError,
+    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode) => fetchSessionMessages(id, mode),
+    onModelFromQuestion: (value) => {
+      const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
+      if (model) {
+        setSelectedModel(model);
+        setModelPickedFromQuestion(model);
+      }
+    },
+  });
+
   // メッセージ自動スクロール（最適化）
   useEffect(() => {
     if (messagesEndRef.current && messagesContainerRef.current) {
@@ -410,15 +425,16 @@ export default function ChatPage() {
         const container = messagesContainerRef.current;
         if (container) {
           const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 200;
-          if (isNearBottom || loading) {
-            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+          // 文字が順に届いている間は、下端にいるときだけ追う（上へ動かしたら追わない）
+          if (isNearBottom || (loading && !streamActive)) {
+            messagesEndRef.current?.scrollIntoView({ behavior: streamActive ? 'auto' : 'smooth', block: 'end' });
             setShowScrollButton(false);
           }
         }
       }, 100);
       return () => clearTimeout(timer);
     }
-  }, [messages, loading, streamingMessages]);
+  }, [messages, loading, streamingMessages, streamActive]);
 
   // スクロール位置を監視してスクロールボタンの表示を制御
   useEffect(() => {
@@ -476,6 +492,7 @@ export default function ChatPage() {
   const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode) => {
     viewEpochRef.current += 1;
     try {
+      detachStream();
       researchPollerRef.current?.stopAll();
       pendingResearchRequestRef.current = null;
       setResearchJob(null);
@@ -634,6 +651,14 @@ export default function ChatPage() {
         filters: effectiveFilters
       };
       
+      // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
+      if (streamingAllowed && ragMode === 'normal') {
+        const streamed = await runStream(payload, token, userMessage.id);
+        // 受け付けられずに終わった時は、同期の失敗と同じく質問を入力欄に戻す
+        if (streamed === 'rejected' && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
+        if (streamed !== 'fallback') return;
+      }
+
       const response = await axios.post(`${API_URL}/rag/query`, payload, {
         headers: {
           'Authorization': `Bearer ${token}`,
@@ -714,6 +739,7 @@ export default function ChatPage() {
   };
 
   const handleNewSession = () => {
+    detachStream();
     viewEpochRef.current += 1;
     researchPollerRef.current?.stopAll();
     setResearchJob(null);
@@ -862,39 +888,6 @@ export default function ChatPage() {
     setPendingBadComment(existingComment || '');
   };
 
-  const handleSubmitWish = async () => {
-    const text = wishText.trim();
-    if (!text || wishSubmitting) return;
-    if (text.length > PRODUCT_WISH_TEXT_MAX) {
-      setWishError(`要望は ${PRODUCT_WISH_TEXT_MAX} 文字以内で入力してください`);
-      return;
-    }
-    setWishSubmitting(true);
-    setWishError(null);
-    try {
-      await submitProductWish(text, currentSession);
-      setWishText('');
-      setWishSent(true);
-      setToast({ message: '要望を送信しました。ありがとうございます。', variant: 'success' });
-      window.setTimeout(() => {
-        setWishOpen(false);
-        setWishSent(false);
-      }, 1800);
-    } catch (err) {
-      console.error('wish submit failed', err);
-      setWishError('要望の送信に失敗しました。もう一度お試しください。');
-    } finally {
-      setWishSubmitting(false);
-    }
-  };
-
-  const openWishModal = (variant: 'wish' | 'document_request' = 'wish') => {
-    setWishVariant(variant);
-    setWishError(null);
-    setWishSent(false);
-    setWishOpen(true);
-  };
-
   return (
     <div className={ANSWER_FIRST ? 'h-screen bg-ds-ground flex flex-col overflow-hidden' : 'h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex flex-col overflow-hidden'}>
       {/* 障害中・メンテナンスなどの帯（critical は閉じられない） */}
@@ -916,11 +909,7 @@ export default function ChatPage() {
         variant={wishVariant}
         onTextChange={setWishText}
         onSubmit={handleSubmitWish}
-        onClose={() => {
-          setWishOpen(false);
-          setWishError(null);
-          setWishSent(false);
-        }}
+        onClose={closeWishModal}
       />
 
       {toast && (
@@ -964,7 +953,7 @@ export default function ChatPage() {
               <>
                 {messages.map((message, index) => (
                   <ChatMessageBubble
-                    key={message.id}
+                    key={message.clientKey || message.id}
                     message={message}
                     index={index}
                     answerFirst={ANSWER_FIRST}
@@ -1036,7 +1025,7 @@ export default function ChatPage() {
                   }}
                 />
                 {/* Typing Indicator */}
-                {loading && <ChatTypingIndicator answerFirst={ANSWER_FIRST} />}
+                {loading && !streamActive && <ChatTypingIndicator answerFirst={ANSWER_FIRST} />}
                 <div ref={messagesEndRef} />
               </>
               </div>
@@ -1088,6 +1077,8 @@ export default function ChatPage() {
             input={input}
             onInputChange={setInput}
             onSend={handleSendMessage}
+            canStop={streamActive}
+            onStop={stopStream}
           />
         </div>
       </div>

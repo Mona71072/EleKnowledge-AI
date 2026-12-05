@@ -137,8 +137,11 @@ def _emit(payload: dict) -> None:
         print(f"[telemetry] emit failed: {_exception_label(e)}")
 
 
-def log_request(event, response: dict, started_at: float) -> None:
-    """成功・失敗を問わず 1 リクエスト 1 行。本文は出さず、件数と ID だけ。"""
+def log_request(event, response: dict, started_at: float, extra: dict = None) -> None:
+    """成功・失敗を問わず 1 リクエスト 1 行。本文は出さず、件数と ID だけ。
+
+    extra はストリーミングの入口が足す項目（streamed・firstEventMs・firstDeltaMs）。
+    """
     try:
         status = int((response or {}).get('statusCode') or 0)
         body = {}
@@ -158,6 +161,7 @@ def log_request(event, response: dict, started_at: float) -> None:
             'pageCandidates': len(body.get('pageCandidates') or []),
             'sourceDocuments': len(body.get('sourceDocuments') or []),
             'priorityExpanded': body.get('priorityExpanded'),
+            **(extra or {}),
         })
     except Exception as e:  # noqa: BLE001
         print(f"[telemetry] log_request failed: {_exception_label(e)}")
