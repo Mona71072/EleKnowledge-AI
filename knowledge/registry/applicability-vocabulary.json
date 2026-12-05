@@ -180,6 +180,11 @@
         "relations": [
           {
             "type": "related",
+            "target": "machine_room:MRL",
+            "source": "knowledge/registry/APPLICABILITY-TAXONOMY.md"
+          },
+          {
+            "type": "related",
             "target": "machine_room:MR",
             "source": "knowledge/registry/APPLICABILITY-TAXONOMY.md"
           },
