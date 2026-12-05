@@ -51,6 +51,13 @@ Parameters:
   RagFunctionName:
     Type: String
     Default: rag-dev
+  RagStreamFunctionName:
+    Type: String
+    Default: ''
+    Description: >-
+      Name of the streaming RAG function (rag-stream-<env>). Empty = do not create the streaming
+      alarms. Set it only where phase2 has RagStreamingEnabled=true and the function has been
+      invoked at least once (the metric filters need its log group).
   ChatFunctionName:
     Type: String
     Default: chat-dev
@@ -128,6 +135,18 @@ Parameters:
   RagDurationMaxThresholdMs:
     Type: Number
     Default: 25000
+  RagStreamDurationMaxThresholdMs:
+    Type: Number
+    Default: 100000
+    Description: Max rag-stream duration over 5 minutes (function timeout is 120s; the answer is cut and not saved beyond it)
+  RagStreamDurationP90ThresholdMs:
+    Type: Number
+    Default: 20000
+    Description: p90 rag-stream duration over 15 minutes (measured p90 was 14.6s over 30 questions, 2026-11-20)
+  RagStreamFirstTextP90ThresholdMs:
+    Type: Number
+    Default: 10000
+    Description: p90 time to the first answer text over 15 minutes (measured about 0.5-1.5s; a cold KB search takes about 17s)
   KbZeroHitWarningThreshold:
     Type: Number
     Default: 1
@@ -141,6 +160,7 @@ Parameters:
 
 Conditions:
   HasSecondaryEmail: !Not [!Equals [!Ref AlertEmailSecondary, '']]
+  HasRagStream: !Not [!Equals [!Ref RagStreamFunctionName, '']]
 
 Resources:
 
@@ -1013,6 +1033,166 @@ Resources:
       Period: 86400
       EvaluationPeriods: 1
       Threshold: !Ref KbZeroHitIncidentThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # ------------------------------------------------------------------
+  # ストリーミング（rag-stream）の検知。docs/design-2026-11-20-rag-streaming.md 6.4
+  # WHY: 応答が始まった後の失敗は API Gateway では 200 に見えるので、5XX のアラームに乗らない。
+  # 回答が保存されなかった時（画面が履歴から読み直しても出せない時）を、ログと Lambda Errors で拾う。
+  # RagStreamFunctionName を渡した環境だけに作る（phase2 の RagStreamingEnabled=true の環境）。
+  # ロググループ /aws/lambda/<関数名> が先に要る（関数を 1 回呼べばできる）。
+  # しきい値は 30 問の実測（設計 6.2）から決めた初期値。オンにして 2 週間の実績で見直す。
+  # ------------------------------------------------------------------
+  RagStreamDurationMaxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasRagStream
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-stream-duration-max
+      AlarmDescription: "1 回のストリーミング回答が関数の制限時間（120 秒）に近づいた。ここまで行くと回答が途中で切れ、保存もされない → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（latencyMs）"
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref RagStreamDurationMaxThresholdMs
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  RagStreamDurationP90Alarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasRagStream
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-stream-duration-p90
+      AlarmDescription: "ストリーミング回答の全文までの時間（15 分間の p90）が長い（Bedrock / KB の遅延傾向） → 最初に見る場所: ランブック §5.9 / Bedrock メトリクス InvocationLatency"
+      Namespace: AWS/Lambda
+      MetricName: Duration
+      Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
+      ExtendedStatistic: p90
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: !Ref RagStreamDurationP90ThresholdMs
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  RagStreamErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasRagStream
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-stream-errors
+      AlarmDescription: "rag-stream の Lambda がエラーで終わった（制限時間で切れた・起動に失敗した）。回答は保存されていない → 最初に見る場所: ランブック §5.9 / /aws/lambda/rag-stream のログ"
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # 最初の文字までの時間は Lambda の標準の数字に無いので、rag_request 行の firstDeltaMs から作る。
+  # 文字が 1 つも出なかった行（firstDeltaMs が null。対象外の 403・聞き返し等）は数えない。
+  # DefaultValue は置かない（0 を混ぜると p90 が下がる）。
+  RagStreamFirstTextFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.streamed IS TRUE && $.firstDeltaMs >= 0 }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Rag
+          MetricName: StreamFirstTextMs
+          MetricValue: '$.firstDeltaMs'
+          Unit: Milliseconds
+
+  RagStreamFirstTextP90Alarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasRagStream
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-stream-first-text-p90
+      AlarmDescription: "ストリーミング回答の最初の文字までの時間（15 分間の p90）が長い。検索が遅い（間が空いた後の KB 検索は 14〜17 秒）状態が続いている疑い → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（firstDeltaMs）"
+      Namespace: !Sub ${ProjectName}/Rag
+      MetricName: StreamFirstTextMs
+      ExtendedStatistic: p90
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: !Ref RagStreamFirstTextP90ThresholdMs
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # 応答が始まった後に失敗した回答。画面には 200 で届いているので、API Gateway の 5XX には乗らない。
+  RagStreamAnswerLostFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.streamed IS TRUE && $.statusCode >= 500 }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Rag
+          MetricName: StreamAnswerLost
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  RagStreamAnswerLostAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasRagStream
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-stream-answer-lost
+      AlarmDescription: "ストリーミング回答が途中で失敗し、保存されなかった（画面が履歴を読み直しても出せない）。API Gateway では 200 に見える → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（statusCode）"
+      Namespace: !Sub ${ProjectName}/Rag
+      MetricName: StreamAnswerLost
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]

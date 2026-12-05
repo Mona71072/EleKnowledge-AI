@@ -83,6 +83,7 @@ function chatContext(overrides) {
     navigator: { clipboard: { writeText: async () => { throw new Error('NotAllowedError'); } } },
     setCopiedMessageId() {}, setTimeout,
     CHAT_PAGE_MESSAGES, chatLoadErrorMessage, viewEpochRef: { current: 0 },
+    detachStream() {}, // 届いた順に出す処理の切り離し（#250）
     ...overrides,
   };
   return { context, events };
