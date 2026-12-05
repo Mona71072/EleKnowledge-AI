@@ -114,7 +114,7 @@ Lists の機種欄は信頼できない（例: VFGH と書かれたカードが�
 | 種別 | 正本（取得時点・不変） |
 | --- | --- |
 | Lists | `source-snapshots/首都工_不具合情報共有リスト_初期スナップショット.md` の `## Lists item ID {n}`（**照合用**。カード §8・索引には **`Lists §{n}` / `list_item_id` のみ** — 本パスを繰り返さない） |
-| OneNote | `source-snapshots/onenote/*.md` の frontmatter `onenote_id` |
+| OneNote | 保管版（タグ `archive/onenote-2026-11-20`）の `source-snapshots/onenote/*.md` の frontmatter `onenote_id`。[保管先と参照方法](./README.md#onenoteの保管先と参照方法) |
 | KB | 共有 KB PDF。索引 `docs/kb-metadata-catalog-*.md` → `registry/kb-document-index.jsonl`。手順 [KB-REF-WORKFLOW.md](./KB-REF-WORKFLOW.md) |
 | 法令 RAG | 本家 `docs/features/development/legal-rag-target-laws.md` の `law_id`。手順 [LAW-RAG-REF-WORKFLOW.md](./LAW-RAG-REF-WORKFLOW.md) |
 | 告示・条例・社内法令整理 | OneNote セクション `401f288f-0e3f-4ada-b89d-14799070162d` のスナップショット（法令 RAG **53件外**） |
