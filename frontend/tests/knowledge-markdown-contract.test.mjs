@@ -30,6 +30,7 @@ source_refs:
     document_number: TI-0000
     kb_filename: SYNTHETIC.pdf
     kb_verify_status: pending
+    kb_resolved_at: 2026-11-16
 ---
 ## 条件
 合成点検のテスト専用であり、実設備には適用しない。
@@ -68,6 +69,7 @@ print(json.dumps(result,ensure_ascii=False))
   assert.equal(answer.knowhow.matches[0].cardVersion, 2);
   assert.deepEqual(answer.knowhow.matches[0].modelScope.model_abbreviations, []);
   assert.equal(answer.knowhow.matches[0].sourceRefs[0].source_id, 'SYNTH-SOURCE-123');
+  assert.equal(answer.knowhow.matches[0].sourceRefs.find((ref) => ref.ref_type === 'kb_document').kb_resolved_at, '2026-11-16');
   assert.match(answer.knowhow.matches[0].body, /実設備には適用しない/);
   assert.deepEqual(answer.knowhow.searchTerms, ['TI-0000', 'SYNTHETIC.pdf']);
 });

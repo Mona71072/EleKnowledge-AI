@@ -4,7 +4,7 @@
 
 **プロジェクト名:** EleKnowledge
 **バージョン:** 1.2.0
-**最終更新日:** 2026-10-15
+**最終更新日:** 2026-11-16
 **作成者:** Development Team
 **ステータス:** Phase 1 / 2 の開発環境 stack は `UPDATE_COMPLETE`（機能仕様書と利用者向け E2E は再検証中）・Phase 3 は開発中（AWS リソースあり、利用者向け E2E 未確認）
 
@@ -29,7 +29,7 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 
 - ✅ 社内ネットワーク限定アクセス（IP制限）
 - ✅ Amazon Bedrock を使った RAG 応答（使用モデルは環境設定に従う）
-- 🟡 トラブルシューティング（開発中。AWS リソースの存在は提供確認を意味しない）
+- 🟡 トラブルシューティング（開発中。AWS リソースの存在は提供確認を意味しない。2026-11 にホームの入口を外した。画面・API・AWS のリソースは残してあり、再開は別に決める）
 - ✅ セキュアなAWS環境での運用
 
 ---
@@ -56,10 +56,12 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 | 法令チャット（developプレリリース） | [法令RAG設計](docs/features/development/legal-rag-design.md) ／ [法令API補足](docs/api/legal-chat.md) | Amplify job 64でdevelopへ公開反映済み。法令カードと法令画面への遷移を実確認。itai配信版の実アカウント操作はユーザー確認済み。対象はdev全ユーザー、実費は今後確認。[対象一覧](docs/features/development/legal-rag-target-laws.md) ／ [公開・受入手順](docs/legal-chat-prerelease.md) ／ [確認記録](docs/verification-2026-10-09-legal-chat-prerelease.md) |
 | RAG の 2 モード化（通常モード＋じっくりモード。設計段階） | [設計（§1〜§10 合意済み。§11 一本化・根拠保持・先輩チャットの役割の改訂案は確認待ち。第 1 版の実装は `itai` ブランチのみで develop 未統合）](docs/design-2026-09-24-rag-two-modes.md) | 決定: [docs/decisions-2026-09-24-rag-two-modes.md](docs/decisions-2026-09-24-rag-two-modes.md) ／ 調査: [docs/survey-2026-09-24-agentic-rag.md](docs/survey-2026-09-24-agentic-rag.md) ／ [KB 修正依頼台帳](docs/kb-change-requests.md)（資料の移管・復元 2026-11-13: [決定記録](docs/decisions-2026-11-13-kb-document-migration.md)／KB の NextGen 切替 2026-11-19: [決定記録](docs/decisions-2026-11-19-kb-nextgen-switch.md)） |
 | 利用者画面・管理者画面の完成イメージ（設計案・未合意） | [docs/design-2026-11-17-target-experience.md](docs/design-2026-11-17-target-experience.md) | 経緯: [AI による診断と提言の記録](docs/review-2026-11-17-consulting-session.md)。共同確認前の提案で、実装・デプロイの承認ではない。 |
+| 通常モードの回答のストリーミング（設計案・未合意。`itai` 環境で試行） | [docs/design-2026-11-20-rag-streaming.md](docs/design-2026-11-20-rag-streaming.md) | 画面の見本: [design-2026-11-20-rag-streaming-mock.html](docs/design-2026-11-20-rag-streaming-mock.html)。決定案: [D17・D18](docs/decisions-2026-09-24-rag-two-modes.md) |
 | Know-how Knowledge Layer（設計段階・未確定） | [docs/design-2026-10-01-knowhow-flywheel.md](docs/design-2026-10-01-knowhow-flywheel.md) | 調査: [docs/survey-2026-10-01-knowhow-flywheel.md](docs/survey-2026-10-01-knowhow-flywheel.md) |
 | 製品用語・基礎知識のAI共有（開発中・実装受入前） | [初期構想](docs/concept-2026-10-21-product-domain-knowledge.md) ／ [ノウハウ設計](docs/design-2026-10-01-knowhow-flywheel.md) | 決定: 2026-11-05からブレーキ（BK）系1単元の試行を開始し、開発中の内容確認・承認者と読者はmona・itaiのみ。公開版は版ごと無期限、草案は60日保持（暫定）。Git→S3切替はitaiが担当し、1単元試行後・運用開始直前に全カードを移行（暫定。運用開始日は未定）。Git側に承認記録がないため引継ぎせず、試行単元は二段階承認を新規実施。共通知識実装は#195に含めず別PR。管理者識別はCognito `admin`＋認可表の分野制約、停止はadmin全員（暫定）。AWS共有環境・KB取込・両AIの本番参照は未受入。 |
-| ノウハウ・用語の作成と管理・承認の見直し（設計・mona 確認待ち） | [docs/design-2026-11-11-knowledge-governance.md](docs/design-2026-11-11-knowledge-governance.md) | 正本を S3 に統一、確信度・資格制・双方向の結び付け、AI 支援エディタ、語彙ファイルからのコード生成。実装計画は §6（WP1〜WP9）。PR #200 との優先は確認待ち |
+| ノウハウ・用語の作成と管理・承認の見直し（設計・mona 確認待ち） | [docs/design-2026-11-11-knowledge-governance.md](docs/design-2026-11-11-knowledge-governance.md) | 正本を S3 に統一（時期は運用が回ってから。当面は Git が正本で、S3 へは Git から作った release を置くだけ。2026-11-20 に見直し、§4.11）、確信度・資格制・双方向の結び付け、AI 支援エディタ、語彙ファイルからのコード生成。実装計画は §6（WP1〜WP9）。PR #200 との優先は確認待ち |
 | 知識マップ（項目台帳・カードの関係・生成物。設計・mona 確認待ち） | [docs/design-2026-11-12-knowledge-map.md](docs/design-2026-11-12-knowledge-map.md) | 役割・範囲・ルール、関係の種類 8 つ、段階 0（質問の種類の測定）〜5 の作り方。親は上の管理設計 |
+| KB根拠の照合と別枠検索（PR #212 合意範囲） | [実装状態・未実装](docs/features/development/kb-reference-resolution.md) ／ [根拠の契約](knowledge/CONTRACT.md) ／ [照合手順](knowledge/KB-REF-WORKFLOW.md) | 合成の純粋処理と既存公開カードの違反報告まで。AWS取得・実カード改版・公開強制・検索配線は未実施。 |
 
 ### 📖 利用者向け案内
 
@@ -81,6 +83,7 @@ EleKnowledgeは、昇降機に関する知識を集約し、AIを活用して以
 | 検索トレース | 設計・実装前 | [検索トレース設計](docs/design-2026-09-10-retrieval-trace.md) |
 | ノウハウのヒントの別枠検索 | 設計（mona の確認待ち）。カード根拠の KB ファイル名の解決を含む | [ノウハウのヒントを別枠の検索にする](docs/design-2026-11-13-knowhow-pinned-retrieval.md) |
 | RAG 検索評価 | v2 候補はラベル確認前。正解資料・ページ確定前に採点しない | [評価セット v2](docs/eval-2026-09-25-golden-set-v2.md) ／ [評価運用の注意](docs/decisions-2026-07-29-layer1-eval-ops.md) |
+| 業務スコープの決定記録（共同確認待ち） | 記録なしで動く絞り込みの追認案（未決。確認者・期限などは未記入）。先輩チャットの機種別除外は再提案（ドラフト） | [追認案](docs/decisions-2026-11-19-scope-retroactive-review.md) ／ [機種別除外](docs/decisions-2026-10-20-senpai-model-filter-axiez.md) |
 
 ### 📐 アーキテクチャ
 

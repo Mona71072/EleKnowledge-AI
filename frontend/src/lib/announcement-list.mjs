@@ -18,7 +18,7 @@ export function appendAnnouncementPage(current, next) {
 }
 
 /**
- * いま表示中の一覧の並び順。重要度（critical → warning → info）、同じ重要度は公開日時の新しい順。
+ * いま表示中の一覧の並び順。重要度（critical → warning → info → 不明）、同じ重要度は公開日時の新しい順。
  * 元の配列は書き換えない。
  *
  * @template {{ severity: 'info' | 'warning' | 'critical', publishAt: string }} T
@@ -26,8 +26,10 @@ export function appendAnnouncementPage(current, next) {
  * @returns {T[]}
  */
 export function sortActiveAnnouncements(list) {
-  const rank = { critical: 0, warning: 1, info: 2 };
+  const rank = new Map([['critical', 0], ['warning', 1], ['info', 2]]);
+  const unknownRank = rank.size;
   return [...list].sort(
-    (a, b) => (rank[a.severity] - rank[b.severity]) || b.publishAt.localeCompare(a.publishAt),
+    (a, b) => ((rank.get(a.severity) ?? unknownRank) - (rank.get(b.severity) ?? unknownRank))
+      || b.publishAt.localeCompare(a.publishAt),
   );
 }

@@ -6,6 +6,7 @@ import {
   type ResearchSource,
 } from '@/lib/research-sources.mjs';
 import { shouldSubmitChatOnKeyDown } from '@/lib/chat-submit-key.mjs';
+import { CHAT_PAGE_MESSAGES } from '@/lib/chat-page-messages.mjs';
 import type { AnswerMode, ResearchQuota } from '@/types/chat';
 
 interface ChatComposerProps {
@@ -119,7 +120,7 @@ export function ChatComposer({
               )}
               {readOnlySession && (
                 <div className={answerFirst ? 'mb-2 rounded-lg border border-ds-caution-line bg-ds-caution-box px-3 py-2 text-xs text-ds-caution' : 'mb-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900'}>
-                  管理者として他ユーザーのセッションを閲覧しています（読み取り専用・メッセージ送信はできません）
+                  {CHAT_PAGE_MESSAGES.readOnlyNotice}
                 </div>
               )}
               <div className="flex gap-2 sm:gap-3 items-end">
@@ -141,7 +142,7 @@ export function ChatComposer({
                       }
                     }}
                     placeholder={readOnlySession
-                      ? '読み取り専用セッションのため送信できません'
+                      ? CHAT_PAGE_MESSAGES.readOnlyPlaceholder
                       : isLawMode
                         ? '調べたい法令・条文・工事条件を入力してください'
                         : '質問を入力してください... (Shift+Enterで改行、Enterで送信)'}

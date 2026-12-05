@@ -7,6 +7,7 @@ import {
   initialStreamState, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped, markUnconfirmed,
   readRagStream, reduceStreamEvent, streamMessagePatch,
 } from '@/lib/rag-stream.mjs';
+import { chatStreamErrorEventMessage, chatStreamHttpErrorMessage } from '@/lib/chat-send-error.mjs';
 
 // 途切れた回答を履歴から読み直す間隔と回数（2 秒おきに最大 60 秒）
 const RECOVERY_INTERVAL_MS = 2000;
@@ -88,10 +89,11 @@ export function useRagStream(options: RagStreamOptions) {
    * 質問を送り、届いた順に画面へ出す。
    * 'fallback' を返すのは、経路が無い・対象の外と応答で分かったときだけ（呼び出し側は同期でやり直してよい）。
    * 応答が返る前の通信の失敗では返さない。質問が届いていることがあり、送り直すと回答と履歴が二重になる。
+   * 'rejected' を返すのは、4xx で断られたとき（受け付けられていない。呼び出し側は質問を入力欄に戻してよい）。
    */
   const runStream = async (
     payload: object, token: string, userMessageId: string,
-  ): Promise<'handled' | 'fallback'> => {
+  ): Promise<'handled' | 'fallback' | 'rejected'> => {
     const { setMessages, currentSession } = options;
     // 送ったときのモード。途中で画面のモードが変わっても、文言と読み直しはこのモードで行う
     const mode = options.ragMode;
@@ -164,12 +166,15 @@ export function useRagStream(options: RagStreamOptions) {
         if (options.handleAuthenticationError(Object.assign(new Error('stream'), { status: outcome.status }))) {
           return 'handled';
         }
-        options.setError(`エラーが発生しました: ${outcome.body?.message || outcome.status}`);
-        return 'handled';
+        // 同期の送信と同じ文にする（サーバー・Gateway の英語の文は出さない）
+        options.setError(chatStreamHttpErrorMessage(outcome.status, outcome.body, (payload as { query?: string }).query));
+        // 4xx は受け付けられていないので、呼び出し側は質問を入力欄に戻してよい。5xx（504 など）は
+        // サーバーが処理を続けていることがあるので戻さない（送り直すと回答と履歴が二重になる）
+        return outcome.status >= 400 && outcome.status < 500 ? 'rejected' : 'handled';
       }
       if (outcome.outcome === 'error') {
         removePlaceholder();
-        options.setError(`エラーが発生しました: ${state.error?.message || 'Unknown error'}`);
+        options.setError(chatStreamErrorEventMessage(state.error));
         return 'handled';
       }
       if (outcome.outcome === 'done') {
