@@ -2756,10 +2756,11 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
                 raise
             except Exception as exc:  # noqa: BLE001
                 # 失敗までに時間がかかっていたら、やり直さない（やり直すと API Gateway の 29 秒を超える）
-                # 要求全体の期限までの残りが、従来の生成に必要な見込みより少なくても、やり直さない
+                # 要求全体の期限・生成の期限のうち早い方までの残りが、従来の生成に必要な見込みより少なくても、
+                # やり直さない（生成の期限のほうが早い時にやり直すと、短い読み取り時間で 1 回呼んで時間切れになるだけ）
+                deadlines = [d for d in (request_deadline, generation_deadline) if d is not None]
                 if (time.perf_counter() - generation_started > CITATION_FALLBACK_MAX_ELAPSED_SECONDS
-                        or (request_deadline is not None
-                            and request_deadline - time.monotonic()
+                        or (deadlines and min(deadlines) - time.monotonic()
                             < CITATION_FALLBACK_MIN_REMAINING_SECONDS)):
                     print(json.dumps({'event': 'generation_citations_fallback_skipped',
                                       'errorType': type(exc).__name__}, separators=(',', ':')))

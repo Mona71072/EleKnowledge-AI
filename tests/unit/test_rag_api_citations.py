@@ -870,6 +870,27 @@ def test_citation_path_uses_generation_deadline(rag_app, monkeypatch, invoke_pro
     assert client.calls == []
 
 
+def test_citation_failure_is_not_retried_when_generation_deadline_is_near(
+        rag_app, monkeypatch, invoke_profile, capsys):
+    # 要求全体の期限に残りがあっても、生成の期限までの残りが足りなければ、従来の経路でやり直さない
+    class BrokenClient(_InvokeClient):
+        def invoke_model(self, **kwargs):
+            self.calls.append(json.loads(kwargs['body']))
+            raise ValueError('synthetic failure')
+
+    client = BrokenClient()
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    now = rag_app.time.monotonic()
+    with pytest.raises(ValueError):
+        rag_app.generate_response_with_claude(
+            'q', {'retrievalResults': [_kb(page=2)]}, None, 'normal', return_meta=True,
+            api_citations=True, request_deadline=now + 60,
+            generation_deadline=now + rag_app.CITATION_FALLBACK_MIN_REMAINING_SECONDS - 1)
+    assert len(client.calls) == 1
+    out = capsys.readouterr().out
+    assert 'generation_citations_fallback_skipped' in out
+
+
 def test_handler_citation_answer_gets_model_unspecified_notice_once(
         rag_app, monkeypatch, handler_env, invoke_profile):
     # 前置きの注記は notice_prefix（answer_notices）の 1 回だけ。API の引用の本文にも付く
