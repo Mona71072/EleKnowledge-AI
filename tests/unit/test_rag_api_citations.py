@@ -881,6 +881,8 @@ def test_citation_fallback_uses_the_earlier_of_two_deadlines(
     client = _InvokeClient(fail_cited=True)
     monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
     monkeypatch.setattr(rag_app.time, 'monotonic', lambda: 1000.0)
+    # 経過時間（8 秒の条件）も止めて、期限の比較だけを見る
+    monkeypatch.setattr(rag_app.time, 'perf_counter', lambda: 500.0)
     kwargs = dict(return_meta=True, api_citations=True,
                   request_deadline=1000.0 + request_remaining,
                   generation_deadline=1000.0 + generation_remaining)
