@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import re
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
@@ -15,6 +17,12 @@ OUT = ROOT / "knowledge" / "registry" / "kb-ref-resolution.jsonl"
 REPORT = ROOT / "knowledge" / "validation" / "kb-ref-status-wave1-2.md"
 
 CATALOG_MD = "docs/kb-metadata-catalog-2026-08-26.md"
+VERSION_SUFFIX = re.compile(r"(?:-(?P<edition>[JBE])(?:-[A-Z])?|-(?P<unknown>_)|_(?P<under>B))$", re.I)
+EDITION_PRIORITY = {"J": 0, "B": 1, "E": 2}
+
+
+class IncompleteKbListingError(ValueError):
+    """The KB filename inventory could not be proven complete."""
 
 DOC_ALIASES = {
     "S-EL-323": ["S-EL-323", "S-EL-323.1", "S-EL・323"],
@@ -40,8 +48,12 @@ RELATED_IN_CATALOG = {
 
 
 def normalize_ref(raw: str) -> str:
-    s = raw.strip().strip('"').replace("・", "-")
+    if not isinstance(raw, str):
+        raise ValueError("document number must be a string")
+    s = raw.strip().strip('"\'').replace("・", "-")
     s = re.sub(r"\s+", "", s)
+    if s.lower().endswith(".pdf"):
+        s = s[:-4]
     return s
 
 
@@ -77,72 +89,209 @@ def load_index() -> list[IndexEntry]:
     return entries
 
 
-def resolve_one(ref: str, entries: list[IndexEntry]) -> dict:
+def _entry_values(entry):
+    if isinstance(entry, IndexEntry):
+        return entry.filename, entry.file_stem, entry.category, entry.model_type, entry.catalog_as_of
+    if isinstance(entry, str):
+        if not entry.strip():
+            raise ValueError("each KB entry must have a non-empty filename")
+        return entry, stem(entry), "", None, "unknown"
+    if isinstance(entry, Mapping) and isinstance(entry.get("filename"), str):
+        filename = entry["filename"].strip()
+        if not filename:
+            raise ValueError("each KB entry must have a non-empty filename")
+        return filename, stem(filename), entry.get("category") or "", entry.get("model_type"), entry.get("catalog_as_of", "unknown")
+    raise ValueError("each KB entry must have a filename")
+
+
+def _edition_priority(match):
+    edition = match.group("edition")
+    if edition:
+        return EDITION_PRIORITY[edition.upper()]
+    under = match.group("under")
+    if under and under.upper() in EDITION_PRIORITY:
+        return EDITION_PRIORITY[under.upper()]
+    return 3
+
+
+def resolve_one(ref: str, entries: list[IndexEntry], *, resolved_at: str | None = None,
+                source_type: str = "static_snapshot") -> dict:
+    """Resolve conservatively; a static snapshot is never proof of current KB presence."""
+    resolved_at = resolved_at or datetime.now(timezone.utc).date().isoformat()
+    try:
+        if date.fromisoformat(resolved_at).isoformat() != resolved_at:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("resolved_at must be YYYY-MM-DD")
+    normalized_ref = normalize_ref(ref)
+    if not normalized_ref:
+        raise ValueError("document number must not be empty")
+    rows = [_entry_values(entry) for entry in entries]
+    if not rows:
+        raise ValueError("KB filename list must not be empty")
     variants = [normalize_ref(ref)] + [normalize_ref(v) for v in DOC_ALIASES.get(ref, [])]
     seen: set[str] = set()
     variants = [v for v in variants if not (v in seen or seen.add(v))]
 
     for variant in variants:
-        exact_pdf = variant if variant.lower().endswith(".pdf") else f"{variant}.pdf"
-        for e in entries:
-            if e.filename == exact_pdf or e.file_stem == variant:
-                return {
-                    "document_number": ref,
-                    "kb_verify_status": "catalog_matched",
-                    "match_kind": "exact",
-                    "kb_filename": e.filename,
-                    "kb_category": e.category,
-                    "model_type": e.model_type,
-                    "catalog_as_of": e.catalog_as_of,
-                }
+        exact = [row for row in rows if normalize_ref(row[1]) == variant]
+        if exact:
+            names = sorted(row[0] for row in exact)
+            row = exact[0]
+            result = {"document_number": ref, "kb_verify_status": "catalog_matched" if len(names) == 1 else "catalog_ambiguous",
+                      "match_kind": "exact", "kb_filename": names[0] if len(names) == 1 else None,
+                      "candidates": names}
+            if len(names) == 1:
+                result.update(kb_category=row[2], model_type=row[3])
+            return _decorate_result(result, row[4], source_type, resolved_at)
 
     mapped = LIST_LABEL_TO_CATALOG_STEM.get(ref)
     if mapped:
-        inner = resolve_one(mapped, entries)
+        inner = resolve_one(mapped, entries, resolved_at=resolved_at, source_type=source_type)
         if inner.get("kb_verify_status") == "catalog_matched":
             inner["document_number"] = ref
             inner["match_kind"] = "list_label_map"
             inner["catalog_stem"] = mapped
             return inner
 
-    prefix_hits: list[IndexEntry] = []
+    version_hits = []
+    prefix_hits = []
     for variant in variants:
         if not re.match(r"^[A-Z0-9][A-Z0-9.-]{2,}$", variant):
             continue
-        for e in entries:
-            if e.file_stem.startswith(variant):
-                prefix_hits.append(e)
-    if len(prefix_hits) == 1:
-        e = prefix_hits[0]
-        return {
-            "document_number": ref,
-            "kb_verify_status": "catalog_matched",
-            "match_kind": "prefix",
-            "kb_filename": e.filename,
-            "kb_category": e.category,
-            "model_type": e.model_type,
-            "catalog_as_of": e.catalog_as_of,
-        }
-    if len(prefix_hits) > 1:
-        return {
-            "document_number": ref,
-            "kb_verify_status": "catalog_ambiguous",
-            "match_kind": "prefix",
-            "candidates": [e.filename for e in prefix_hits[:8]],
-            "catalog_as_of": prefix_hits[0].catalog_as_of,
-        }
+        for row in rows:
+            candidate_stem = normalize_ref(row[1])
+            if not candidate_stem.startswith(variant):
+                continue
+            match = VERSION_SUFFIX.search(candidate_stem)
+            if match and candidate_stem[:match.start()] == variant:
+                version_hits.append((_edition_priority(match), row))
+            else:
+                prefix_hits.append(row)
+    if version_hits:
+        priority = min(item[0] for item in version_hits)
+        winners = sorted((item[1] for item in version_hits if item[0] == priority), key=lambda row: row[0])
+        result = {"document_number": ref, "kb_verify_status": "catalog_matched" if len(winners) == 1 else "catalog_ambiguous",
+                  "match_kind": "version_suffix", "kb_filename": winners[0][0] if len(winners) == 1 else None,
+                  "candidates": [row[0] for row in winners]}
+        if len(winners) == 1:
+            result.update(kb_category=winners[0][2], model_type=winners[0][3])
+        return _decorate_result(result, winners[0][4], source_type, resolved_at)
+    if prefix_hits:
+        names = sorted({row[0] for row in prefix_hits})
+        result = {"document_number": ref, "kb_verify_status": "catalog_ambiguous", "match_kind": "prefix",
+                  "kb_filename": None, "candidates": names}
+        return _decorate_result(result, prefix_hits[0][4], source_type, resolved_at)
 
     row = {
         "document_number": ref,
         "kb_verify_status": "not_in_catalog",
         "match_kind": "none",
-        "catalog_as_of": entries[0].catalog_as_of if entries else "unknown",
-        "catalog_source": CATALOG_MD,
+        "catalog_as_of": rows[0][4],
+        "catalog_source": CATALOG_MD if source_type == "static_snapshot" else source_type,
+        "kb_resolved_at": resolved_at,
+        "source_type": source_type,
+        "current_presence_proven": source_type == "live_s3",
     }
     related = RELATED_IN_CATALOG.get(ref)
     if related:
         row["related_in_catalog"] = related
     return row
+
+
+def _decorate_result(result, catalog_as_of, source_type, resolved_at):
+    result.update(catalog_as_of=catalog_as_of, kb_resolved_at=resolved_at,
+                  source_type=source_type, current_presence_proven=(source_type == "live_s3"))
+    if source_type == "static_snapshot":
+        result["catalog_source"] = CATALOG_MD
+    return result
+
+
+def fetch_s3_kb_filenames(s3_client, *, bucket: str, prefix: str, fetched_at: str | None = None) -> dict:
+    """Read every S3 .metadata.json under prefix. Never returns partial inventories as complete."""
+    if not bucket or not prefix:
+        raise ValueError("bucket and prefix are required")
+    fetched_at = fetched_at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    keys = []
+    token = None
+    try:
+        while True:
+            request = {"Bucket": bucket, "Prefix": prefix}
+            if token:
+                request["ContinuationToken"] = token
+            page = s3_client.list_objects_v2(**request)
+            if not isinstance(page, dict) or "IsTruncated" not in page or (page.get("IsTruncated") and not page.get("NextContinuationToken")):
+                raise IncompleteKbListingError("KB listing page is incomplete")
+            if "Contents" not in page or not isinstance(page["Contents"], list):
+                raise IncompleteKbListingError("KB listing page is incomplete")
+            if any(not isinstance(item, dict) or not isinstance(item.get("Key"), str) for item in page["Contents"]):
+                raise IncompleteKbListingError("KB listing page is incomplete")
+            keys.extend(item["Key"] for item in page["Contents"] if isinstance(item, dict) and isinstance(item.get("Key"), str)
+                        and item["Key"].endswith(".metadata.json"))
+            if not page["IsTruncated"]:
+                break
+            token = page["NextContinuationToken"]
+        filenames = []
+        for key in keys:
+            obj = s3_client.get_object(Bucket=bucket, Key=key)
+            body = obj.get("Body")
+            raw = body.read() if hasattr(body, "read") else body
+            metadata = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            filename = (metadata.get("metadataAttributes") or {}).get("filename")
+            if not isinstance(filename, str) or not filename.strip():
+                raise IncompleteKbListingError("KB metadata filename is missing")
+            filenames.append(filename.strip())
+        if not filenames:
+            raise IncompleteKbListingError("KB filename list is empty")
+    except IncompleteKbListingError:
+        raise
+    except Exception as exc:
+        raise IncompleteKbListingError("KB filename listing is incomplete") from exc
+    return {"filenames": sorted(set(filenames)), "count": len(set(filenames)), "prefix": prefix,
+            "fetched_at": fetched_at, "complete": True, "source_type": "live_s3"}
+
+
+PUBLIC_KB_STATUSES = {"catalog_matched", "content_reviewed", "not_in_catalog", "pending", "catalog_ambiguous"}
+
+
+def validate_publication_refs(source_refs, *, draft=False):
+    """Validate KB evidence for publication; draft mode permits pending/ambiguous refs."""
+    if not isinstance(source_refs, list):
+        raise ValueError("source_refs must be a list")
+    for ref in source_refs:
+        if not isinstance(ref, dict) or ref.get("ref_type") != "kb_document":
+            continue
+        status = ref.get("kb_verify_status")
+        filename = ref.get("kb_filename", "")
+        if not isinstance(filename, str):
+            raise ValueError("kb_filename must be a string")
+        if status not in PUBLIC_KB_STATUSES:
+            raise ValueError("kb_document has a status outside the contract")
+        if status in {"catalog_matched", "content_reviewed"} and not filename:
+            raise ValueError("resolved kb_document requires kb_filename")
+        if status == "not_in_catalog" and filename:
+            raise ValueError("not_in_catalog kb_document must have an empty kb_filename")
+        resolved_at = ref.get("kb_resolved_at")
+        if resolved_at is not None:
+            try:
+                if not isinstance(resolved_at, str) or date.fromisoformat(resolved_at).isoformat() != resolved_at:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise ValueError("kb_resolved_at must be YYYY-MM-DD")
+        if not draft and status in {"pending", "catalog_ambiguous"}:
+            raise ValueError("publication blocked by unresolved kb_document")
+    return True
+
+
+def audit_publication_refs(cards):
+    """Report-only audit of published cards; does not edit or reject existing snapshots."""
+    violations = []
+    for card in cards:
+        try:
+            validate_publication_refs(card.get("source_refs", []))
+        except ValueError as exc:
+            violations.append({"knowledge_id": card.get("knowledge_id", "unknown"), "reason": str(exc)})
+    return violations
 
 
 def collect_refs() -> list[tuple[str, str]]:

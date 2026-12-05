@@ -72,7 +72,7 @@ function VerifyContent() {
       console.error('Verify error:', err);
       
       if (err.name === 'CodeMismatchException') {
-        setError('確認コードが正しくありません。');
+        setError('確認コードが正しくありません。メールに届いた確認コードを確かめて、もう一度入力してください。');
       } else if (err.name === 'ExpiredCodeException') {
         setError('確認コードの有効期限が切れています。新しいコードを再送信してください。');
       } else {

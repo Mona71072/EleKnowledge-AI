@@ -6,6 +6,7 @@ import {
   type ResearchSource,
 } from '@/lib/research-sources.mjs';
 import { shouldSubmitChatOnKeyDown } from '@/lib/chat-submit-key.mjs';
+import { CHAT_PAGE_MESSAGES } from '@/lib/chat-page-messages.mjs';
 import type { AnswerMode, ResearchQuota } from '@/types/chat';
 
 interface ChatComposerProps {
@@ -31,6 +32,10 @@ interface ChatComposerProps {
   input: string;
   onInputChange: (value: string) => void;
   onSend: () => void;
+  /** 回答が順に届いている間 true。送信ボタンを「止める」に替え、入力欄は書けるままにする */
+  canStop?: boolean;
+  /** 「止める」を押したとき（表示を止める。回答は履歴に残る） */
+  onStop?: () => void;
 }
 
 /**
@@ -56,6 +61,8 @@ export function ChatComposer({
   input,
   onInputChange,
   onSend,
+  canStop = false,
+  onStop,
 }: ChatComposerProps) {
   return (
           <div className={answerFirst ? 'border-t border-ds-line bg-white sticky bottom-0 z-10 flex-shrink-0' : 'border-t border-gray-200 bg-white/95 backdrop-blur-sm sticky bottom-0 z-10 flex-shrink-0 shadow-lg'}>
@@ -113,7 +120,7 @@ export function ChatComposer({
               )}
               {readOnlySession && (
                 <div className={answerFirst ? 'mb-2 rounded-lg border border-ds-caution-line bg-ds-caution-box px-3 py-2 text-xs text-ds-caution' : 'mb-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900'}>
-                  管理者として他ユーザーのセッションを閲覧しています（読み取り専用・メッセージ送信はできません）
+                  {CHAT_PAGE_MESSAGES.readOnlyNotice}
                 </div>
               )}
               <div className="flex gap-2 sm:gap-3 items-end">
@@ -135,11 +142,11 @@ export function ChatComposer({
                       }
                     }}
                     placeholder={readOnlySession
-                      ? '読み取り専用セッションのため送信できません'
+                      ? CHAT_PAGE_MESSAGES.readOnlyPlaceholder
                       : isLawMode
                         ? '調べたい法令・条文・工事条件を入力してください'
                         : '質問を入力してください... (Shift+Enterで改行、Enterで送信)'}
-                    disabled={loading || researchIsRunning || readOnlySession}
+                    disabled={(loading && !canStop) || researchIsRunning || readOnlySession}
                     rows={1}
                     className={
                       answerFirst
@@ -163,6 +170,20 @@ export function ChatComposer({
                     </button>
                   )}
                 </div>
+                {loading && canStop && onStop ? (
+                  // 止める（取り消しのボタンの色・四角のアイコン。文言はカーソルを合わせると出る）
+                  <button
+                    type="button"
+                    onClick={onStop}
+                    aria-label="回答を止める"
+                    title="止める"
+                    className="min-h-11 w-11 flex-shrink-0 flex items-center justify-center rounded-lg border border-ds-problem bg-white text-ds-problem transition-colors hover:bg-ds-problem-soft focus:outline-none focus:ring-2 focus:ring-ds-problem focus:ring-offset-2"
+                  >
+                    <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden>
+                      <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+                    </svg>
+                  </button>
+                ) : (
                 <button
                   onClick={onSend}
                   disabled={loading || researchIsRunning || readOnlySession || !input.trim()}
@@ -189,6 +210,7 @@ export function ChatComposer({
                     </>
                   )}
                 </button>
+                )}
               </div>
             </div>
           </div>

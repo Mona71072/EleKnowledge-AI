@@ -7,3 +7,5 @@ knowledge/cards/** text eol=lf
 lambda/rag/rag-function/vocabulary_generated.py text eol=lf
 scripts/knowledge/vocabulary.generated.mjs text eol=lf
 frontend/src/data/kb-model-types.generated.mjs text eol=lf
+# rag-stream の起動スクリプト。CRLF だと Lambda 上で起動に失敗するので LF のまま保つ。
+lambda/rag/rag-function/run.sh text eol=lf

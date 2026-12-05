@@ -62,6 +62,9 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない） | 同上の保存クエリ | 5XX アラームと同時に鳴るのが普通。単独で鳴ったらログ本文を読む |
 | **P2-warning-kb-zero-hit**（未デプロイ・監視スタック） | 検索の not_found（KB 検索 0 件を含む、全モード）が 1 日に 1 件以上 | rag の `rag_request` 行（`responseType`・`mode`）。手順は §5.8 | 早期警告。KB の切替・同期の状態を §5.8 の順で確認 |
 | **P1-kb-zero-hit**（未デプロイ・監視スタック） | 同じ not_found が 1 日に 2 件以上 | 同上。保存クエリ `rag-error-lines` も見る | KB の切替・同期失敗・Retrieve 権限。§5.8 の順で確認 |
+| **P1-rag-stream-answer-lost** / **P1-rag-stream-errors**（未デプロイ・監視スタック） | ストリーミング回答が途中で失敗し、保存されなかった（API Gateway では 200 に見える） | `/aws/lambda/rag-stream-dev` の `rag_request` 行。手順は §5.9 | Bedrock の失敗か、関数の制限時間（120 秒）。利用者の画面には「回答を最後まで受け取れませんでした」と出ている |
+| **P1-rag-stream-duration-max**（未デプロイ・監視スタック） | 1 回のストリーミング回答が 100 秒超（制限時間 120 秒の手前） | 同上（`latencyMs`）。§5.9 | Bedrock / KB の遅延。超えると回答が切れる |
+| P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90（未デプロイ・監視スタック） | 15 分間の p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超 | 同上（`latencyMs`・`firstDeltaMs`）。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
 | P2-rag-duration-p90 | 15 分間の p90 が 20 秒超 | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
@@ -107,9 +110,17 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 4. どちらでもなければ 5XX アラームの有無を確認
 
 ### 5.2 回答が返らない・遅い
+
+> 最終検証: 2026-12-03 — 生成の時間切れの扱い（既定は期限なし）を app.py・telemetry.py・phase2-template.yaml・単体テスト（tests/unit/test_rag_generation_timeout.py・test_iam_function_permissions.py）と照合。未デプロイ（phase2 の SAM 反映後に有効）。実環境での発生は未確認
+
 1. `P1-rag-duration-max` / `P2-rag-duration-p90` の状態
 2. Bedrock メトリクス `InvocationLatency`（正常時 平均 9〜12 秒、Sonnet 5）
-3. 29 秒を超えると利用者には 504。連続するなら §7 の代替モデルへ切替
+3. 同期の回答（`POST /rag/query`）の生成（通常・法令・先輩チャット）は、読み取りの時間切れ（`BEDROCK_READ_TIMEOUT` 25 秒）や Bedrock の `ModelTimeoutException` になっても、同じ生成をやり直さない。回答は保存せず、Lambda は **503**（`error: GenerationTimeout`、「回答の作成に時間がかかりすぎたため、中断しました。…もう一度お試しください。」）を返す。`P1-rag-error-lines` が鳴る。先輩チャットの画面は、この失敗の後も同じ相談で続けて質問できる（ノウハウの準備がまだの 503 `KnowledgeUnavailable` とは分けて扱う）
+   - **既定は期限なし**（`GENERATION_DEADLINE_SECONDS` が未設定・0）。読み取りの期限は 25 秒のままで、検索などに時間を使っても短くしない。生成が 25 秒以内に返れば、受付から 29 秒を過ぎていても成功として保存する（利用者には API Gateway の 504 が返る。保存された回答は、会話を開き直すと読める。新しい会話の 1 問目だった時は、画面の一覧にまだその会話が無いので、ページを再読み込みしてから一覧で開く（保存が済む前に読み込むと一覧に出ないので、出なければ少し待ってもう一度読み込む）。画面が自動で読み直すのは PR #255 が入った後で、この直しには含まない）。時間切れが受付から 29 秒より前に起きれば利用者に 503 が届く。29 秒を過ぎてから起きた時は、利用者には先に 504 が返っており、回答は保存されないので、開き直しても見つからない。`P1-rag-api-5xx` はどちらでも鳴る（503 も 504 も API Gateway の 5XX）
+   - rag のログで `{"event":"generation_timeout"}` の行を探す。`cause` は `read_timeout`（読み取りの時間切れ）・`model_timeout`（Bedrock の `ModelTimeoutException`）・`no_time_left`（期限つきの時だけ。検索などで期限を使い切り、生成を呼ばなかった）。`deadlineSet` は期限つきかどうか。`readTimeoutSeconds` はその回の読み取りの期限（期限なしは 25。期限つきは期限までの残りから接続の期限 2 秒と余裕 0.5 秒を引いた整数秒で、上限 25）。同じ `requestId` の `rag_error` は `statusCode=503`・`stage=generate`・`errorCode=GenerationTimeoutError`
+   - スロットリング・一時的な 5xx・接続の失敗は、期限なしでは従来の SDK と同じ回数（最初を含め 5 回、`BEDROCK_MAX_ATTEMPTS`＋1）の中でやり直す。期限つきの時は、待った後の残りが `GENERATION_RETRY_MIN_REMAINING_SECONDS`（既定 10 秒）以上ある時だけ。やり直しは `generation_retry`、やめた時は `generation_retry_skipped`（`reason` は `throttle` / `transient`）。やり直しの行はエラー行のアラームを鳴らさない
+   - 期限つきにする時（時間切れの 503 を、なるべく 29 秒の前に返したい時）は、phase2 の SAM のパラメータ `GenerationDeadlineSeconds`（既定 0 = 期限なし。指定できるのは 0 か 3.5〜28.5）で指定する。生成の呼び出しがこの時刻（受付からの秒）までに戻るように、読み取りの期限を短くする。短くするのは「応答を待つ 1 回ごと」の上限で、生成が終わる時刻や、503 が利用者に届く時刻を保証するものではない（クライアントの用意に時間がかかった時・応答が間を空けて分かれて届いた時・生成の前の処理だけで期限を過ぎた時は、この時刻を過ぎる）。受付からの秒なので、検索など生成の前の処理の時間を含む。小さい値では生成を一度も呼べず、`no_time_left` の 503 になる（下限の 3.5 は設定として受け付ける最小で、実用の値ではない。指定するなら 26〜28.5）。指定する時は、どの環境でも、`sam deploy` の `--parameter-overrides` に、そのスタックの今のパラメータ（`aws cloudformation describe-stacks`）のうち環境・モデル・KB の設定をそのまま併記し、`RagLogicVersion` は §8 のとおり反映するソースの SHA を指定したうえで、`GenerationDeadlineSeconds=28` のように足す（共有 dev なら `Environment=dev ProjectName=EleKnowledge RagLogicVersion=<SHA> GenerationDeadlineSeconds=28` に、§8 の残りの値を併記）。変更セットで環境名と参照先が変わっていないことを確かめてから実行する（`Environment=dev` を本番のスタックに渡さない）。期限つきにすると、今は成功している遅い回答がエラーになる（共有 dev の 11/19 以降の 66 件で、29 秒の 504 は 7 件なのに、期限 26 秒では 25〜26 件、28.5 秒でも 16〜18 件が間に合わない）
+4. 生成の前の検索・保存が遅いなど、生成の時間切れ以外で 29 秒を超えた場合も、利用者には API Gateway の 504。連続するなら §7 の代替モデルへ切替
 
 ### 5.3 回答が空・変
 1. `/admin/failures` に not_found が増えていないか（KB 側の変化）
@@ -162,6 +173,23 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
   4. KB のデータソース同期が直近で失敗していないか（Bedrock コンソールの Knowledge Base → データソース）
 - 対処: 原因が KB ID の不一致なら、スタックの `KnowledgeBaseId` を正しい ID に戻して再デプロイ（§8 のロールバック手順に準じる）。同期失敗なら同期を再実行する。業務上の判断（対象資料の追加・除外）が絡む場合は勝手に KB を切り替えず、関係者で決める
 - 既知の限界: 件数だけで判定する。平日の日中に業務上の答えにくい質問が 1 日に 2 件続くと、誤検知しうる。件数と比率（総質問数に対する割合）を組み合わせる改善は後続課題。閾値は見直しの対象（誤検知が増えたらパラメータで上げる）
+
+### 5.9 ストリーミング回答のアラーム（rag-stream）
+
+> 最終検証: 2026-11-24 — 監視テンプレートと `lambda/rag/rag-function/app.py`（`handle_stream_request`）・`telemetry.py` の照合。未デプロイで、実環境での発報は未確認
+
+- 意味: 通常モードの回答を届いた順に出す経路（`POST /rag/query/stream`、関数 `rag-stream-<env>`）の検知。応答が始まった後の失敗は API Gateway では 200 に見えるので、5XX のアラームには乗らない。設計は [ストリーミングの設計](design-2026-11-20-rag-streaming.md) 6.4
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 5 つとメトリクスフィルタ 2 つを作る。空のままなら作らない
+- 入れる前に: ロググループ `/aws/lambda/rag-stream-<env>` が要る（関数を 1 回呼べばできる）。無いとスタックの更新が失敗する
+- 数える元: `rag-stream` の `rag_request` 行（`streamed: true`・`statusCode`・`latencyMs`・`firstDeltaMs`）と、Lambda の標準の `Duration`・`Errors`。質問文・回答は行に出ない
+- 最初の確認（上から順に）:
+  1. `P1-rag-stream-answer-lost`: `rag_request` 行で `streamed` が true・`statusCode` が 500 以上の行を探し、同じ `requestId` のエラー行で原因（Bedrock・KB・DynamoDB）を見る。回答は保存されていないので、利用者には質問の送り直しを案内する
+  2. `P1-rag-stream-errors`: 関数が制限時間（`RagStreamLambdaTimeout`、既定 120 秒）で切れたか、起動に失敗したか。`REPORT` 行の `Duration` と `Status: timeout` を見る
+  3. `P1-rag-stream-duration-max` / `P2-rag-stream-duration-p90`: §5.2 と同じく Bedrock の `InvocationLatency` を見る
+  4. `P2-rag-stream-first-text-p90`: `firstDeltaMs` が大きい行の検索トレースで、KB 検索の時間（`latencyMs`）を見る
+- 止めるとき: 画面は `NEXT_PUBLIC_RAG_STREAMING` を外して配信し直すと同期の回答に戻る。サーバーは `RagStreamingEnabled=false` で経路ごと消える（画面は経路が無いと分かると同期でやり直す）
+- 見えないもの: 途中で通信が切れて、画面が履歴から読み直して出せた回答の件数は、サーバーからは分からない（200 で正常に見える）
+- しきい値は 30 問の実測から決めた初期値。オンにして 2 週間の実績で見直す
 
 ## 6. データ保全と保持期間
 
@@ -225,13 +253,15 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 
 ### 8.1 chatlogs 日別 GSI への移行（issue #130）
 
+> 最終検証: 2026-12-03 — 手順 2 の注意・手順 7（管理画面の一覧の切替と前提）を chat-management の実装・phase2 テンプレートと照合。共有 dev の GSI は 2026-12-03 作成済み・ACTIVE、実データで Scan と日 × 10 シャードの Query の一覧の一致を確認。phase2 は未配備
 > 最終検証: 2026-10-14 — 手順・コードとdevのテーブル定義・本文を取得しない件数/容量を照合。GSI未作成・未デプロイ。書込み・集計の統合検証は合成データ専用テーブルで行い、実データの移行は別途実施する。期限2026-10-23。
 
-目的: 集計の全件 Scan を廃止する。順序を守らないと、キーの無い行が集計から漏れる（欠損）。
+目的: 集計と管理画面の一覧（失敗・要望）の全件 Scan を廃止する。順序を守らないと、キーの無い行が集計から漏れる（欠損）。
 
 1. **GSI 追加（phase1 / `chatlogs-<env>`）**: `sam deploy --no-execute-changeset` で changeset を作り、`ChatLogsTable` が **Modify のみ**（Replace なし）で、追加される GSI が `metricDayShard-timestamp-index` の 1 つだけであることを確認してから execute する。CloudFormation は 1 回の更新で GSI を 1 つしか追加できない（AWS の仕様）。
    - 確認: `aws dynamodb describe-table --table-name chatlogs-<env>` で該当 GSI の `IndexStatus` が `ACTIVE` になるまで待つ（作成は非同期で、ACTIVE までは Query 結果が不完全）。
 2. **書込み側（phase2 / rag-function・chat-management）**: 新規行に `metricDay` / `metricDayShard` を付けるようになる。この時点で旧集計（Scan）は従来どおり動く。
+   - **注意**: 管理画面の一覧を Query にした版（手順 7。issue #130 の一覧の切替 PR 以降の phase2）は、書込み側と一覧の切替を同時に入れてしまう。手順 3・4 が済んでいない環境にこの版を入れると、キーの無い行が一覧から欠け、`incomplete` にも出ない。手順 1・3・4 が済んでいない環境の手順 2 には、一覧の切替より前の phase2 を使う。
    - 確認: 送信後に chatlogs の新しい行に `metricDayShard` が付いていること（本文は見ない）。
 3. **バックフィル（ローカル実行。Lambda には入れない）**:
    - `python scripts/ops/backfill_chatlogs_metric_day.py --table chatlogs-<env>`（dry-run。件数だけ出る）
@@ -241,12 +271,87 @@ phase2を反映するときは`RagLogicVersion=<検証済みソースのGit SHA>
 4. **照合**: `python scripts/ops/backfill_chatlogs_metric_day.py --table chatlogs-<env> --verify-days 3`。直近 3 日について、全件 Scan の数え上げと GSI 全シャードの Query 件数が一致すること（`match: true`）。不一致なら、書込み中の差かを見て再実行する。
 5. **集計の切替（announcements-monitoring）**: 集計コードと IAM（Scan 削除、Query 追加）を同じデプロイで出す。切替前に、直近 3 日の `overall` 行の値（`queries` / `feedbackGood` / `feedbackBad` / `notFound` など）を控える。切替後に `{"date": "YYYY-MM-DD"}` で 3 日を再集計し、chatlogs 由来の値が控えと一致することを確認する（CloudWatch 由来の値は時間帯で変わり得るので対象外）。
 6. **比較の記録**: 読取り容量（`chatlogs-<env>` の GSI `ConsumedReadCapacityUnits`）、`metrics-aggregator-<env>` の実行時間、スロットル（`P2-chatlogs-read-throttle`）を移行前後で比べ、issue #130 に一行残す。
+7. **管理画面の一覧の切替（phase2 / chat-management）**: 失敗一覧（`GET /chat/admin/failures`）と要望一覧（`GET /chat/admin/suggestions`）を、日別 GSI の「日 × 全シャード」の Query にしたコードと、`ChatLogsAccess` の IAM（テーブルの `dynamodb:Scan` を外し、`metricDayShard-timestamp-index` の Query を足す）を同じ phase2 のデプロイで出す。
+   - **前提（環境ごと）**: その環境で手順 1（GSI が ACTIVE）・手順 2（書込み側が入っていて、新しく書かれる行に日別キーが付くことを、RAG の回答と要望（`role=product_wish`）の両方で確かめてある）・手順 3（バックフィルが終わり、dry-run がすべて 0）・手順 4（照合が `match: true`）が済んでから、この版の phase2 を入れる。手順 2 の確認が無いと、バックフィルの後に書かれたキーの無い行が一覧から欠ける。キーの無い行は GSI に載らないため、済む前に入れると一覧から行が欠け、`incomplete` にも出ない。
+   - 環境ごとの状況: 共有 dev（`chatlogs-dev`）は 2026-12-03 に手順 1・3・4 が済み、同じ日に全 619 行（当日の行を含む）に日別キーがあることを Scan で確かめてある。手順 2 も同じ日に確かめた: 当日に書かれた RAG の回答の行（質問と回答）と要望の行（`role=product_wish`、14:53 JST の動作確認の 1 件）が、どちらも `metricDay`・`metricDayShard` つきで日別 GSI から読めた。確かめた行が書かれたのは 12/3 14:51〜14:53 JST で、最後のバックフィル（2026-11-23 11:24 JST）より後なので、キーは書込み側が付けたもの。ほかの環境（itai のスタック・将来の本番）は未確認。
+   - 配備の途中の数秒〜数十秒は、権限とコードの入る順のずれで、管理画面の一覧が 500 になることがある（管理者だけの画面。配備が終わってから開く）。
+   - 確認: `/admin/failures` を「昨日・7 日・30 日・全期間」で開き、件数が切替前と同じこと、注記が「日別 GSI を新しい日から日ごとに Query」になっていること、`chat-<env>` のログに AccessDenied が無いこと。
+   - 時間: 期間なし（保存期間 60 日＋削除待ちの余裕 7 日 = 68 日 × 10 シャード = 680 回）を 10 並列で読む。2026-12-03 の手元計測で 60 日分が約 4 秒（順番だと約 30 秒で API Gateway の 29 秒を超える）。
 
-ロールバック: 集計コードと IAM を旧版（Scan）に戻す。GSI と書込み側のキーは残してよい（旧コードは未使用の属性を無視する）。
+ロールバック: 集計コードと IAM を旧版（Scan）に戻す。GSI と書込み側のキーは残してよい（旧コードは未使用の属性を無視する）。管理画面の一覧を戻すときは、chat-management のコードと `ChatLogsAccess` の `dynamodb:Scan` を同じデプロイで戻す（コードだけ戻すと Scan が AccessDenied で 500 になる）。
 
 シャード数（`CHATLOGS_METRIC_SHARDS`、既定10）は書込み側（phase2）と集計側（announcements-monitoring）で必ず一致させ、移行後は固定する。このバックフィルは未設定行だけを更新するため、`--shards`を変えて再実行しても既存キーは再配置されない。シャード数変更には旧キーの再配置と読取り切替を含む別の移行計画が必要。
 
 統合検証は`python -m pytest tests/integration/test_chatlogs_metric_day.py -q`で合成データとDynamoDB互換エミュレーターを使う。実DynamoDBでの検証は運用者の`AWS_PROFILE`・`AWS_DEFAULT_REGION`を設定し、`RUN_AWS_DYNAMODB_INTEGRATION=1`を指定して同じテストを実行する。実行ごとの専用テーブルだけを作成・削除し、既存chatlogs・metricsには書き込まない。JST境界、既存行の移行、2つの書込み側、ページング、論理削除、集計値一致、再実行の冪等性を確認する。これは移行後の実データ照合の代わりではない。直近3日が空または少数の場合は、データのある日も照合対象に含める。
+
+### 8.2 デプロイ後: WAF の無いステージが無いことを確かめる
+
+> 最終検証: 2026-11-27 — この AWS アカウント（東京リージョン）の全 REST API のステージを実査（WAF の無い `Stage` ステージ 5 つを削除し、残り 0）。`OpenApiVersion` の効果は、SAM の変換結果（samtranslator 1.111.0）と AWS の SAM 文書で照合。点検のコマンドは、成功する場合を実環境で、取得に失敗する場合を存在しないプロファイルで実行して、最後の行の表示を確認。削除前の確認のブロックは、実環境で実行して値が返り「確認の照会は全部成功」と出ることと、値が空の時に AWS を呼ばずに「確認は失敗」と出ることを確認（削除の 1 行は、この節の形では未実行。値が空の時に AWS を呼ばずに止まることだけ確認）。直したテンプレートの AWS への配備は未実施
+
+API を含むスタック（phase1・phase2・phase3・announcements-monitoring）を配備した後に、配備と同じプロファイル・リージョンで次を流す（Git Bash か Linux のシェル）。
+
+```bash
+PROFILE="<配備に使ったプロファイル>"; REGION="ap-northeast-1"
+P="--profile ${PROFILE:?} --region ${REGION:?}"
+ok=1
+ids=$(aws apigateway get-rest-apis $P --query 'items[].id' --output text) || ok=0
+for api in $ids; do
+  aws apigateway get-stages --rest-api-id "$api" $P \
+    --query "item[?webAclArn==null].[\`$api\`,stageName]" --output text || ok=0
+done
+if [ "$ok" = 1 ] && [ -n "$ids" ]; then echo "取得は全部成功。上に何も出ていなければ、WAF の無いステージは 0"; else echo "取得に失敗した API がある。この結果では判定しない"; fi
+```
+
+- 最後の行が「取得は全部成功」で、その上に何も出ていなければよい。「取得に失敗」と出たら、認証（SSO の期限切れなど）を直してやり直す。何も出ないことだけでは判定しない
+- このコマンドは、そのリージョンの全 REST API を見る。このプロジェクト以外の API も出る。環境名（`dev` など）のステージが出た時は、WAF の関連付け（`security-waf-template.yaml`）が外れているので、関連付けを確かめる
+- `Stage` という名前のステージが出た時は、次の読み取りだけのコマンドで 3 つを確かめる。満たさない行（ほかのスタックの API、`Stage` 以外の名前）は消さず、持ち主に知らせる
+
+```bash
+# 読み取りだけ。ここでは何も消さない
+target="<出た行の API の ID>"; stack="<いま配備したスタック名>"; env="<環境名。dev など>"
+(
+  # `|| exit 1` は消さない。この形（かっこの後ろに ||）では set -e が効かないため
+  P="--profile ${PROFILE:?先に PROFILE を設定する} --region ${REGION:?先に REGION を設定する}"
+  : "${target:?先に target を設定する}" "${stack:?先に stack を設定する}" "${env:?先に env を設定する}"
+
+  # 1. API が、いま配備したスタックのものか（2 列目に、そのスタック名が出ること）
+  aws apigateway get-rest-api --rest-api-id "$target" $P \
+    --query '[name, tags."aws:cloudformation:stack-name"]' --output text || exit 1
+
+  # 2. スタックが持つステージ（環境名だけが出て、Stage が無いこと）
+  aws cloudformation list-stack-resources --stack-name "$stack" $P \
+    --query "StackResourceSummaries[?ResourceType=='AWS::ApiGateway::Stage'].PhysicalResourceId" --output text || exit 1
+
+  # 3. 直近 60 日の呼び出し数を、Stage と環境名のステージで並べて出す
+  name=$(aws apigateway get-rest-api --rest-api-id "$target" $P --query name --output text) || exit 1
+  for st in Stage "$env"; do
+    n=$(aws cloudwatch get-metric-statistics --namespace AWS/ApiGateway --metric-name Count \
+      --dimensions Name=ApiName,Value="$name" Name=Stage,Value="$st" \
+      --start-time "$(date -u -d '-60 days' +%Y-%m-%dT%H:%M:%SZ)" --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+      --period 2592000 --statistics SampleCount $P --query 'sum(Datapoints[].SampleCount)' --output text) || exit 1
+    echo "$name / $st : $n"
+  done
+  echo "確認の照会は全部成功"
+) || echo "確認は失敗。この回の結果は使わない"
+```
+
+- 削除してよいのは、**3 つとも満たした時だけ**: ①2 列目がいま配備したスタック名 ②スタックのステージに `Stage` が無い ③`Stage` の呼び出し数が 0
+  - 呼び出しが 1 件も無いステージは、データ点が無いので 0 と出る。名前の指定が違っていても 0 と出るので、**環境名のステージの行に 0 より大きい数が出ていること**を、照会が正しく当たっている目印にする。環境名のステージも 0 の時や「取得に失敗」の時は、判定しない
+  - 最後の行が「確認の照会は全部成功」でない時（「確認は失敗」と出た時）は、判定しない
+- 3 つとも満たした時だけ、次を 1 行だけ流す。`target` が、上で確かめた API の ID のままであることを先に見る（`echo "$target"`）
+
+```bash
+aws apigateway delete-stage --rest-api-id "${target:?}" --stage-name Stage --profile "${PROFILE:?}" --region "${REGION:?}"
+```
+
+- 確認から削除までは、同じシェルで、`PROFILE`・`REGION`・`target` を変えずに続ける。途中でどれかを変えたら、確認からやり直す（確認した相手と、削除する相手がずれるため）
+- 値が空のまま（別のシェルで流した時など）だと、AWS を呼ばずに止まる。シェルの既定のアカウントを見て判断・削除しないためである
+  - 確認のブロックは、かっこの中の最初で `PROFILE`・`REGION`・`target`・`stack`・`env` を見る。どれかが空か、途中の照会が 1 つでも失敗すると、そこで全体が止まり、「確認は失敗」と出る
+  - 削除は 1 行で、`target`・`PROFILE`・`REGION` のどれかが空なら何も起きない
+- 背景: `AWS::Serverless::Api` に `OpenApiVersion` が無いと、SAM は `Stage` という名前のステージを余分に作る。スタックのリソースには現れず、WAF の関連付けも付かない。2026-11-27 に 5 つ見つかり、削除した。API の定義が変わる配備のたびに作り直されるので、テンプレート側で止めている
+  - WAF 以外の守り（Cognito のオーソライザー、API のリソースポリシーによる送信元 IP の制限）が、このステージにどう効くかは API ごとに違う（例: phase1 の `/auth/login` にはオーソライザーが無い）。このステージで個別には確かめていないので、「認証があるから安全」とは扱わず、WAF が無いことだけで削除の対象にする
+- 新しい API を足す時: `AWS::Serverless::Api` を明示して `OpenApiVersion: '2.0'` を書き、Api イベントは必ず `RestApiId: !Ref <その API>` で指す（`tests/unit/test_sam_api_no_extra_stage.py` が、書き忘れ・明示した API を指していない Api イベント・生の `AWS::ApiGateway::Deployment` の `StageName` を見る）。新しい API のステージには WAF の関連付けも要る
+- 根拠: [AWS::Serverless::Api の OpenApiVersion](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-resource-api.html)（「AWS SAM は既定で `Stage` というステージを作る。この値を設定すると作られない」）、[Api イベントの RestApiId](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/sam-property-function-api.html)
 
 ### SAMのデプロイ用ローカル設定
 
