@@ -40,6 +40,7 @@ source_refs:
     kb_filename: ""                 # カタログ解決後（例: TI-1335.pdf）
     kb_category: ""                 # C資料 / テクニカルインフォメーション / 据付基準 等
     kb_verify_status: pending       # pending | catalog_matched | catalog_ambiguous | not_in_catalog | content_reviewed
+    kb_resolved_at: ""              # 照合日 YYYY-MM-DD（filename 照合記録。本文確認日ではない）
     locator: ""                     # 確認後: 節・ページ
     summary_from_kb: ""             # 確認後: KB 本文に基づく短い要約（§3 へ転記可）
   - ref_type: law_rag               # EleKnowledge 法令専用 KB（e-Gov 条文・PoC 53法令）
@@ -58,6 +59,15 @@ review_status: in_review
 publication_status: not_published
 cloud_approval: not_reviewed
 ```
+
+### KB 根拠の公開条件
+
+- 下書きでは `pending` / `catalog_ambiguous` を許容する。
+- `status: approved` の公開版として索引化する操作では、`pending` / `catalog_ambiguous` の `kb_document` があれば停止する。
+- `catalog_matched` / `content_reviewed` は `kb_filename` を必須とする。`not_in_catalog` は `kb_filename` を空にする。
+- `filename_in_catalog` / `not_reviewed` など契約外の `kb_verify_status` は拒否する。
+- `catalog_matched` は filename の照合だけを表し、`content_reviewed` に昇格させない。
+- 現行実装では既存公開カードの `pending` を一括改版していない。索引作成は従来互換を保ち、公開版スナップショット向けの監査コマンドで違反を報告する段階である。強制ゲートの接続は既存カード改版後に行う。
 
 機種キー・機種の別名・汎用ラベル（`全エレ機種` / `全エス機種`）は [registry/applicability-vocabulary.json](registry/applicability-vocabulary.json) から生成したコード（Lambda・索引作成・画面）が使う。語彙ファイルを変えたら `python scripts/knowledge/generate_vocabulary.py` を実行し、生成物も一緒にコミットする（古いままだと `tests/unit/test_applicability_vocabulary.py` が失敗する）。
 

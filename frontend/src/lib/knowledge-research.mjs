@@ -29,7 +29,7 @@ const KNOWHOW_ORIGINS = new Set(['editor', 'field_report']);
 // SYNC: must equal SOURCE_REF_KEYS in knowhow_retrieval.py and build-senpai-index.mjs (tests/unit/test_knowhow_contract_sync.py).
 const KNOWHOW_SOURCE_FIELDS = new Set([
   'ref_type', 'source_id', 'list_item_id', 'onenote_id', 'document_number',
-  'kb_filename', 'kb_verify_status', 'page_role', 'law_id', 'law_title', 'locator',
+  'kb_filename', 'kb_verify_status', 'kb_resolved_at', 'page_role', 'law_id', 'law_title', 'locator',
   'knowhow_id', 'origin',
 ]);
 // SYNC: must equal MODEL_SCOPE_KEYS in knowhow_retrieval.py and build-senpai-index.mjs (tests/unit/test_knowhow_contract_sync.py).
