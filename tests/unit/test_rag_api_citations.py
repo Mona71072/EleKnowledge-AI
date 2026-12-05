@@ -870,25 +870,26 @@ def test_citation_path_uses_generation_deadline(rag_app, monkeypatch, invoke_pro
     assert client.calls == []
 
 
-def test_citation_failure_is_not_retried_when_generation_deadline_is_near(
-        rag_app, monkeypatch, invoke_profile, capsys):
-    # 要求全体の期限に残りがあっても、生成の期限までの残りが足りなければ、従来の経路でやり直さない
-    class BrokenClient(_InvokeClient):
-        def invoke_model(self, **kwargs):
-            self.calls.append(json.loads(kwargs['body']))
-            raise ValueError('synthetic failure')
-
-    client = BrokenClient()
+# やり直しの判定は、要求全体の期限と生成の期限のうち早い方で決める（時計を止めて、両方を渡す）
+@pytest.mark.parametrize('request_remaining,generation_remaining,retried', [
+    (60, 9, False),      # 生成の期限のほうが早く、残りが足りない
+    (9, 11.5, False),    # 要求全体の期限のほうが早く、残りが足りない
+    (11.5, 11.5, True),  # どちらも足りる
+])
+def test_citation_fallback_uses_the_earlier_of_two_deadlines(
+        rag_app, monkeypatch, invoke_profile, request_remaining, generation_remaining, retried):
+    client = _InvokeClient(fail_cited=True)
     monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
-    now = rag_app.time.monotonic()
-    with pytest.raises(ValueError):
-        rag_app.generate_response_with_claude(
-            'q', {'retrievalResults': [_kb(page=2)]}, None, 'normal', return_meta=True,
-            api_citations=True, request_deadline=now + 60,
-            generation_deadline=now + rag_app.CITATION_FALLBACK_MIN_REMAINING_SECONDS - 1)
-    assert len(client.calls) == 1
-    out = capsys.readouterr().out
-    assert 'generation_citations_fallback_skipped' in out
+    monkeypatch.setattr(rag_app.time, 'monotonic', lambda: 1000.0)
+    kwargs = dict(return_meta=True, api_citations=True,
+                  request_deadline=1000.0 + request_remaining,
+                  generation_deadline=1000.0 + generation_remaining)
+    if retried:
+        rag_app.generate_response_with_claude('q', {'retrievalResults': [_kb(page=2)]}, None, 'normal', **kwargs)
+    else:
+        with pytest.raises(ValueError):
+            rag_app.generate_response_with_claude('q', {'retrievalResults': [_kb(page=2)]}, None, 'normal', **kwargs)
+    assert len(client.calls) == (2 if retried else 1)
 
 
 def test_handler_citation_answer_gets_model_unspecified_notice_once(

@@ -438,7 +438,7 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 ### 8.8 条文の出典を API の引用で付ける（既定オフ）
 
-> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）、cfn-lint、検索トレースの保存経路のコード照合（app.py `_trace_reference_text`・retrieval_trace.py `model_input_text` / `enforce_trace_size`）と、実モデル（`global.anthropic.claude-sonnet-5`・`invoke_model`・考える設定なし・effort low。合成の条文 4 件・3 問を手元から呼び出し、サーバーが作った本文を画面側の `citation-links.mjs` に通した）で確認。AWS への配備・実画面は未確認。
+> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）、cfn-lint、検索トレースの保存経路のコード照合（app.py `_trace_reference_text`・retrieval_trace.py `model_input_text` / `enforce_trace_size`）と、実モデル（`global.anthropic.claude-sonnet-5`・`invoke_model`・考える設定なし・effort low。合成の条文 4 件・3 問を手元から呼び出し、サーバーが作った本文を画面側の `citation-links.mjs` に通した）で確認。AWS への配備・実画面は未確認。2026-12-05 に、`develop`（ストリーミング・生成の期限）を取り込んだ後の「失敗時」「対象外」の記述を、単体テスト（test_rag_api_citations.py・test_law_api_citations.py・test_rag_generation_timeout.py・test_rag_stream.py）とコードの照合で確認（実モデル・配備は未確認）。
 
 **ねらい:** 現在の画面は、AI が自由に書いた本文の法令名を後から読んで条文に当てるため、書き方しだいで別の条文に当たる。モデルの書き方に頼らず、「どの文がどの条文に基づくか」を Claude の API の引用（`search_result` ブロックの citations）で受け取り、サーバーがデータどおりの正式な表記で出典を足す。
 
@@ -458,7 +458,7 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 **失敗時:** 新しい経路が例外を出したとき、次の 2 つをどちらも満たせば、従来の経路でやり直す。(1) 新しい経路の経過が 8 秒（`CITATION_FALLBACK_MAX_ELAPSED_SECONDS`）以下。(2) 要求全体の期限（`RESPONSE_TIME_BUDGET_SECONDS`、既定 26 秒）と生成の期限（`GENERATION_DEADLINE_SECONDS`。設定している時）のうち早い方までの残りが 10 秒（`CITATION_FALLBACK_MIN_REMAINING_SECONDS`）以上。新しい経路が時間切れ（`GenerationTimeoutError`）で終わったときは、残りがあってもやり直さない（#277）。どちらかを満たさないときはやり直さず、従来の生成の失敗と同じエラー応答になる（やり直すと API Gateway の 29 秒を超えるため）。ログは例外の種類だけ。
 
-**対象外（従来の経路）:** 先輩チャット（ノウハウ候補あり）、出典になる法令の参照が無い回答、通常モード（`GENERATION_CITATIONS` で別に切り替える）、じっくり調査・見出し生成・言い換え。回答を届いた順に出す経路（`/rag/query/stream`）も、切り替えがオンでも従来の経路で流す（`docs/design-2026-11-20-rag-streaming.md` の S8・L6。引用つきで届いた順に出すのは L7 で、別の実装の PR）。
+**対象外（従来の経路）:** 先輩チャット（ノウハウ候補あり）、出典になる法令の参照が無い回答、通常モード（`GENERATION_CITATIONS` で別に切り替える）、じっくり調査・見出し生成・言い換え。回答を届いた順に出す経路（`/rag/query/stream`）は、いまは通常モードだけを受け付け、法令モードは 400 で断る（法令モードは同期の `POST /rag/query` を使う）。通常モードのストリーミングでは、`GENERATION_CITATIONS` がオンでも従来の経路で流す。法令のストリーミングを入れた後も、最初の段では `LAW_GENERATION_CITATIONS` を見ず（`docs/design-2026-11-20-rag-streaming.md` の S8・L6）、引用つきで届いた順に出すのは L7 として別の実装の PR にする。
 
 **オンにする前の条件:**
 
