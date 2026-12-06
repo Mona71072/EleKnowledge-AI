@@ -581,18 +581,29 @@ def test_clarify_retry_with_the_same_client_request_id_returns_the_first_result(
     )
     jobs_table = _FakeJobsTable()
     body = {"query": "異音がする", "clientRequestId": "550e8400-e29b-41d4-a716-446655440000"}
+    chatlogs = Mock()
+    chatlogs.get_item.return_value = {"Item": {"messageId": "m2", "userId": "user-1", "ttl": 4102444800}}
+    resource = Mock()
+    resource.Table.return_value = chatlogs
     with (
         patch.object(research_api, "_load_rag_app", return_value=fake_app),
         patch.object(research_api.research_job_store, "reserve_research_job") as reserve,
+        patch.object(research_api.boto3, "resource", return_value=resource),
     ):
         first = research_api._handle_post(
             _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
         second = research_api._handle_post(
             _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+        # 会話を消した後の再送では、聞き返しの本文を返さない
+        chatlogs.get_item.return_value = {"Item": {"messageId": "m2", "userId": "user-1", "deleted": True}}
+        after_delete = research_api._handle_post(
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
 
     assert first["statusCode"] == 200 and second["statusCode"] == 200
     assert json.loads(second["body"]) == json.loads(first["body"])
     assert json.loads(first["body"])["sessionId"] == "session-1"
+    assert chatlogs.get_item.call_args.kwargs["Key"] == {"sessionId": "session-1", "messageId": "m2"}
+    assert after_delete["statusCode"] == 404 and "教えてください" not in after_delete["body"]
     assert len(saved) == 2
     reserve.assert_not_called()
 
@@ -662,3 +673,22 @@ def test_failure_and_refund_do_not_depend_on_the_next_jobs_lock(fail, extra):
     assert delete["Key"] == {"pk": {"S": "ACTIVE#user-1"}}
     assert delete["ConditionExpression"] == "jobId = :job"
     assert delete["ExpressionAttributeValues"] == {":job": {"S": "job-a"}}
+
+
+@pytest.mark.parametrize("fail, extra", [
+    ("fail_running_research_job", {"lease_token": "lease-a", "quota_day": "2026-11-03"}),
+    ("fail_queued_research_job", {"quota_day": "2026-11-03"}),
+])
+def test_failure_is_kept_when_the_lock_release_is_throttled(fail, extra, capsys):
+    """失敗の確定と返金が済んだ後、ロックの解除だけが失敗しても例外にしない（ロックは期限で上書きされる）。"""
+    client = Mock()
+    client.delete_item.side_effect = ClientError(
+        {"Error": {"Code": "ProvisionedThroughputExceededException"}}, "DeleteItem")
+    getattr(research_job_store, fail)(
+        client, table_name="research-jobs", user_id="user-1", job_id="job-a",
+        now=datetime(2026, 11, 4, 1, 0, tzinfo=timezone.utc), error_code="Timeout", **extra,
+    )
+
+    client.transact_write_items.assert_called_once()
+    client.delete_item.assert_called_once()
+    assert "active_lock_release_failed error_code=ProvisionedThroughputExceededException" in capsys.readouterr().out

@@ -1116,6 +1116,15 @@ def test_review4_law_failures_are_counted_when_documents_succeed():
     assert result["research"]["searchFailures"] >= 1  # 計画に lawQuery が無いので法令の初回の検索は 1 本
 
 
+def test_knowhow_failures_are_not_overwritten_by_the_document_search():
+    """技術資料とノウハウを選び、ノウハウの索引の読み込みだけが失敗しても、searchFailures に数える。"""
+    app = _app({"research_plan": [_plan()], "research_judge": [_judge(("A1", "missing", None))]},
+               [_doc("s3://b/a.pdf")], cards=[])
+    app.load_index = Mock(side_effect=RuntimeError("index unavailable"))
+    result, _ = _run(app, filters={"sources": ["document", "knowhow"]})
+    assert result["research"]["searchFailures"] >= 1
+
+
 def test_review6_session_items_skip_rows_past_their_ttl(monkeypatch):
     """指摘 6: TTL が切れて物理削除を待っている行は、調査の文脈（直前の会話・前の回）に入れない。"""
     monkeypatch.setattr(store.time, "time", lambda: 2_000_000_000)

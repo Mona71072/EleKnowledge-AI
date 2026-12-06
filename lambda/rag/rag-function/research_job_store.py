@@ -358,7 +358,8 @@ def release_active_lock(client, *, table_name: str, user_id: str, job_id: str) -
     """このジョブが持つ ACTIVE のロックだけを消す。後続のジョブのロックなら何もしない。
 
     失敗の確定と返金は、ロックの持ち主に依存させない（時間切れの後に次のジョブがロックを取っていても成り立つ）。
-    ここで消せなくても、ロックは expiresAt を過ぎれば次の予約で上書きされる。
+    ここで消せなくても、ロックは expiresAt を過ぎれば次の予約で上書きされる。消せなかった時（スロットリングなど）も
+    例外にしない（失敗の確定と返金は済んでいるので、呼び出し側の応答を 500 にしない）。
     """
     try:
         client.delete_item(
@@ -368,8 +369,9 @@ def release_active_lock(client, *, table_name: str, user_id: str, job_id: str) -
             ExpressionAttributeValues={":job": _serializer.serialize(job_id)},
         )
     except ClientError as error:
-        if error.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
-            raise
+        code = error.response.get("Error", {}).get("Code")
+        if code != "ConditionalCheckFailedException":
+            print(f"[research] active_lock_release_failed error_code={code}")
 
 
 def fail_queued_research_job(client, **failure: Any) -> None:

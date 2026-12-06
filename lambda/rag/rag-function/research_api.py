@@ -165,7 +165,11 @@ def _replay_request(table, record: dict, user_id: str, headers: dict):
     if record.get("jobId"):
         return _accepted_existing_job(table, record["jobId"], user_id, headers)
     if isinstance(record.get("clarify"), str):
-        return _response(200, json.loads(record["clarify"]), headers)
+        payload = json.loads(record["clarify"])
+        # 消した会話の聞き返しは返さない（状態取得と同じ扱い）
+        if not _clarify_is_live(payload, user_id):
+            return _error(404, "NotFound", headers)
+        return _response(200, payload, headers)
     # 同じ要求の聞き返しをまだ保存している途中。送り直してもらう
     return _error(503, "ResearchUnavailable", headers)
 
@@ -210,6 +214,16 @@ def _is_live_message(message: dict) -> bool:
         return False
     ttl = message.get("ttl")
     return ttl is None or int(ttl) > int(time.time())
+
+
+def _clarify_is_live(payload: dict, user_id: str) -> bool:
+    """再送で返す聞き返しの行が、今も残っているか（消した会話・TTL 切れ・他人の行は False）。"""
+    chatlogs = boto3.resource("dynamodb", region_name=REGION).Table(os.environ["CHATLOGS_TABLE"])
+    message = chatlogs.get_item(
+        Key={"sessionId": payload.get("sessionId"), "messageId": payload.get("aiMessageId")},
+        ConsistentRead=True,
+    ).get("Item")
+    return bool(message) and message.get("userId") == user_id and _is_live_message(message)
 
 
 def _job_response(table, job_id: str, headers: dict, expected_user_id: str):

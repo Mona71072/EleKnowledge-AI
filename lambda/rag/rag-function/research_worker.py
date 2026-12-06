@@ -1095,9 +1095,10 @@ def run_research(app, question, filters, *, progress, deadline, previous_rows=No
     searches = searches[:MAX_SEARCHES] if "document" in sources else []
     progress("searching", 2, done=0, total=len(searches))
     if searches:
-        lanes.document_lists, lanes.failures = _run_searches(
+        lanes.document_lists, document_failures = _run_searches(
             app, searches, kb_filters, deadline, progress, records=trace["searches"],
         )
+        lanes.failures += document_failures  # 先に数えたノウハウの検索の失敗を上書きしない
     lanes.search_count += len(searches)
     if "law" in sources:
         law_queries = [research_question] + ([plan["lawQuery"]] if plan.get("lawQuery") else [])
