@@ -4,8 +4,8 @@ import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
 import type { ChatMode, Message } from '@/types/chat';
 import {
-  initialStreamState, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped, markUnconfirmed,
-  readRagStream, reduceStreamEvent, streamMessagePatch,
+  STREAM_SEARCH_SLOW_AFTER_MS, initialStreamState, isStreamNotAllowed, isStreamRouteMissing, markInterrupted,
+  markSearchSlow, markStopped, markUnconfirmed, readRagStream, reduceStreamEvent, streamMessagePatch,
 } from '@/lib/rag-stream.mjs';
 import { chatStreamErrorEventMessage, chatStreamHttpErrorMessage } from '@/lib/chat-send-error.mjs';
 
@@ -102,6 +102,7 @@ export function useRagStream(options: RagStreamOptions) {
     const knownAssistantCount = options.messages.filter((m) => m.role === 'assistant').length;
     let state = initialStreamState();
     let frame = 0;
+    let searchSlowTimer: ReturnType<typeof setTimeout> | null = null;
     abortRef.current = controller;
     runRef.current = localId;
     setStreamActive(true);
@@ -124,7 +125,17 @@ export function useRagStream(options: RagStreamOptions) {
         payload,
         signal: controller.signal,
         onEvent: (event) => {
+          const before = state.phase;
           state = reduceStreamEvent(state, event);
+          // 検索が始まったら時間を数え、長くなったら「資料を探しています」に待ちの案内を足す
+          if (before !== 'searching' && state.phase === 'searching' && !searchSlowTimer) {
+            searchSlowTimer = setTimeout(() => {
+              const next = markSearchSlow(state);
+              if (next === state) return;
+              state = next;
+              render();
+            }, STREAM_SEARCH_SLOW_AFTER_MS);
+          }
           if (event.event === 'context' && isCurrent()) options.onModelFromQuestion(event.data?.modelFromQuestion);
           // 届いた分は、描画の 1 コマごとにまとめて出す
           if (!frame) {
@@ -215,6 +226,7 @@ export function useRagStream(options: RagStreamOptions) {
       if (!recovered) render(false);
       return 'handled';
     } finally {
+      if (searchSlowTimer) clearTimeout(searchSlowTimer);
       if (isCurrent()) {
         runRef.current = null;
         setStreamActive(false);

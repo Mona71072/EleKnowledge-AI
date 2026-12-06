@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import * as streamLib from '../src/lib/rag-stream.mjs';
+import * as sendErrorLib from '../src/lib/chat-send-error.mjs';
+
+const SLOW_LABEL = '資料を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります';
+
+// useRagStream を、React と通信の代わりの小さな土台で動かす。
+// ストリームは、テストが送るイベントをそのまま画面の処理へ渡し、finish() で終わる。
+function mountStream() {
+  const source = readFileSync(new URL('../src/hooks/useRagStream.ts', import.meta.url), 'utf8');
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  });
+  const timers = new Map();
+  let timerId = 0;
+  let messages = [];
+  const stream = { onEvent: null, finish: null };
+  const fakeLib = {
+    ...streamLib,
+    readRagStream: ({ onEvent }) => new Promise((resolve) => {
+      stream.onEvent = onEvent;
+      stream.finish = (outcome) => resolve({ outcome });
+    }),
+  };
+  const react = {
+    useState: (initial) => [initial, () => {}],
+    useRef: (initial) => ({ current: initial }),
+  };
+  const moduleObject = { exports: {} };
+  vm.runInNewContext(outputText, {
+    module: moduleObject, exports: moduleObject.exports,
+    require: (name) => ({
+      react, axios: {}, '@/lib/rag-stream.mjs': fakeLib, '@/lib/chat-send-error.mjs': sendErrorLib,
+    })[name],
+    setTimeout: (fn, ms) => { timerId += 1; timers.set(timerId, { fn, ms }); return timerId; },
+    clearTimeout: (id) => { timers.delete(id); },
+    requestAnimationFrame: (fn) => { fn(); return 0; }, // すぐ描く（0 を返すと次のイベントも描く）
+    cancelAnimationFrame: () => {},
+    performance: { now: () => 0 },
+    crypto: { randomUUID: () => 'u1' }, AbortController,
+  });
+  const hook = moduleObject.exports.useRagStream({
+    apiUrl: 'https://api', chatApiUrl: 'https://chat', ragMode: 'normal', messages: [],
+    setMessages: (update) => { messages = typeof update === 'function' ? update(messages) : update; },
+    currentSession: 's1', setCurrentSession: () => {}, setError: () => {}, setLoading: () => {},
+    getAuthToken: async () => 't', handleAuthenticationError: () => false,
+    fetchSessions: async () => {}, fetchSessionMessages: async () => {}, onModelFromQuestion: () => {},
+  });
+  const running = hook.runStream({ query: 'q' }, 't', 'm1');
+  return {
+    timers, running,
+    label: () => messages.find((m) => m.clientKey === 'stream-u1')?.stream?.label,
+    send: (event, data) => stream.onEvent({ event, data }),
+    finish: (outcome) => stream.finish(outcome),
+    fire: () => { for (const [id, timer] of [...timers]) { timers.delete(id); timer.fn(); } },
+  };
+}
+
+test('検索の段階が 5 秒を超えたら、「資料を探しています」に待ちの案内を足す', async () => {
+  const s = mountStream();
+  await Promise.resolve();
+  s.send('stage', { key: 'accepted', sessionId: 's1' });
+  assert.equal(s.timers.size, 0, '検索が始まるまでは数えない');
+  s.send('stage', { key: 'search', state: 'start' });
+  assert.equal(s.label(), '資料を探しています');
+  assert.equal(s.timers.size, 1);
+  assert.equal([...s.timers.values()][0].ms, streamLib.STREAM_SEARCH_SLOW_AFTER_MS);
+  s.fire();
+  assert.equal(s.label(), SLOW_LABEL);
+  s.send('stage', { key: 'search', state: 'done', count: 4 });
+  s.send('stage', { key: 'answer', state: 'start' });
+  assert.equal(s.label(), '4 件の資料から回答を作っています', '回答を作り始めたら案内は消える');
+  s.finish('aborted');
+  await s.running;
+});
+
+test('検索が 5 秒より前に終われば、案内は出さない', async () => {
+  const s = mountStream();
+  await Promise.resolve();
+  s.send('stage', { key: 'search', state: 'start' });
+  s.send('stage', { key: 'search', state: 'done', count: 2 });
+  s.send('stage', { key: 'answer', state: 'start' });
+  s.fire(); // 5 秒の時点ではもう回答を作っている
+  assert.equal(s.label(), '2 件の資料から回答を作っています');
+  s.finish('aborted');
+  await s.running;
+});
+
+test('ストリームが終わったら、数えていた時間を捨てる', async () => {
+  const s = mountStream();
+  await Promise.resolve();
+  s.send('stage', { key: 'search', state: 'start' });
+  assert.equal(s.timers.size, 1);
+  s.finish('aborted');
+  await s.running;
+  assert.equal(s.timers.size, 0);
+});

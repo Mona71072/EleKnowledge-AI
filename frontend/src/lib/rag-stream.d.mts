@@ -10,6 +10,8 @@ export interface StreamEvent {
 
 export interface StreamState {
   phase: StreamPhase;
+  /** 検索の段階が長くなった（markSearchSlow） */
+  searchSlow: boolean;
   sessionId: string | null;
   modelFromQuestion: string | null;
   sourceCount: number | null;
@@ -29,7 +31,9 @@ export type StreamOutcome =
   | { outcome: 'http_error'; status: number; body: any };
 
 export declare function createSseParser(): { feed(chunk: string): StreamEvent[] };
+export declare const STREAM_SEARCH_SLOW_AFTER_MS: number;
 export declare function initialStreamState(): StreamState;
+export declare function markSearchSlow(state: StreamState): StreamState;
 export declare function reduceStreamEvent(state: StreamState, event: StreamEvent): StreamState;
 export declare function markInterrupted(state: StreamState): StreamState;
 export declare function markStopped(state: StreamState): StreamState;

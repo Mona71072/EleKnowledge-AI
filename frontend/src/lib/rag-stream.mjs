@@ -52,10 +52,23 @@ function parseBlock(block) {
  * @typedef {'waiting' | 'accepted' | 'searching' | 'answering' | 'done' | 'error' | 'interrupted' | 'stopped'} StreamPhase
  */
 
+/**
+ * 検索の段階がこの時間を超えたら、「資料を探しています」に待ちの案内を足す（ミリ秒）。
+ * 速い回の検索は 0.5〜4 秒、共有のナレッジベースが止まった後の最初の検索は 11.7〜20.6 秒
+ * （docs/decisions-2026-11-19-kb-nextgen-switch.md §4、2026-12-03 の dev 集計）。
+ * ストリーミングは検索の段階が画面で分かるので、同期の案内（lib/search-wait-notice.mjs）の
+ * 「10 分以上あいた後」の条件は付けない（PR #285 の問い 2 で itai Yes）。
+ */
+export const STREAM_SEARCH_SLOW_AFTER_MS = 5000;
+
+/** 検索が長いときに足す一文。 */
+const STREAM_SEARCH_SLOW_NOTE = 'しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります';
+
 /** 送った直後の状態。 */
 export function initialStreamState() {
   return {
     phase: 'waiting',
+    searchSlow: false,
     sessionId: null,
     modelFromQuestion: null,
     sourceCount: null,
@@ -117,6 +130,11 @@ export function markUnconfirmed(state) {
   return isFinished(state) ? state : { ...state, phase: 'unconfirmed' };
 }
 
+/** 検索の段階が長くなった（STREAM_SEARCH_SLOW_AFTER_MS を超えた）。検索の段階でなければ何もしない。 */
+export function markSearchSlow(state) {
+  return state?.phase === 'searching' ? { ...state, searchSlow: true } : state;
+}
+
 /** 利用者が「止める」を押した。届いた分は残す。 */
 export function markStopped(state) {
   return isFinished(state) ? state : { ...state, phase: 'stopped' };
@@ -138,7 +156,7 @@ export function streamStatusLabel(state, elapsedSeconds) {
     case 'accepted':
       return '質問を受け付けました';
     case 'searching':
-      return '資料を探しています';
+      return state.searchSlow ? `資料を探しています。${STREAM_SEARCH_SLOW_NOTE}` : '資料を探しています';
     case 'answering':
       return typeof count === 'number' && count > 0 ? `${count} 件の資料から回答を作っています` : '回答を作っています';
     case 'done':

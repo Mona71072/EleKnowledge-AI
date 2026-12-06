@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createSseParser, initialStreamState, isFinished, markInterrupted, markStopped, markUnconfirmed,
-  readRagStream, reduceStreamEvent, streamNotice, streamStatusLabel,
+  STREAM_SEARCH_SLOW_AFTER_MS, createSseParser, initialStreamState, isFinished, markInterrupted, markSearchSlow,
+  markStopped, markUnconfirmed, readRagStream, reduceStreamEvent, streamNotice, streamStatusLabel,
 } from '../src/lib/rag-stream.mjs';
 
 // サーバー（lambda/rag/rag-function/stream_events.py の format_event）と同じ形
@@ -319,4 +319,30 @@ test('only a missing route allows the sync fallback', () => {
   assert.equal(isStreamRouteMissing(403, { error: 'Forbidden', message: 'このセッションは別の利用者のものです' }), false);
   assert.equal(isStreamRouteMissing(400, { message: 'Query is required' }), false);
   assert.equal(isStreamRouteMissing(401, null), false);
+});
+
+test('検索の段階が長いときだけ、「資料を探しています」に待ちの案内を足す（#285 の問い 2）', () => {
+  assert.equal(STREAM_SEARCH_SLOW_AFTER_MS, 5000);
+  const searching = runAll(SEQUENCE.slice(0, 3));
+  assert.equal(searching.searchSlow, false);
+  const slow = markSearchSlow(searching);
+  assert.notEqual(slow, searching); // 元の状態は書き換えない
+  assert.equal(searching.searchSlow, false);
+  assert.equal(
+    streamStatusLabel(slow),
+    '資料を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります',
+  );
+  // 検索が終わって回答を作り始めたら、案内は消える
+  const answering = reduceStreamEvent(reduceStreamEvent(slow, { event: 'stage', data: { key: 'search', state: 'done', count: 3 } }),
+    { event: 'stage', data: { key: 'answer', state: 'start' } });
+  assert.equal(streamStatusLabel(answering), '3 件の資料から回答を作っています');
+});
+
+test('検索の段階でなければ、markSearchSlow は状態を変えない', () => {
+  const waiting = initialStreamState();
+  assert.equal(markSearchSlow(waiting), waiting);
+  const answering = runAll(SEQUENCE.slice(0, 6));
+  assert.equal(markSearchSlow(answering), answering);
+  const stopped = markStopped(runAll(SEQUENCE.slice(0, 3)));
+  assert.equal(markSearchSlow(stopped), stopped);
 });
