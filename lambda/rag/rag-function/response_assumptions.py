@@ -121,3 +121,51 @@ def build_not_found(search_attempts, retrieval_results) -> dict:
         'searched': {'requested': requested, 'returned': returned, 'afterFilter': after_filter},
         'reason': reason,
     }
+
+
+PREMISE_HEADING = '【この回答の前提】'
+_PREMISE_SOURCE_TEXT = {
+    MODEL_SOURCE_QUESTION: '質問の文言から読み取り、この機種で絞り込んで検索した',
+    MODEL_SOURCE_SELECTED: '利用者が画面の「機種」で選び、この機種で絞り込んで検索した',
+}
+
+
+def build_premise(assumptions, ui_model_filters, aliases=None, other_models=None) -> str:
+    """回答を作る AI に渡す「この回答の前提」の文面。機種で絞り込んでいないときは空文字。
+
+    WHY: 検索は機種で絞り込んでいるのに、回答を作る AI はそれを知らず、「どの機種か未確定」と
+    書くことがあった（2026-11-24、共有 dev。画面で AXIEZ-LINKs を選んだ質問で発生）。
+    画面の「いまの前提」（assumptions）と同じ値を渡し、画面の表示と AI の理解をそろえる。
+
+    SECURITY: 機種の値は、語彙ファイルにある画面の機種キー（ui_model_filters のキー）のときだけ
+    文面に入れる。要求の filters.modelType は利用者が送る文字列なので、知らない値は入れない
+    （指示文への差し込みを防ぐ）。質問文・検索語・資料名は入れない。
+    aliases は、質問の中にある、その機種の呼び名（question_model.aliases_in_question。
+    語彙ファイルの文字列で、質問文そのものではない）。
+    other_models は、質問に名前が出てくる機種キー（question_model.mentioned_models）。絞り込んだ機種と
+    違うもの（画面で AXIEZ を選び、質問に NEXCUBE と書いた場合など）だけを、別の機種として文面に入れる。
+    回答を作る AI が、別の機種の名前まで絞り込んだ機種に読み替えないようにする（2026-11-24 mona の指摘）。
+    語彙にある機種キーだけを入れる。
+    """
+    model = (assumptions or {}).get('model') or {}
+    value, source = model.get('value'), model.get('source')
+    if source not in _PREMISE_SOURCE_TEXT or not isinstance(value, str):
+        return ''
+    if value not in (ui_model_filters or {}):
+        return ''
+    lines = [PREMISE_HEADING, f'機種: {value}（{_PREMISE_SOURCE_TEXT[source]}）']
+    targets = [target for target in ui_model_filters.get(value) or () if isinstance(target, str)]
+    if targets and targets != [value]:
+        lines.append('この機種に含める model_type: ' + ' / '.join(targets))
+    names = [alias for alias in aliases or () if isinstance(alias, str) and alias]
+    if names:
+        quoted = '・'.join(f'「{alias}」' for alias in names[:5])
+        lines.append(f'質問の中の {quoted} は、この機種の呼び名（大文字・小文字、全角・半角の違いは同じ呼び名として扱う）')
+    others = [
+        other for other in other_models or ()
+        if isinstance(other, str) and other != value and other in ui_model_filters
+    ]
+    if others:
+        listed = '・'.join(dict.fromkeys(others[:5]))
+        lines.append(f'質問には別の機種の名前も出てくる: {listed}（絞り込みには含めていない。この機種に読み替えず、別の機種として扱う）')
+    return '\n'.join(lines)

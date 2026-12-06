@@ -48,8 +48,8 @@ _ALIASES = sorted(
     key=lambda item: -len(item[0]))
 
 
-def mentioned_models(question) -> list:
-    """質問に出てくる機種キーを、出てきた順に重複なく返す。"""
+def _matches(question) -> list:
+    """質問に当たった呼び名を (位置, 語彙の呼び名, 機種キー) で、出てきた順に返す。"""
     if not isinstance(question, str) or not question:
         return []
     text = _normalize(question[:MAX_QUESTION_CHARS])
@@ -66,12 +66,31 @@ def mentioned_models(question) -> list:
                     and not (after and _same_class(alias[-1], after))):
                 for index in range(start, end):
                     taken[index] = True
-                found.append((start, model))
+                found.append((start, alias, model))
             start = text.find(alias, start + 1)
+    return sorted(found)
+
+
+def mentioned_models(question) -> list:
+    """質問に出てくる機種キーを、出てきた順に重複なく返す。"""
     ordered = []
-    for _, model in sorted(found):
+    for _, _, model in _matches(question):
         if model not in ordered:
             ordered.append(model)
+    return ordered
+
+
+def aliases_in_question(question, model) -> list:
+    """質問の中で、その機種として読み取った呼び名（正式名と同じものは除く）を、出てきた順に返す。
+
+    返すのは語彙ファイルの呼び名（正規化した形）で、質問文の文字列そのものではない。
+    回答を作る AI に「質問のこの言葉は、この機種の呼び名」と伝えるために使う。
+    """
+    formal = _normalize(model) if isinstance(model, str) else ''
+    ordered = []
+    for _, alias, matched in _matches(question):
+        if matched == model and alias != formal and alias not in ordered:
+            ordered.append(alias)
     return ordered
 
 
