@@ -566,6 +566,8 @@ Resources:
                   - dynamodb:GetItem
                   - dynamodb:PutItem
                   - dynamodb:TransactWriteItems
+                  # 回答の保存と同じトランザクションで、質問の行が消されていないことを確かめる
+                  - dynamodb:ConditionCheckItem
                   - dynamodb:Query
                   # F11: 最初の質問の行に見出しを書く（まだ無いときだけの条件付き更新）
                   - dynamodb:UpdateItem

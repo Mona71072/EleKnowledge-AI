@@ -1470,6 +1470,7 @@ def _complete(client, table_name, chatlogs_table_name, job, lease_token, result,
         client, table_name=table_name, chatlogs_table_name=chatlogs_table_name,
         user_id=job["userId"], job_id=job["jobId"], lease_token=lease_token,
         message=message, now=now, progress=progress, research=result["research"],
+        question_message_id=job.get("userMessageId"),
     )
 
 

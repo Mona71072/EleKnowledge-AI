@@ -436,3 +436,52 @@ def test_post_reads_the_model_from_the_question_like_the_normal_mode(filters, ex
     assert seen["clarify"]["modelType"] == expected_filter
     assert reserve.call_args.kwargs["filters"]["modelType"] == expected_filter
     assert chatlogs_table.put_item.call_args.kwargs["Item"]["queryFilters"]["modelType"] == expected_filter
+
+
+# ---------------------------------------------------------------- Codex 差分レビュー（10e57172）の指摘
+
+def test_deleted_answer_is_not_returned_by_job_status():
+    """指摘 1: 会話を消した後は、完了したジョブの状態取得でも回答の本文を返さない。"""
+    table = Mock()
+    table.name = "research-jobs"
+    job = {"jobId": "job-1", "userId": "user-1", "status": "completed", "sessionId": "s1",
+           "resultMessageId": "m1_research"}
+    table.get_item.return_value = {"Item": job}
+    chatlogs = Mock()
+    chatlogs.get_item.return_value = {"Item": {
+        "messageId": "m1_research", "userId": "user-1", "role": "assistant", "content": "回答の本文",
+        "deleted": True, "ttl": 4102444800,
+    }}
+    resource = Mock()
+    resource.Table.return_value = chatlogs
+    with (
+        patch.dict("os.environ", {"CHATLOGS_TABLE": "chatlogs"}, clear=False),
+        patch.object(research_api.boto3, "resource", return_value=resource),
+        patch.object(research_api.boto3, "client", return_value=Mock()),
+    ):
+        result = research_api._job_response(table, "job-1", {}, "user-1")
+
+    payload = json.loads(result["body"])
+    assert result["statusCode"] == 200
+    assert "message" not in payload
+    assert "回答の本文" not in result["body"]
+
+
+def test_completion_checks_that_the_question_row_is_not_deleted():
+    """指摘 1: 実行中に会話が消されたら、回答を保存しない（質問の行の削除の印をトランザクションで確かめる）。"""
+    items = research_job_store.build_completion_transaction(
+        table_name="research-jobs", chatlogs_table_name="chatlogs",
+        user_id="user-1", job_id="job-1", lease_token="lease-1",
+        message={"sessionId": "session-1", "messageId": "m1_research", "userId": "user-1"},
+        now=datetime(2026, 11, 2, 15, 30, tzinfo=timezone.utc),
+        progress={"step": 6, "totalSteps": 6}, research={},
+        question_message_id="m1",
+    )
+
+    checks = [item["ConditionCheck"] for item in items if "ConditionCheck" in item]
+    assert len(checks) == 1
+    check = checks[0]
+    assert check["TableName"] == "chatlogs"
+    assert _unpack(check["Key"]) == {"sessionId": "session-1", "messageId": "m1"}
+    assert "attribute_exists(messageId)" in check["ConditionExpression"]
+    assert "#del = :false" in check["ConditionExpression"]

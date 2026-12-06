@@ -1080,3 +1080,16 @@ def test_f23_other_model_aspect_is_searched_with_that_model():
     replan = [f for q, f in filters_seen if q.startswith("AXIEZ-LINKs")]
     assert replan == [{"modelType": "AXIEZ-LINKs"}]
     assert all(f == {"modelType": "NEXCUBE"} for q, f in filters_seen if not q.startswith("AXIEZ-LINKs"))
+
+
+# ---------------------------------------------------------------- Codex 差分レビュー（10e57172）の指摘
+
+def test_review1_completion_requires_the_question_row_to_be_live():
+    """指摘 1: 回答の保存は、質問の行が消されていないことをトランザクションで確かめる。"""
+    app = SimpleNamespace(chatlog_metric_keys=SimpleNamespace(metric_day_keys=lambda *a: {}),
+                          _dynamodb_compatible=lambda value: value)
+    job = {"jobId": "j1", "sessionId": "s1", "userId": "u1", "userMessageId": "m1", "filters": {}}
+    result = {"content": "c", "citations": [], "sourceDocuments": [], "research": {"searchCount": 1}}
+    with patch.object(worker.job_store, "complete_research_job") as complete:
+        worker._complete(Mock(), "jobs", "chatlogs", job, "lease", result, app)
+    assert complete.call_args.kwargs["question_message_id"] == "m1"

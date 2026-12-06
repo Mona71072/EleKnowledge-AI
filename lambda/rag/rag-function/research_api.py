@@ -194,6 +194,14 @@ def _log_reservation_failure(error: ClientError) -> None:
     }, separators=(",", ":")))
 
 
+def _is_live_message(message: dict) -> bool:
+    """削除済みでなく、TTL が切れていない行だけ True（app._is_live_item と同じ条件）。"""
+    if message.get("deleted") is True:
+        return False
+    ttl = message.get("ttl")
+    return ttl is None or int(ttl) > int(time.time())
+
+
 def _job_response(table, job_id: str, headers: dict, expected_user_id: str):
     job = _get_job(table, job_id)
     if not job or job.get("userId") != expected_user_id:
@@ -225,7 +233,8 @@ def _job_response(table, job_id: str, headers: dict, expected_user_id: str):
             },
             ConsistentRead=True,
         ).get("Item")
-        if message and message.get("userId") == expected_user_id:
+        # 消した会話（deleted）と TTL 切れの行は返さない（通常チャットの履歴と同じ扱い）
+        if message and message.get("userId") == expected_user_id and _is_live_message(message):
             public_message = {
                 key: message[key]
                 for key in (

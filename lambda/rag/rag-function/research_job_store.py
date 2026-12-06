@@ -258,10 +258,23 @@ def build_progress_update(
 def build_completion_transaction(
     *, table_name: str, chatlogs_table_name: str, user_id: str,
     job_id: str, lease_token: str, message: dict[str, Any],
-    now: datetime, progress: dict[str, Any], research: dict[str, Any]
+    now: datetime, progress: dict[str, Any], research: dict[str, Any],
+    question_message_id: str = None
 ) -> list[dict[str, Any]]:
     now_iso = now.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
-    return [
+    question_check = []
+    if question_message_id:
+        # 実行中に会話が消されたら回答を保存しない（会話の削除は質問の行にも deleted を立てる）
+        question_check = [{
+            "ConditionCheck": {
+                "TableName": chatlogs_table_name,
+                "Key": _serialize_item({"sessionId": message["sessionId"], "messageId": question_message_id}),
+                "ConditionExpression": "attribute_exists(messageId) AND (attribute_not_exists(#del) OR #del = :false)",
+                "ExpressionAttributeNames": {"#del": "deleted"},
+                "ExpressionAttributeValues": {":false": _serializer.serialize(False)},
+            }
+        }]
+    return question_check + [
         {
             "Put": {
                 "TableName": chatlogs_table_name,
