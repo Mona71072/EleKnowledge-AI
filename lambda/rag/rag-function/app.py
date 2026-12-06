@@ -549,8 +549,20 @@ HANDLED_MODEL_TYPES = frozenset({
     '駅舎エレ',
 })
 
+# 機種の欄（metadata model_type）に機種ではなく部位・道具の名前が入っている資料の値。
+# 画面の機種で絞り込むとどの機種でも出てこないため、機種指定時は全機種共通（* / general）
+# と同じく常に対象に含める（機種未指定の検索の挙動は変えない。値は HANDLED_MODEL_TYPES に含まれる）。
+# 根拠: PR #259 問い4（mona 2026-12-03 判断）。影響: 据付基準 42+3 件、据付ノート 6 件
+#       （#259 3章、目録と新 KB で計数）。
+# 暫定処置。恒久対策は KB メタデータの修正（一覧がまとまってから一括依頼）。
+# 語彙ファイル（applicability-vocabulary.json）には部位・道具を表す属性が無いため、ここに置く。
+PART_OR_TOOL_MODEL_TYPES = frozenset({
+    'レールブラケット', 'ボルトナット・アンカーボルト', 'その他上部作業床',
+    'LINKs上部作業床', '治工具',
+})
+
 # UI の機種絞り込み項目 → 対象 model_type（要素完全一致）。
-# 選択時は展開された各機種の listContains を orAll で検索前フィルタに掛ける。
+# 選択時は展開された各機種を検索前フィルタに掛ける（既定は `in` のリスト 1 個。build_kb_filter 参照）。
 # UI項目別の実測母数（AXIEZ 1,137 / AXIEZ-LINKs 913 / NEXCUBE 485 /
 # メルシティ 292 / メルワイド 291 / エスカレーター 83 ＋共通819常時）:
 # docs/rag-model-filter-mapping-2026-08-26.md §1（PR #54）
@@ -1030,8 +1042,8 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     # 旧 stringContains の部分一致誤マッチ（AXIEZ⊂['AXIEZ-LINKs'] 等・実測752件）は
     # listContains 化で検索前に消える。
     #
-    # UI 項目は UI_MODEL_FILTERS で複数 model_type に展開し、各機種の listContains を
-    # orAll で合成する（UI に無い値はその値1つの listContains にフォールバック）。
+    # UI 項目は UI_MODEL_FILTERS で複数 model_type に展開する
+    # （UI に無い値はその値1つにフォールバック）。
     #
     # 全機種共通（model_type が '*' / 'general'。計819件）は機種指定時も常に対象と
     # するため OR で含める。空文字・空配列・キー欠落は実データ0件のため、
@@ -1043,22 +1055,35 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     # 機種未指定経路にはこの機種句自体が無いため現状実害なし。
     # 恒久解消は issue #53 依頼3（所有側でのメタデータ正規化）。
     # 根拠: docs/verification-2026-08-26-kb-vqv-metadata.md §4/§5.4（PR #55）
+    #
+    # 2026-12-04: 既定の演算子を `in`（値のリスト 1 個）に変えた。部位・道具の 5 値を足すと
+    # orAll が 8〜10 個になり、ユーザーガイドの上限（andAll / orAll は 5 個まで）を超えるため。
+    # 共有 dev の KB（Y8CYI3385E）では、`in` も list 型の要素・string 型の両方に一致し、
+    # listContains の orAll と同じ資料を返した（6 機種 × 3 問・上位 100 件）。
+    # これは実機の挙動で API の保証ではないので、検索後の model_type_matches は残す。
+    # 確かめたのは SAM テンプレートの既定の KB（Y8CYI3385E）だけ。別の KB を指定する
+    # スタックは、配備の前に同じ比較をやり直す。`in` が合わない KB は KB_PROFILE_JSON で
+    # listContains / equals を指定すれば値ごとの orAll に戻るが、その形は 8〜10 個で
+    # 上限を超える（Y8CYI3385E は断らなかった）。通ることと、string 型・list 型の資料が
+    # 両方返ることを確かめた KB でだけ使う。
+    # 根拠: docs/rag-model-filter-mapping-2026-08-26.md §4 の 2026-12-04 の追記
     model_type = filters.get('modelType')
     if model_type:
         targets = UI_MODEL_FILTERS.get(model_type, (model_type,))
-        clauses.append({
-            'orAll': [
-                *[{KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': t
-                }} for t in targets],
-                {KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': '*'
-                }},
-                {KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': 'general'
-                }},
-            ]
-        })
+        # 機種 + 全機種共通 + 部位・道具の名前（PART_OR_TOOL_MODEL_TYPES。機種指定時も共通扱い）
+        values = list(dict.fromkeys(
+            [*targets, '*', 'general', *sorted(PART_OR_TOOL_MODEL_TYPES)]
+        ))
+        operator = KB_PROFILE.model_type_filter_operator
+        if operator == 'in':
+            clauses.append({'in': {'key': KB_PROFILE.model_type_key, 'value': values}})
+        else:
+            clauses.append({
+                'orAll': [
+                    {operator: {'key': KB_PROFILE.model_type_key, 'value': v}}
+                    for v in values
+                ]
+            })
 
     # Bedrock APIはandAllに最低2つの要素が必要なため、1つの場合は直接その条件を使用
     if len(clauses) == 1:
@@ -1097,7 +1122,7 @@ def _is_common_model_type(raw) -> bool:
 def model_type_matches(metadata: dict, model_type: str) -> bool:
     """UI で選択された機種絞り込みに該当するか（要素単位の完全一致）。
 
-    粗フィルタ（listContains）が要素完全一致になったため通常は素通りするが、
+    粗フィルタ（検索前フィルタ）が要素完全一致になったため通常は素通りするが、
     フィルタ構成の変更・KB 側のメタデータ変化に対する安全弁として残す。
     UI 項目は UI_MODEL_FILTERS で複数 model_type に対応する
     (例 'NEXCUBE' → NEXCUBE / NEXCUBE Limited / 特注機械室レスエレベーター)。
@@ -1105,8 +1130,12 @@ def model_type_matches(metadata: dict, model_type: str) -> bool:
     raw = metadata.get(KB_PROFILE.model_type_key)
     if _is_common_model_type(raw):
         return True
+    elements = _model_type_elements(raw)
+    # 部位・道具の名前が入る資料は機種指定時も常に対象（PART_OR_TOOL_MODEL_TYPES）
+    if any(e in PART_OR_TOOL_MODEL_TYPES for e in elements):
+        return True
     targets = set(UI_MODEL_FILTERS.get(model_type, (model_type,)))
-    return any(e in targets for e in _model_type_elements(raw))
+    return any(e in targets for e in elements)
 
 
 def in_service_scope(metadata: dict) -> bool:
@@ -1167,7 +1196,7 @@ def query_knowledge_base(query: str, filters: dict = None, number_of_results: in
                 f"count={len(raw_results)}"
             )
 
-        # post-filter（安全弁。粗フィルタが listContains の完全一致になったため
+        # post-filter（安全弁。粗フィルタが要素の完全一致になったため
         # 通常は素通りするが、KB 側メタデータ変化への防波堤として残置）:
         # 1) 取扱機種スコープ（機種未指定でも適用。共通文書は残る）
         # 2) 機種絞り込みの要素完全一致
@@ -3306,7 +3335,7 @@ def handle_rag_request(event, context, started_at, progress=None):
         "filters": {
             "category": "spec",        # CATEGORY_MAP の安定キー
             "modelType": "AXIEZ"       # UI項目名。UI_MODEL_FILTERS で機種へ展開し
-                                       # listContains（要素完全一致）で絞り込む
+                                       # 要素完全一致で絞り込む
         }
     }
     """

@@ -30,23 +30,32 @@ export function PageCandidateList({ candidates, responseType, answerFirst, hrefF
       <div className="space-y-2 border-t border-ds-line pt-3 text-ds-text">
         <p className="text-sm font-bold">{evidenceHeading(responseType, candidates, true)}</p>
         <ul className="space-y-2">
-          {candidates.map((c, idx) => (
-            <li key={`${c.sourceUri}-${idx}`}>
-              <a
-                href={hrefFor(c)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-ds-line bg-white px-3 py-2.5 text-sm text-ds-text hover:bg-ds-ground"
-              >
-                <span className="min-w-0 flex-1 font-medium text-ds-primary">{c.documentName}</span>
+          {candidates.map((c, idx) => {
+            // 開ける URL が無い候補（sourceUri が無い、検証で落ちた）は、リンクの見た目にしない
+            const href = hrefFor(c);
+            const rowClass = 'flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-ds-line bg-white px-3 py-2.5 text-sm text-ds-text';
+            const content = (
+              <>
+                <span className={`min-w-0 flex-1 font-medium ${href ? 'text-ds-primary' : ''}`}>{c.documentName}</span>
                 <span className="whitespace-nowrap text-xs text-ds-sub">
                   {candidateMeta({ ...c, lowConfidence: false }, true)}
                 </span>
                 {c.lowConfidence ? <Tag tone="caution">関連は弱い</Tag> : null}
                 {c.snippet ? <span className="line-clamp-2 w-full text-xs text-ds-sub">{c.snippet}</span> : null}
-              </a>
-            </li>
-          ))}
+              </>
+            );
+            return (
+              <li key={`${c.sourceUri}-${idx}`}>
+                {href ? (
+                  <a href={href} target="_blank" rel="noopener noreferrer" className={`${rowClass} hover:bg-ds-ground`}>
+                    {content}
+                  </a>
+                ) : (
+                  <div className={rowClass}>{content}</div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       </div>
     );
@@ -58,20 +67,22 @@ export function PageCandidateList({ candidates, responseType, answerFirst, hrefF
         {evidenceHeading(responseType, candidates, false)}
       </p>
       <ul className="space-y-2">
-        {candidates.map((c, idx) => (
-          <li key={`${c.sourceUri}-${idx}`} className="text-sm">
-            <a
-              href={hrefFor(c)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="font-medium text-blue-700 hover:underline"
-            >
-              {c.documentName}
-            </a>
-            <span className="text-gray-600 text-xs ml-2">{candidateMeta(c, false)}</span>
-            {c.snippet ? <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{c.snippet}</p> : null}
-          </li>
-        ))}
+        {candidates.map((c, idx) => {
+          const href = hrefFor(c);
+          return (
+            <li key={`${c.sourceUri}-${idx}`} className="text-sm">
+              {href ? (
+                <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-blue-700 hover:underline">
+                  {c.documentName}
+                </a>
+              ) : (
+                <span className="font-medium text-gray-700">{c.documentName}</span>
+              )}
+              <span className="text-gray-600 text-xs ml-2">{candidateMeta(c, false)}</span>
+              {c.snippet ? <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{c.snippet}</p> : null}
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

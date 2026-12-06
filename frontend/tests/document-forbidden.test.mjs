@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
+import * as safeExternalHrefModule from '../src/lib/safe-external-href.mjs';
 
 // 利用者に出してはいけない文字列（Gateway・axios・rag の英語、内部の語）
 const FORBIDDEN_FRAGMENTS = [
@@ -30,6 +31,8 @@ function loadDocuments(fetchImpl, tokenResult = { status: 'ok', token: 'syntheti
   const compiled = { exports: {} };
   const localRequire = (name) => {
     if (name === './auth-helpers') return { readIdToken: async () => tokenResult, authHeaders: () => ({}) };
+    // URL の検証は本物を使う（#268。この試験が見るのは、開く時の失敗の扱い）
+    if (name === './safe-external-href.mjs') return safeExternalHrefModule;
     throw new Error(`unexpected import ${name}`);
   };
   const processStub = { env: { NEXT_PUBLIC_RAG_API_URL: 'https://rag.invalid' } };

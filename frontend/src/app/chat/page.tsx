@@ -27,6 +27,8 @@ import { NoticeBanner } from '@/components/announcements/NoticeBanner';
 import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
+import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
+import { useSearchWaitNotice } from '@/hooks/useSearchWaitNotice';
 import { completedAnswerTexts, historyToMessages } from '@/lib/chat-history.mjs';
 import {
   availableResearchSources,
@@ -121,6 +123,7 @@ export default function ChatPage() {
   } = useProductWish(currentSession, () => setToast({ message: '要望を送信しました。ありがとうございます。', variant: 'success' }));
   const isLawMode = ragMode === 'law';
   const researchModeAvailable = !isLawMode && RESEARCH_MODE_SETTING !== 'off';
+  const searchWait = useSearchWaitNotice({ loading, isLawMode, isResearch: answerMode === 'research' && researchModeAvailable });
   const researchIsRunning = researchJob?.status === 'queued' || researchJob?.status === 'running';
   // 表示中の告知（障害中・復旧・メンテナンスなど、チャット画面の帯に出すもの）
   const [notices, setNotices] = useState<Announcement[]>([]);
@@ -411,7 +414,7 @@ export default function ChatPage() {
     streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId,
   } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
-    setError, setLoading, getAuthToken, handleAuthenticationError,
+    setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
     fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
@@ -680,6 +683,7 @@ export default function ChatPage() {
       };
 
       setMessages(prev => [...prev, aiMessage]);
+      searchWait.recordAnswer(response.data.responseType); // 次の質問で、待ちの案内を出すかを決めるのに使う
 
       // 質問の文言から読み取った機種（2026-11-13 itai 決定）を、未選択のときだけ「機種」に入れる。
       // 2 問目以降の「それが〜」のように機種名のない質問でも絞り込みが続く。利用者は画面で外せる。
@@ -1029,7 +1033,7 @@ export default function ChatPage() {
                   }}
                 />
                 {/* Typing Indicator */}
-                {loading && !streamActive && <ChatTypingIndicator answerFirst={ANSWER_FIRST} />}
+                {loading && !streamActive && <ChatTypingIndicator answerFirst={ANSWER_FIRST} notice={searchWait.text} />}
                 <div ref={messagesEndRef} />
               </>
               </div>

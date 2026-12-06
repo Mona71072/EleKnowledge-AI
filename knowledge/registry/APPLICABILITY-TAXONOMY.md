@@ -35,7 +35,7 @@ related-code:
 2. **ドア系** — まず **L型 / K型（door_families）** と **LV5K・LV6K・KV 等（door_types）** を分ける。**Model=VFGLF / 全エレ** でも、本文が **LV5K-2S・LV6K** を指定すれば **`door_types` 主軸**（432/433/435）。本文が **K型ドア** のみ（list 72）なら **`door_families: [K型]`** を先に載せ、LV/KV コードは品目表確認まで空でもよい。
 3. **LV と KV** — ユーザー現場語彙どおり **LV5K/LV6K 等は door_types**。**KV4K-3 / KV4** 等は Vault「戸の種類」の **戸閉装置型名**として **door_types** に原表記で載せる（L型/K型との対応は原文が結びつけるときだけ `door_families` に書く。推測で L↔LV を固定しない）。
 4. **付加機能** — 気配りドア・HMS/MBS は `door_types` に **気配りドア付** 等を足し、制御横断（407）と VFGH 事例（408）を混同しない。
-5. **MRL / MR** — 現場・Lists の **二値**だけを `machine_room` に載せる。例: **438/359/439** → **MRL機種**、**371/167** → **MR機種**。**CM-MA / CM-LB / KM-LD**（Nexcube 機械室型）も **`MR`**（MRL カードへ拡張しない）。提供画像 catalog の **CMR 列は索引用の別表記** — カード frontmatter では **CMR を使わない**。
+5. **MRL / MR** — 現場・Lists の **二値**だけを `machine_room` に載せる。例: **438/359/439** → **MRL機種**、**371/167** → **MR機種**。**CM-MA / CM-LB**（Nexcube 機械室型。catalog の CMR）も **`MR`**（MRL カードへ拡張しない）。**KM-LD**（Nexcube 低速大容量）は機械室レスなので **`MRL`**（2026-12-04 訂正）。提供画像 catalog の **CMR 列は索引用の別表記** — カード frontmatter では **CMR を使わない**。
 
 カード frontmatter の `model_scope` は [CONTRACT.md](../CONTRACT.md) の拡張フィールドに従う。
 
@@ -44,7 +44,7 @@ related-code:
 | 現場・Lists / 品目 | `machine_room` |
 | --- | --- |
 | **MRL**・**MRL機種** | `MRL` |
-| **MR**・**MR機種**、機械室あり Nexcube（CM-MA, CM-LB, KM-LD …） | `MR` |
+| **MR**・**MR機種**、機械室あり Nexcube（CM-MA, CM-LB, ME-CH, ME-CM, ME-BL） | `MR` |
 | Lists **全エレ機種** | 空 + `scope_note`（本文で MRL/MR が分かれば追記） |
 
 Lists `Model=VFGLF` だけでは MRL/MR は決まらない — **Lists 機種ラベル** または **品目** で埋める。
@@ -59,18 +59,23 @@ Lists `Model=VFGLF` だけでは MRL/MR は決まらない — **Lists 機種ラ
 | 商品名 | 区分（概要） | 機械室 | 機種略称（例） | 制御方式欄の表示 |
 | --- | --- | --- | --- | --- |
 | AXIEZ | MRL | MRL | KE-PF, KE-RF, KE-RFS, KE-BF, KE-WF/HF | VFGLB, VFGLB-JB（結合セル要再確認） |
-| Nexcube | 低速大容量 | CMR | KM-LD | VFGLB-WB |
+| Nexcube | 低速大容量 | MRL | KM-LD | VFGLB-WB |
 | Nexcube | 省スペース低速 | CMR | **CM-LB** | **VFGLB-K** |
 | Nexcube | 省スペース高速 | CMR | **CM-MA** | **VFGH** |
 | Nexcube | 超高速 | MR | ME-CH | VFGH |
 | Nexcube | 高速 | MR | ME-CM | VFGH |
-| Nexcube | 低速 | （画像判読不可） | ME-BL | VFEL |
-| MELCITY / MELWIDE | 小形 MRL | MRL | AC-PB, AC-CB | VFGR |
-| 荷物用 MRL | 荷物 MRL | MRL | KF-ETC, KF-MTC | VFGLB |
-| 中小形荷物 | MR | MR | FE-TA, FM-TA | VFEL |
+| Nexcube | 低速 | MR | ME-BL | VFEL |
+| MELCITY（メルシティ） | 小形 MRL | MRL | AC-PB | VFGR |
+| MELWIDE（メルワイド） | 小形 MRL | MRL | AC-CB | VFGR |
+| 機械室レス荷物用 | 荷物用 MRL | MRL | KF-ETC, KF-MTC | VFGLB |
+| 中小形荷物用エレベーター | 中小形荷物用 | MR | FE-TA, FM-TA | VFEL |
 | 駅舎用 | MRL | MRL | KE-SA, KE-SAT, KM-SA, KM-SAT | VFGL |
 
-表の **CMR** 列は提供画像の原文。**テーマカードの `machine_room` は MRL / MR のみ** — CMR 行の機種（CM-MA, CM-LB, KM-LD）は **`MR`** と書く。
+**2026-12-04 の訂正（itai が「エレベーター機種略称一覧」で確認）:** MELCITY と MELWIDE は 1 行にまとめていたが、AC-PB は MELCITY、AC-CB は MELWIDE に 1 つずつ当たるので行を分けた。荷物用の 2 行は商品名を一覧の表記（機械室レス荷物用・中小形荷物用エレベーター）に合わせた。
+
+表の **CMR** 列は提供画像の原文。**テーマカードの `machine_room` は MRL / MR のみ** — CMR 行の機種（CM-MA, CM-LB）は **`MR`** と書く。
+
+**2026-12-04 の訂正（itai が「エレベーター機種略称一覧」で確認）:** KM-LD の機械室は CMR ではなく **MRL（機械室レス）**。ME-BL は「画像判読不可」としていたが **MR（機械室あり）**、制御方式は VFEL、低速機種。KM-LD を `MR` と書いたカードがあれば、見直しの対象（カードの直しは、この訂正とは別に 1 枚ずつ確かめる）。
 
 **Lists での注意:** 欄に **VFGLF** とある事例の多くは **AXIEZ-LINKs / NEXIEZ 系制御**（提供画像表の外。Lists・Vault が制御名として VFGLF を使う）。**VFGLB と VFGLF は制御方式が異なる**（例: 煙感知器点検口 SW — draft ID385）。カードでは `control_methods: [VFGLF]` と `product_lines: [AXIEZ-LINKs]` を併記し、機種略称が分かれば `model_abbreviations` も足す。
 
