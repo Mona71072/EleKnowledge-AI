@@ -29,8 +29,12 @@ export function citationCardParts(title) {
 export function citationCardAlign(markCenter, frameLeft, frameRight, scale = 1) {
   if (![markCenter, frameLeft, frameRight].every(Number.isFinite)) return 'center';
   const edge = EDGE * (Number.isFinite(scale) && scale > 0 ? scale : 1);
-  // 枠が狭くて両方の端に近い時は、今までどおり左にそろえる（倍率が 1 の時の動きを変えない）
-  if (markCenter - frameLeft < edge) return 'left';
-  if (frameRight - markCenter < edge) return 'right';
+  const toLeft = markCenter - frameLeft;
+  const toRight = frameRight - markCenter;
+  // 文字を大きくしている時に、枠が狭くて両方の端に近いなら、近いほうの端にそろえる（空きの広いほうへ伸ばす）。
+  // 倍率が 1 の時は、今までどおり左を先に見る（動きを変えない）
+  if (edge > EDGE && toLeft < edge && toRight < edge) return toLeft <= toRight ? 'left' : 'right';
+  if (toLeft < edge) return 'left';
+  if (toRight < edge) return 'right';
   return 'center';
 }

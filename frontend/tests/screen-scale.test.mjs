@@ -44,14 +44,14 @@ const PX_STRING = new RegExp('\\b' + SIZE_KEYS + '\\s*:\\s*([\'"`])[^\'"`]*\\d(?
 // lineHeight は、数だけなら倍率（単位なし）なので、ここでは見ない
 const NUMBER_KEYS = SIZE_KEYS.replace('lineHeight|', '');
 const PX_NUMBER = new RegExp('\\b' + NUMBER_KEYS + '\\s*:\\s*(?!-?0\\s*[,}\\n])-?\\d+(?:\\.\\d+)?\\s*(?=[,}\\n])', 'g');
-// 要素の style に直に入れる指定（`el.style.height = '42px'`）。大きさの項目だけを見る（線の太さは px のままでよい）
-const PX_ASSIGNED = new RegExp('\\.style\\.' + SIZE_KEYS + '\\s*=\\s*([\'"`])[^\'"`]*\\d(?:\\.\\d+)?px[^\'"`]*\\1', 'g');
+// 要素の style に直に入れる指定（`el.style.height = '42px'`）。線の太さ・輪郭・影だけは px のままでよい
+const PX_ASSIGNED = /\.style\.([A-Za-z]+)\s*=\s*(['"`])[^'"`]*\d(?:\.\d+)?px[^'"`]*\2/g;
+const PX_ALLOWED_PROPERTY = /^(border(Top|Right|Bottom|Left)?(Width)?|outline(Width|Offset)?|boxShadow)$/;
 
 /** style などに直に書いた大きさで、px になるもの */
 export function pxInlineSizes(source) {
-  return [...source.matchAll(PX_STRING), ...source.matchAll(PX_NUMBER), ...source.matchAll(PX_ASSIGNED)].map((match) =>
-    match[0].trim(),
-  );
+  const assigned = [...source.matchAll(PX_ASSIGNED)].filter((match) => !PX_ALLOWED_PROPERTY.test(match[1]));
+  return [...source.matchAll(PX_STRING), ...source.matchAll(PX_NUMBER), ...assigned].map((match) => match[0].trim());
 }
 
 test('文字の基準は、幅 1536px を超えたら幅に合わせて大きくなる（上限は利用者の設定の 2.5 倍）', () => {
@@ -104,4 +104,5 @@ test('検査そのものが、px の直書きを見つけられる', () => {
   assert.deepEqual(pxInlineSizes("el.style.height = '42px'; el.style.height = 'auto';"), [".style.height = '42px'"]);
   assert.deepEqual(pxInlineSizes('el.style.height = `${Math.min(el.scrollHeight, limit)}px`;'), []);
   assert.deepEqual(pxInlineSizes("el.style.borderWidth = '1px';"), []);
+  assert.deepEqual(pxInlineSizes("el.style.borderSpacing = '8px';"), [".style.borderSpacing = '8px'"]);
 });
