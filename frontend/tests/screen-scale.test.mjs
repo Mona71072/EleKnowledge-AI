@@ -46,7 +46,8 @@ const NUMBER_KEYS = SIZE_KEYS.replace('lineHeight|', '');
 const PX_NUMBER = new RegExp('\\b' + NUMBER_KEYS + '\\s*:\\s*(?!-?0\\s*[,}\\n])-?\\d+(?:\\.\\d+)?\\s*(?=[,}\\n])', 'g');
 // 要素の style に直に入れる指定（`el.style.height = '42px'`）。線の太さ・輪郭・影だけは px のままでよい
 const PX_ASSIGNED = /\.style\.([A-Za-z]+)\s*=\s*(['"`])[^'"`]*\d(?:\.\d+)?px[^'"`]*\2/g;
-const PX_ALLOWED_PROPERTY = /^(border(Top|Right|Bottom|Left)?(Width)?|outline(Width|Offset)?|boxShadow)$/;
+const PX_ALLOWED_PROPERTY =
+  /^(border((Top|Right|Bottom|Left)|(Inline|Block)(Start|End)?)?(Width)?|outline(Width|Offset)?|boxShadow)$/;
 
 /** style などに直に書いた大きさで、px になるもの */
 export function pxInlineSizes(source) {
@@ -103,6 +104,6 @@ test('検査そのものが、px の直書きを見つけられる', () => {
   // 要素の style に直に入れる px も止める。計算した値を入れるもの（テンプレート文字列の式）は通す
   assert.deepEqual(pxInlineSizes("el.style.height = '42px'; el.style.height = 'auto';"), [".style.height = '42px'"]);
   assert.deepEqual(pxInlineSizes('el.style.height = `${Math.min(el.scrollHeight, limit)}px`;'), []);
-  assert.deepEqual(pxInlineSizes("el.style.borderWidth = '1px';"), []);
+  assert.deepEqual(pxInlineSizes("el.style.borderWidth = '1px'; el.style.borderInlineStartWidth = '1px';"), []);
   assert.deepEqual(pxInlineSizes("el.style.borderSpacing = '8px';"), [".style.borderSpacing = '8px'"]);
 });

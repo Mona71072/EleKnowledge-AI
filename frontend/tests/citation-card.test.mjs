@@ -28,6 +28,9 @@ test('カードは、回答の端に近い印では端にそろえる', () => {
   // 倍率が 1 の時は、今までどおり（左を先に見る）
   assert.equal(citationCardAlign(240, 52, 323), 'right');
   assert.equal(citationCardAlign(150, 52, 250), 'left');
+  // 両方の端に近く、右のほうが近い時: 倍率 1 は今までどおり左、文字を大きくしている時は右
+  assert.equal(citationCardAlign(180, 52, 280, 1), 'left');
+  assert.equal(citationCardAlign(180, 52, 280, 1.5), 'right');
   // 幅が狭い（スマートフォン）ときは左にそろえる
   assert.equal(citationCardAlign(150, 40, 350), 'left');
   assert.equal(citationCardAlign(Number.NaN, 0, 100), 'center');
