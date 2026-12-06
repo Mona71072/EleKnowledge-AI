@@ -1114,3 +1114,17 @@ def test_review4_law_failures_are_counted_when_documents_succeed():
     app = _failing_law_app()
     result, _ = _run(app, filters={"sources": ["document", "law"]})
     assert result["research"]["searchFailures"] >= 1  # 計画に lawQuery が無いので法令の初回の検索は 1 本
+
+
+def test_review6_session_items_skip_rows_past_their_ttl(monkeypatch):
+    """指摘 6: TTL が切れて物理削除を待っている行は、調査の文脈（直前の会話・前の回）に入れない。"""
+    monkeypatch.setattr(store.time, "time", lambda: 2_000_000_000)
+    chatlogs = Mock()
+    chatlogs.query.return_value = {"Items": [
+        {"messageId": "m1", "role": "user", "userId": "u1", "content": "古い質問", "ttl": 1_999_999_999},
+        {"messageId": "m2", "role": "user", "userId": "u1", "content": "今の質問", "ttl": 2_000_000_100},
+        {"messageId": "m3", "role": "user", "userId": "u1", "content": "TTL の無い行"},
+    ]}
+    items = store.session_items(chatlogs, "s1")
+    assert [item["messageId"] for item in items] == ["m2", "m3"]
+    assert "#ttl" in chatlogs.query.call_args.kwargs["ProjectionExpression"]

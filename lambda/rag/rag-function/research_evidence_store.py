@@ -7,6 +7,7 @@
 
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import research_worker_common as common
@@ -92,21 +93,28 @@ def save(s3, bucket, *, user_id, session_id, job_id, evidence, used_ids, filters
     return _iso(expires)
 
 
+def _ttl_alive(item, now_epoch):
+    """TTL が切れて物理削除を待っている行は無いものとする（通常チャットの履歴と同じ。ttl が無い行は有効）。"""
+    ttl = item.get("ttl")
+    return ttl is None or int(ttl) > now_epoch
+
+
 def session_items(chatlogs, session_id):
-    """同じ会話の行（必要な属性だけ）。会話は短いので上限付きで全部読む。"""
+    """同じ会話の行（必要な属性だけ）。会話は短いので上限付きで全部読む。TTL 切れの行は除く。"""
     items, start = [], None
+    now_epoch = int(time.time())
     while len(items) < MAX_SESSION_ITEMS:
         kwargs = {
             "KeyConditionExpression": "sessionId = :sid",
             "ExpressionAttributeValues": {":sid": session_id},
             "ProjectionExpression": "messageId, userId, #role, #ts, #del, researchJobId, responseType, "
-                                    "evidenceStored, evidenceExpiresAt, content",
-            "ExpressionAttributeNames": {"#role": "role", "#ts": "timestamp", "#del": "deleted"},
+                                    "evidenceStored, evidenceExpiresAt, content, #ttl",
+            "ExpressionAttributeNames": {"#role": "role", "#ts": "timestamp", "#del": "deleted", "#ttl": "ttl"},
         }
         if start:
             kwargs["ExclusiveStartKey"] = start
         response = chatlogs.query(**kwargs)
-        items.extend(response.get("Items") or [])
+        items.extend(item for item in (response.get("Items") or []) if _ttl_alive(item, now_epoch))
         start = response.get("LastEvaluatedKey")
         if not start:
             break
