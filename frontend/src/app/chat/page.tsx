@@ -29,6 +29,7 @@ import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
 import { useSearchWaitNotice } from '@/hooks/useSearchWaitNotice';
+import { completedAnswerTexts, historyToMessages } from '@/lib/chat-history.mjs';
 import {
   availableResearchSources,
   normalizeResearchSources,
@@ -42,7 +43,7 @@ import {
 } from '@/lib/chat-failures';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
-import { useRagStream } from '@/hooks/useRagStream';
+import { useRagStream, type SessionLoadResult } from '@/hooks/useRagStream';
 import { useProductWish } from '@/hooks/useProductWish';
 
 interface ToastState {
@@ -75,6 +76,7 @@ export default function ChatPage() {
   const [researchRateLimited, setResearchRateLimited] = useState(false);
   const researchPollerRef = useRef<JobPoller | null>(null);
   const loginRedirectedRef = useRef(false);
+  const sessionLoadRef = useRef(0); // fetchSessionMessages の呼び出しの通し番号。最後に呼ばれたものだけを画面に出す（#255）
   const pendingResearchRequestRef = useRef<{
     query: string;
     sessionId: string | null;
@@ -407,10 +409,13 @@ export default function ChatPage() {
   // 回答を届いた順に出すか（モードごと。フラグと管理者かで決まり、既定はオフ。法令は NEXT_PUBLIC_RAG_STREAMING_LAW も要る）
   const streamingAllowedFor = useStreamingAllowed();
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
-  const { streamActive, runStream, stopStream, detachStream } = useRagStream({
+  // recovering: 保存された回答を履歴から読み直している間。その間は同じ会話で次の質問を送らせない（#255）
+  const {
+    streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId,
+  } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
-    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode) => fetchSessionMessages(id, mode),
+    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
       if (model) {
@@ -491,8 +496,9 @@ export default function ChatPage() {
     }
   };
 
-  const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode) => {
-    viewEpochRef.current += 1;
+  const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode, stillWanted?: () => boolean): Promise<SessionLoadResult> => {
+    const call = (sessionLoadRef.current += 1);
+    if (!stillWanted) viewEpochRef.current += 1; // 読み直しからの読み込み直しは、利用者が会話を開いたのではない
     try {
       detachStream();
       researchPollerRef.current?.stopAll();
@@ -507,38 +513,31 @@ export default function ChatPage() {
           'Content-Type': 'application/json'
         }
       });
-      // 履歴 API は行の ID 順。じっくりの古い ID（research-<jobId>）が後ろに回るので時刻順に並べ直す（F21）
-      const fetchedMessages = sortMessagesByTime(response.data.messages || []);
-      const normalizedMessages = fetchedMessages.map((msg: any, idx: number) => ({
-        ...msg,
-        id: msg.id || msg.messageId || `msg-${sessionId}-${idx}-${Date.now()}`
-      }));
+      if (call !== sessionLoadRef.current || stillWanted?.() === false) return 'failed'; // 追い越された・読み直しが終わった後に返った。画面は書き換えない
+      // 履歴の行を時刻順に並べ、ID の無い行に画面用の ID を付ける（F21）
+      const normalizedMessages = historyToMessages(response.data.messages, sessionId);
       setMessages(normalizedMessages);
-      
       // 既存のメッセージはタイプライター効果なしで表示
-      const completedMessages: Record<string, string> = {};
-      normalizedMessages.forEach((msg: Message) => {
-        if (msg.role === 'assistant') {
-          completedMessages[msg.id] = msg.content;
-        }
-      });
-      setStreamingMessages(completedMessages);
+      setStreamingMessages(completedAnswerTexts(normalizedMessages));
       setStreamingMessageId(null);
 
       setCurrentSession(sessionId);
       setReadOnlySession(Boolean(response.data.readOnly));
       if (!response.data.readOnly && mode === 'normal') void resumeResearchJob(sessionId);
+      return 'ok';
     } catch (err) {
-      if (handleAuthenticationError(err)) return;
+      if (call !== sessionLoadRef.current || stillWanted?.() === false) return 'failed';
+      if (handleAuthenticationError(err)) return 'auth';
       console.error('Error fetching messages');
-      setError(chatLoadErrorMessage('open', err));
+      if (!stillWanted) setError(chatLoadErrorMessage('open', err)); // 読み直しの途中の失敗は、回数を使い切った時の案内に任せる
+      return 'failed';
     }
   };
 
   const handleSendMessage = async () => {
     // 開いた時の確認に失敗した後（利用者が分からないまま）は送れない。黙って何もしないのではなく、再読み込みを案内する
     if (!userId && !isLoadingSessions && input.trim()) { setError(PAGE_LOAD_FAILED_MESSAGE); return; }
-    if (!input.trim() || loading || researchIsRunning || !userId || readOnlySession) return;
+    if (!input.trim() || loading || recovering || researchIsRunning || !userId || readOnlySession) return;
 
     const trimmedQuery = input.trim();
     const viewEpoch = viewEpochRef.current;
@@ -578,6 +577,8 @@ export default function ChatPage() {
     }
     setLoading(true);
     setError('');
+    // 送信ごとの ID。回答の行に保存され、読み直しは同じ ID の回答だけを探す。送信の時点の画面と対で覚える（#255）
+    const ragClientRequestId = issueRequestId();
 
     try {
       const token = await getAuthToken();
@@ -650,9 +651,9 @@ export default function ChatPage() {
         userId: userId,
         query: input,
         mode: ragMode,
-        filters: effectiveFilters
+        filters: effectiveFilters,
+        clientRequestId: ragClientRequestId,
       };
-      
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
       if (streamingAllowedFor(ragMode)) {
         const streamed = await runStream(payload, token, userMessage.id);
@@ -722,6 +723,7 @@ export default function ChatPage() {
         url: err.config?.url
       });
       const researchError = err.response?.data?.error;
+      let recoveringAnswer = false;
       if (answerMode === 'research' && researchError === 'DailyLimitExceeded') {
         if (err.response?.data?.quota) setResearchQuota(err.response.data.quota);
         setError(RESEARCH_SEND_ERROR_MESSAGES.DailyLimitExceeded);
@@ -730,12 +732,15 @@ export default function ChatPage() {
         if (currentSession) void resumeResearchJob(currentSession);
       } else if (answerMode === 'research' && researchError === 'ResearchUnavailable') {
         setError(RESEARCH_SEND_ERROR_MESSAGES.ResearchUnavailable);
+      } else if (answerMode !== 'research' && recoverTimedOut(err.response?.status, ragClientRequestId)) {
+        recoveringAnswer = true; // 29 秒の上限で切れた時は、エラーにせず保存された回答を読み直す
       } else {
         setError(chatSendErrorMessage(err, { query: input })); // サーバー・Gateway の英語の文は出さない
       }
       // ユーザーメッセージは残す。打った質問も入力欄に戻す（その間に打ち始めた文があれば上書きしない）。
-      // 待つ間に別の会話へ切り替えていたら戻さない（別の会話の質問として送られてしまうため）
-      if (viewEpochRef.current === viewEpoch) setInput((current) => current || input);
+      // 待つ間に別の会話へ切り替えていたら戻さない（別の会話の質問として送られてしまうため）。
+      // 保存された回答を読み直している時も戻さない（質問は届いている。送り直すと回答と履歴が二重になる）
+      if (!recoveringAnswer && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
     } finally {
       setLoading(false);
     }
@@ -1074,7 +1079,7 @@ export default function ChatPage() {
               modelPickedFromQuestion, setModelPickedFromQuestion,
             }}
             readOnlySession={readOnlySession}
-            loading={loading}
+            loading={loading || recovering}
             researchIsRunning={researchIsRunning}
             textareaRef={textareaRef}
             input={input}

@@ -63,6 +63,10 @@ export function initialStreamState() {
     text: '',
     result: null,
     error: null,
+    // 画面側の計測（createClientTimingRecorder）が使う印。表示には使わない
+    accepted: false,
+    hadNotice: false,
+    answerTextStarted: false,
   };
 }
 
@@ -75,7 +79,9 @@ export function reduceStreamEvent(state, event) {
   const data = event.data || {};
   switch (event.event) {
     case 'stage':
-      if (data.key === 'accepted') return { ...state, phase: 'accepted', sessionId: data.sessionId || state.sessionId };
+      if (data.key === 'accepted') {
+        return { ...state, phase: 'accepted', accepted: true, sessionId: data.sessionId || state.sessionId };
+      }
       if (data.key === 'search' && data.state === 'start') return { ...state, phase: 'searching' };
       if (data.key === 'search' && data.state === 'done') {
         return { ...state, sourceCount: typeof data.count === 'number' ? data.count : state.sourceCount };
@@ -86,8 +92,15 @@ export function reduceStreamEvent(state, event) {
       return { ...state, modelFromQuestion: data.modelFromQuestion || null };
     case 'sources':
       return { ...state, sources: data };
-    case 'delta':
-      return typeof data.text === 'string' ? { ...state, text: state.text + data.text } : state;
+    case 'delta': {
+      if (typeof data.text !== 'string') return state;
+      const next = { ...state, text: state.text + data.text };
+      // 注記（機種未指定の注意書きなど、AI が作っていない定型文）は kind: 'notice' が付く。表示は本文と同じくつなぐ。
+      // 限界: kind を付けない古い Lambda の間は、注記も生成本文として数える（区別する手がかりが無い）
+      if (data.kind === 'notice') next.hadNotice = true;
+      else if (data.text) next.answerTextStarted = true;
+      return next;
+    }
     case 'done':
       // done の content が正。delta をつないだものと同じはずだが、食い違えば done に合わせる
       return {
@@ -122,8 +135,196 @@ export function markStopped(state) {
   return isFinished(state) ? state : { ...state, phase: 'stopped' };
 }
 
+/**
+ * 同期の API（POST /rag/query）が、API Gateway の 29 秒の上限で切れた（504）。
+ * サーバーは処理を続けて回答を保存するので、失敗として扱わず、同じ質問を自動では送り直さない。
+ * sessionId は、読み直せる会話の ID（続きの会話）。新しい会話では画面に ID が無いので null。
+ */
+export function markTimedOut(state, sessionId = null) {
+  return isFinished(state) ? state : { ...state, phase: 'timed_out', sessionId: sessionId || null };
+}
+
+/** 画面が送信ごとに作る要求の ID（clientRequestId）の形。サーバーの検証（UUID）と合わせる。 */
+const CLIENT_REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * 読み直した履歴に、この送信（clientRequestId）への回答が保存されているか。
+ *
+ * WHY: 履歴の順序や質問の文面では照合しない。二つの処理の書き込みが交差して
+ * 「質問 A → 質問 B → A への回答」の順に保存されることがあり、別のタブから同じ文面を送ることもある
+ * （2026-11-25 mona の指摘、#255）。サーバーは要求の clientRequestId を回答の行に保存するので、
+ * 同じ ID を持つ回答の行があるときだけ、届いたとみなす。ID の無い行（古い Lambda が保存した行）は数えない。
+ *
+ * savedMessages は履歴 API の messages。clientRequestId は、その送信で画面が作った ID。
+ */
+export function hasSavedAnswerFor(savedMessages, clientRequestId) {
+  if (typeof clientRequestId !== 'string' || !CLIENT_REQUEST_ID_PATTERN.test(clientRequestId)) return false;
+  const rows = Array.isArray(savedMessages) ? savedMessages : [];
+  return rows.some((row) => row?.role === 'assistant' && row.clientRequestId === clientRequestId);
+}
+
+/**
+ * 「画面の世代」を数える。会話を切り替える・新しい会話を始めるたびに advance() で進める。
+ *
+ * WHY: 送信の応答（504 など）は、利用者が別の会話へ移った後に返ることがある。送信の時点の世代を
+ * 要求の ID と対で覚えておき、応答が返った時に世代が変わっていれば、移動先の画面に案内を足さない・
+ * 元の会話へ引き戻さない（#255 レビュー ①）。
+ *
+ * ID を作った時刻も覚える。画面側の計測（createClientTimingRecorder）は、この時刻を送信の起点にする。
+ *
+ * @param {() => string} [makeId] 要求の ID（clientRequestId）を作る関数。既定は UUID
+ * @param {() => number} [now] 時刻（ミリ秒）。既定は performance.now()
+ */
+export function createViewTracker(makeId = () => globalThis.crypto.randomUUID(), now = () => globalThis.performance.now()) {
+  let generation = 0;
+  const issued = new Map();
+  const issuedAt = new Map();
+  return {
+    /** いまの世代。 */
+    generation: () => generation,
+    /** 画面を別の会話へ移した。前の世代で作った ID は、もう今の画面のものではない。 */
+    advance() {
+      generation += 1;
+      issued.clear();
+      issuedAt.clear();
+    },
+    /** 送信ごとの ID を作り、いまの世代と作った時刻と対で覚える。 */
+    issue() {
+      const id = makeId();
+      issued.set(id, generation);
+      issuedAt.set(id, now());
+      return id;
+    },
+    /** この ID を作った時から、画面が同じ会話のままか（覚えていない ID は false）。 */
+    isSameView: (id) => issued.get(id) === generation,
+    /** この ID を作った時刻（覚えていない ID は null）。 */
+    issuedAt: (id) => (issuedAt.has(id) ? issuedAt.get(id) : null),
+  };
+}
+
+/** 1 回の確認が時間切れになったことを表す値（応答もエラーも返らない GET を、失敗として次の回へ進むため）。 */
+const STEP_TIMED_OUT = Symbol('step-timed-out');
+
+/**
+ * step と、時間切れの合図（stepDeadline が返す Promise）を競わせる。stepDeadline が無ければ step をそのまま待つ。
+ * 時間切れなら STEP_TIMED_OUT を返す。後から届いた step の結果・失敗は捨てる。
+ * onTimeout は時間切れの合図が来た時に呼ぶ（step が先に終わっていても呼ばれる。終わった step には影響しない使い方をすること）。
+ */
+function raceStep(step, stepDeadline, onTimeout) {
+  if (!stepDeadline) return step;
+  return Promise.race([step, Promise.resolve(stepDeadline()).then(() => {
+    onTimeout?.();
+    return STEP_TIMED_OUT;
+  })]);
+}
+
+/**
+ * この送信（clientRequestId）への回答が履歴に保存されるのを待ち、見つかったら会話を読み込み直す。
+ *
+ * - 読み込み直し（reload）は 'ok' / 'failed' / 'auth' を返す。'failed' なら成功とみなさず次の回でやり直す
+ *   （#255 レビュー ③）。'auth'（認証切れ。画面はログインへ進めている）ならその場で終わる
+ * - 履歴の取得・読み込み直しが応答もエラーも返さないときは、stepDeadline で失敗とみなし次の回へ進む
+ *   （回数の上限が進まず、読み直しが終わらないのを防ぐ）
+ * - reload には「この回は時間切れで打ち切られたか」を返す関数を渡す。時間切れになった時点で true に変わる
+ *   （次の回の読み込み直しが始まるまでの間に遅れて返った GET を、画面に反映させないため）
+ * - 待っている間に画面が手放したら（isCurrent が false）、何もせずに終わる
+ * - 回数が尽きたら 'gave_up'（呼び出し側が「読み直せなかった」の案内を出す）
+ * - isExpired が true を返したら、回数が残っていても 'gave_up' で終わる（1 回ごとの時間切れが続くと、
+ *   回数 × 時間切れの分だけ長引き、その間ずっと送信欄が止まるのを防ぐ全体の期限）
+ *
+ * @param {{ clientRequestId: unknown, attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
+ *           fetchHistory: () => Promise<unknown>,
+ *           reload: (isAbandoned: () => boolean) => Promise<'ok' | 'failed' | 'auth'>,
+ *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown>,
+ *           isExpired?: () => boolean }} options
+ * @returns {Promise<'recovered' | 'gave_up' | 'left' | 'auth'>}
+ */
+export async function recoverSavedAnswer({
+  clientRequestId, attempts, wait, isCurrent, fetchHistory, reload, isAuthError, stepDeadline, isExpired,
+}) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    await wait();
+    if (!isCurrent()) return 'left';
+    if (isExpired?.()) break;
+    try {
+      const savedMessages = await raceStep(fetchHistory(), stepDeadline);
+      if (!isCurrent()) return 'left';
+      if (savedMessages !== STEP_TIMED_OUT && hasSavedAnswerFor(savedMessages, clientRequestId)) {
+        let abandoned = false;
+        const reloaded = await raceStep(reload(() => abandoned), stepDeadline, () => { abandoned = true; });
+        if (reloaded === 'ok') return 'recovered';
+        if (reloaded === 'auth') return 'auth';
+      }
+      // 回答がまだ無い・時間切れ・読み込み直しが失敗した: 次の回で読み直す
+    } catch (err) {
+      if (isAuthError(err)) return 'auth';
+      // 一時的な失敗は次の回で読み直す
+    }
+  }
+  return isCurrent() ? 'gave_up' : 'left';
+}
+
+/**
+ * 新しい会話の回答が画面に届かなかったとき、会話の一覧を一定の間確かめ直す（#255 レビュー ④）。
+ *
+ * 新しい会話の ID は画面に無いので、どの会話かは当てにいかない。確認のたびに、それまでに見た一覧に無かった
+ * 会話が出たら画面の一覧を新しくし、見た会話に加えて、期限まで確認を続ける（別のタブで作った会話が先に出ても、
+ * 今回の会話が後から出たときに拾うため）。途中の確認は listSessionIds で一覧の ID だけを見る
+ * （毎回画面の一覧を読み込み直すと「読み込み中」がちらつくため）。
+ *
+ * @param {{ attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
+ *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<unknown>,
+ *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown> }} options
+ * @returns {Promise<{ outcome: 'finished' | 'left' | 'auth', refreshes: number }>}
+ *   finished は期限まで確かめ終えた、left は画面が別の会話へ移った、auth は認証切れ。
+ *   refreshes は画面の一覧を新しくした回数（すぐの 1 回を含む）
+ */
+export async function refreshSessionsWhileWaiting({
+  attempts, wait, isCurrent, listSessionIds, refresh, isAuthError, stepDeadline,
+}) {
+  let seen = null;
+  let refreshes = 0;
+  const readIds = async () => {
+    const ids = await raceStep(listSessionIds(), stepDeadline);
+    if (ids === STEP_TIMED_OUT) throw new Error('session list timed out');
+    return Array.isArray(ids) ? ids : [];
+  };
+  const refreshList = async () => {
+    refreshes += 1;
+    await raceStep(refresh(), stepDeadline);
+  };
+  try {
+    seen = new Set(await readIds());
+  } catch (err) {
+    if (isAuthError(err)) return { outcome: 'auth', refreshes };
+  }
+  await refreshList(); // すぐ 1 回は画面の一覧を新しくする（それまでに保存されていれば、ここで出る）
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    await wait();
+    if (!isCurrent()) return { outcome: 'left', refreshes };
+    try {
+      const ids = await readIds();
+      if (!isCurrent()) return { outcome: 'left', refreshes };
+      if (seen === null) {
+        seen = new Set(ids); // 最初の確認が失敗していたときは、ここから数える
+      } else if (ids.some((id) => !seen.has(id))) {
+        for (const id of ids) seen.add(id);
+        await refreshList();
+      }
+    } catch (err) {
+      if (isAuthError(err)) return { outcome: 'auth', refreshes };
+    }
+  }
+  return { outcome: isCurrent() ? 'finished' : 'left', refreshes };
+}
+
+/** API Gateway が統合の制限時間（29 秒）で返す応答か。このとき Lambda は止まらず、回答は保存される。 */
+export function isGatewayTimeout(status) {
+  return status === 504;
+}
+
 export function isFinished(state) {
-  return ['done', 'error', 'interrupted', 'stopped', 'unconfirmed'].includes(state?.phase);
+  return ['done', 'error', 'interrupted', 'stopped', 'unconfirmed', 'timed_out'].includes(state?.phase);
 }
 
 /**
@@ -177,6 +378,13 @@ export function streamNotice(state, recovering = false) {
     return recovering
       ? '通信が途切れました。質問が届いたかを確かめています'
       : '通信が途切れ、質問が届いたかを確かめられませんでした。会話の一覧に回答が無ければ、もう一度送ってください';
+  }
+  if (state?.phase === 'timed_out') {
+    // 確認できるまで同じ質問を送り直さないよう、送り直しは勧めない（文言は 2026-11-25 mona の指定、#255）
+    if (recovering) return '回答の作成に時間がかかっています。保存された回答を確認しています';
+    return state.sessionId
+      ? '回答が画面に届きませんでした。少し待ってからこの会話を開き直し、回答が保存されているか確認してください'
+      : '回答が画面に届きませんでした。少し待ってから、左の会話一覧に今回の会話があるか確認してください';
   }
   return '';
 }
@@ -334,4 +542,97 @@ export function isStreamRouteMissing(status, body) {
  */
 export function isStreamNotAllowed(status, body) {
   return status === 403 && body?.code === 'StreamingNotAllowed';
+}
+
+// --- 画面側の計測（利用者が画面で待つ時間。POST /chat/client-timing） ---
+
+/** 1 つの時点として送れる上限（ミリ秒）。サーバーの検証（0〜600000 の整数）と合わせる。 */
+const CLIENT_TIMING_MAX_MS = 600000;
+const CLIENT_TIMING_OUTCOMES = ['done', 'interrupted', 'unconfirmed', 'stopped', 'fallback', 'error'];
+const CLIENT_TIMING_RESPONSE_TYPES = ['pages', 'clarify', 'not_found'];
+
+/**
+ * NEXT_PUBLIC_RAG_CLIENT_TIMING の値から、画面側の計測を送るかを決める（既定はオフ）。
+ * 'on' のときだけ送る。受け口（POST /chat/client-timing）の配備より前にオンにすると、API の 4xx のアラームが鳴る。
+ */
+export function clientTimingEnabled(value) {
+  return value === 'on';
+}
+
+/**
+ * 1 回の送信の時点を、起点（startedAt。issueRequestId を呼んだ時刻）からのミリ秒で覚える。
+ * 同じ時点は最初の 1 回だけ覚える。「画面に描かれた時点」は、そのイベントを反映する描画の処理
+ * （setMessages）を呼んだ時刻で近似する（React が実際に画面へ反映するのはその直後）。
+ * @param {number} startedAt 起点の時刻（ミリ秒）
+ * @param {() => number} [now] 時刻（ミリ秒）。既定は performance.now()
+ */
+export function createClientTimingRecorder(startedAt, now = () => globalThis.performance.now()) {
+  const marks = {};
+  const mark = (name) => {
+    if (!(name in marks)) marks[name] = now() - startedAt;
+  };
+  return {
+    /** 時点を覚える（'httpStart' / 'accepted' / 'firstAnswerText' / 'done'）。 */
+    mark,
+    /**
+     * いまの状態を画面に描いた。受付・生成本文の最初の文字・全文（done）が、この描画で初めて出たなら覚える。
+     * done は応答の接続が終わった時点ではなく、done を反映した最初の描画の時点にする（終端が遅れても全文は出ている）。
+     */
+    markRendered(state) {
+      if (state?.accepted) mark('accepted');
+      if (state?.answerTextStarted) mark('firstAnswerText');
+      if (state?.phase === 'done') mark('done');
+    },
+    /** 覚えた時点の写し。 */
+    marks: () => ({ ...marks }),
+  };
+}
+
+function timingMs(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  return rounded >= 0 && rounded <= CLIENT_TIMING_MAX_MS ? rounded + 0 : null; // + 0 で -0 を 0 にする
+}
+
+/**
+ * POST /chat/client-timing へ送る本文を作る。決めたキーだけを入れる（質問文・回答・sessionId・userId は入れない）。
+ * 時点は整数のミリ秒（小数はサーバーが 400 を返すので丸める）。測れなかった・範囲外は null。
+ * 送れない入力（ID が UUID でない・outcome が決めた値でない）なら null を返す（送らない）。
+ * @param {{ clientRequestId: unknown, outcome: string, responseType?: unknown, hadNotice?: unknown,
+ *           marks?: Record<string, number> }} input
+ */
+export function buildClientTimingBody({ clientRequestId, outcome, responseType = null, hadNotice = false, marks = {} }) {
+  if (typeof clientRequestId !== 'string' || !CLIENT_REQUEST_ID_PATTERN.test(clientRequestId)) return null;
+  if (!CLIENT_TIMING_OUTCOMES.includes(outcome)) return null;
+  return {
+    clientRequestId,
+    transport: 'stream',
+    outcome,
+    responseType: CLIENT_TIMING_RESPONSE_TYPES.includes(responseType) ? responseType : null,
+    hadNotice: hadNotice === true,
+    httpStartMs: timingMs(marks.httpStart),
+    acceptedMs: timingMs(marks.accepted),
+    firstAnswerTextMs: timingMs(marks.firstAnswerText),
+    doneMs: timingMs(marks.done),
+  };
+}
+
+/**
+ * 計測を送る。投げっぱなしで、失敗・例外・200 以外はすべて捨てる（回答の表示に影響させない。再送しない）。
+ * 画面を閉じる途中でも届くよう keepalive を付ける。
+ * SECURITY: token は Authorization だけに入れ、ログに出さない。
+ * @param {{ url: string, token: string, body: object, fetchImpl?: typeof fetch }} options
+ */
+export function sendClientTiming({ url, token, body, fetchImpl = globalThis.fetch }) {
+  try {
+    const sent = fetchImpl(url, {
+      method: 'POST',
+      keepalive: true,
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    Promise.resolve(sent).catch(() => undefined);
+  } catch {
+    // 送れなくても何もしない
+  }
 }
