@@ -18,6 +18,7 @@ import {
   showsCandidateList,
 } from '@/lib/answer-evidence.mjs';
 import { documentHref, documentHrefWithPage } from '@/lib/documents';
+import { safeExternalHref } from '@/lib/safe-external-href.mjs';
 import { linkCitedNames, numberCitedNames } from '@/lib/citation-links.mjs';
 import { listedSourceDocuments } from '@/lib/research-sources.mjs';
 import { formatResearchAnswer } from '@/lib/research-answer-format.mjs';
@@ -130,7 +131,7 @@ export function ChatMessageBubble({
   const targetDocs = message.role === 'assistant' ? getUniqueDocs(message.sourceDocuments) : [];
   const citationTargets = targetDocs.map((doc) => {
     const ctx = { sessionId: currentSession, messageId: message.id };
-    if (doc.lawCitation) return { names: [doc.documentName, doc.title], href: doc.lawCitation.sourceUrl };
+    if (doc.lawCitation) return { names: [doc.documentName, doc.title], href: safeExternalHref(doc.lawCitation.sourceUrl) };
     // 本文にページが書かれていなくても、分かるときは該当ページを開く（回答を先に出す表示のとき）
     const page = answerFirst ? pageForDocument(doc, message.pageCandidates) : undefined;
     return {
@@ -420,7 +421,7 @@ export function ChatMessageBubble({
                             isOpen={citationsOpen}
                             onToggle={onToggleCitations}
                             hrefFor={(doc, page) => {
-                              if (doc.lawCitation) return doc.lawCitation.sourceUrl;
+                              if (doc.lawCitation) return safeExternalHref(doc.lawCitation.sourceUrl);
                               const ctx = { sessionId: currentSession, messageId: message.id };
                               const target = page ?? doc.pageNumber;
                               return answerFirst && typeof target === 'number'
