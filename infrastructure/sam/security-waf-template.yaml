@@ -372,8 +372,7 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions:
         - Fn::ImportValue: !Sub ${ProjectNameForAlerts}-${Environment}-AlertTopicArn
-      OKActions:
-        - Fn::ImportValue: !Sub ${ProjectNameForAlerts}-${Environment}-AlertTopicArn
+      # P2 は復旧（OK）を通知しない（2026-12-03。監視テンプレート冒頭の通知の決まりと同じ）
 
 Outputs:
   WebAclArn:

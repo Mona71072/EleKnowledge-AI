@@ -19,7 +19,7 @@ import {
 } from '@/lib/answer-evidence.mjs';
 import { documentHref, documentHrefWithPage } from '@/lib/documents';
 import { safeExternalHref } from '@/lib/safe-external-href.mjs';
-import { linkCitedNames, numberCitedNames } from '@/lib/citation-links.mjs';
+import { lawCitationNames, linkCitedNames, numberCitedNames } from '@/lib/citation-links.mjs';
 import { listedSourceDocuments } from '@/lib/research-sources.mjs';
 import { formatResearchAnswer } from '@/lib/research-answer-format.mjs';
 import { resolveAssistantDisplayText } from '@/lib/chat-display-text.mjs';
@@ -131,7 +131,7 @@ export function ChatMessageBubble({
   const targetDocs = message.role === 'assistant' ? getUniqueDocs(message.sourceDocuments) : [];
   const citationTargets = targetDocs.map((doc) => {
     const ctx = { sessionId: currentSession, messageId: message.id };
-    if (doc.lawCitation) return { names: [doc.documentName, doc.title], href: safeExternalHref(doc.lawCitation.sourceUrl) };
+    if (doc.lawCitation) return { names: lawCitationNames(doc.documentName, doc.lawCitation.lawTitle || doc.title, doc.lawCitation.provisionReference), href: safeExternalHref(doc.lawCitation.sourceUrl), provision: doc.lawCitation.provisionReference };
     // 本文にページが書かれていなくても、分かるときは該当ページを開く（回答を先に出す表示のとき）
     const page = answerFirst ? pageForDocument(doc, message.pageCandidates) : undefined;
     return {
@@ -157,7 +157,7 @@ export function ChatMessageBubble({
   // ストリーミングの回答（設計 docs/design-2026-11-20-rag-streaming.md 4 章）。
   // 進み具合の 1 行は出そろうまで「情報」の色、出そろったら補足の文字にする。操作（コピー・評価）は出そろってから。
   const stream = message.role === 'assistant' ? message.stream : undefined;
-  const streamRunning = Boolean(stream) && !['done', 'error', 'interrupted', 'stopped', 'unconfirmed'].includes(stream!.phase);
+  const streamRunning = Boolean(stream) && !['done', 'error', 'interrupted', 'stopped', 'unconfirmed', 'timed_out'].includes(stream!.phase);
   const streamUnfinished = Boolean(stream) && stream!.phase !== 'done';
   return (
                   <div

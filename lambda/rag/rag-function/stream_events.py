@@ -12,6 +12,10 @@ from decimal import Decimal
 PING = b': ping\n\n'
 # エッジ最適化型の API Gateway は無通信 30 秒で切る。その 3 分の 1 で空の行を送る。
 PING_IDLE_SECONDS = 10.0
+# delta の種別。'notice' は AI が作った本文ではない定型の注記（機種未指定の注意書きなど）。
+# 種別なし（None）が生成本文。画面は種別で「生成本文の初文字」を見分ける（設計 §6.5）。
+DELTA_KIND_NOTICE = 'notice'
+DELTA_KINDS = frozenset({DELTA_KIND_NOTICE})
 
 
 def _json_default(value):
@@ -43,6 +47,7 @@ class ProgressSink:
         self.closed = False
         self.first_event_ms = None
         self.first_delta_ms = None
+        self.first_answer_delta_ms = None
         self.delta_chars = 0
 
     def _send(self, data: bytes) -> None:
@@ -76,15 +81,29 @@ class ProgressSink:
                 self.first_event_ms = int((self._clock() - self._created) * 1000)
             self._send(payload)
 
-    def delta(self, text: str) -> None:
-        """回答本文の続き。空文字は送らない。"""
+    def delta(self, text: str, kind: str | None = None) -> None:
+        """回答本文の続き。空文字は送らない。
+
+        kind='notice' は定型の注記で、data は {"text": ..., "kind": "notice"}。種別なし（生成本文）は
+        今までどおり {"text": ...}（古い画面は kind を見ずに本文として表示するので、どちらも表示は同じ）。
+        受け付ける kind は None と 'notice' だけ。それ以外は種別なしとして扱う（ここで例外を出すと
+        回答の保存まで届かなくなるため。呼び出し側の値はテストで固定する）。
+
+        first_delta_ms は種別を問わず最初の delta、first_answer_delta_ms は種別なしの最初の delta の時点。
+        """
         if not text or not isinstance(text, str):
             return
+        if kind not in DELTA_KINDS:
+            kind = None
         with self._lock:
+            elapsed = int((self._clock() - self._created) * 1000)
             if self.first_delta_ms is None:
-                self.first_delta_ms = int((self._clock() - self._created) * 1000)
+                self.first_delta_ms = elapsed
+            if kind is None and self.first_answer_delta_ms is None:
+                self.first_answer_delta_ms = elapsed
             self.delta_chars += len(text)
-            self._send(format_event('delta', {'text': text}))
+            data = {'text': text} if kind is None else {'text': text, 'kind': kind}
+            self._send(format_event('delta', data))
 
     def ping_if_idle(self, idle_seconds: float = PING_IDLE_SECONDS) -> bool:
         """始まっていて、idle_seconds 以上なにも送っていなければ空の行を送る。"""

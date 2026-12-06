@@ -100,7 +100,11 @@ def _assert_zero_hit_alarm_common(props):
     assert props["ComparisonOperator"] == "GreaterThanOrEqualToThreshold"
     assert props["TreatMissingData"] == "notBreaching"
     assert props["AlarmActions"] == [{"Ref": "AlertTopic"}]
-    assert props["OKActions"] == [{"Ref": "AlertTopic"}]
+    # 復旧（OK）の通知は P1 だけ。P2 の警告は ALARM だけを通知する（2026-12-03）
+    if "-P1-" in props["AlarmName"]["Fn::Sub"]:
+        assert props["OKActions"] == [{"Ref": "AlertTopic"}]
+    else:
+        assert "OKActions" not in props
 
 
 def test_zero_hit_warning_alarm_is_p2_with_warning_threshold():
