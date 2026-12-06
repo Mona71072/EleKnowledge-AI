@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 // 画面の共通デザイン基準（docs/design-2026-11-19-screen-design-standard.md §2.6「大きなモニター」）。
-// 大きなモニターでは、文字の基準（html の font-size）を幅に比例させて、画面全体を同じ比率で大きくする。
+// 大きなモニターでは、文字の基準（html の font-size）を幅に合わせて大きくし、画面全体を同じ比率で大きくする。
 // 大きさを px で直に書くと、そこだけ小さいまま残る。新しい画面で同じ手戻りを出さないために、ここで止める。
 
 const SRC = fileURLToPath(new URL('../src', import.meta.url));
@@ -21,8 +21,9 @@ function sourceFiles(dir) {
   return out;
 }
 
-// 線の太さ・輪郭・影は、px のままでよい（細い線は、大きくしても細いままが正しい）
-const PX_ALLOWED_UTILITY = /^-?(border|outline|ring|shadow|divide|stroke)(-|$)/;
+// 線の太さ・輪郭・影は、px のままでよい（細い線は、大きくしても細いままが正しい）。
+// border-spacing のように、名前が border で始まっても線の太さでないものは通さない
+const PX_ALLOWED_UTILITY = /^-?(border(-[xytrblse])?|outline(-offset)?|ring(-offset)?|shadow|divide-[xy]|stroke)$/;
 
 /** Tailwind の任意の値（`text-[11px]` など）で、px を使っているもの */
 export function pxArbitraryValues(source) {
@@ -35,17 +36,22 @@ export function pxArbitraryValues(source) {
   return found;
 }
 
-/** style に直に書いた大きさ（`minHeight: '42px'` など）で、px を使っているもの */
+const SIZE_KEYS =
+  '(?:fontSize|lineHeight|width|height|minWidth|maxWidth|minHeight|maxHeight|padding\\w*|margin\\w*|gap|rowGap|columnGap|top|left|right|bottom|inset\\w*)';
+// 文字列で書いた px（`minHeight: '42px'`・`maxHeight: 'calc(100vh - 150px)'`）
+const PX_STRING = new RegExp('\\b' + SIZE_KEYS + '\\s*:\\s*([\'"`])[^\'"`]*\\d(?:\\.\\d+)?px[^\'"`]*\\1', 'g');
+// 数だけの指定（`maxHeight: 200`）。React が px として出す。0 は単位が要らないので通す
+const PX_NUMBER = new RegExp('\\b' + SIZE_KEYS + '\\s*:\\s*(?!0\\s*[,}\\n])\\d+(?:\\.\\d+)?\\s*(?=[,}\\n])', 'g');
+
+/** style などに直に書いた大きさで、px になるもの */
 export function pxInlineSizes(source) {
-  const keys =
-    '(?:fontSize|lineHeight|width|height|minWidth|maxWidth|minHeight|maxHeight|padding\\w*|margin\\w*|gap|rowGap|columnGap|top|left|right|bottom|inset\\w*)';
-  const pattern = new RegExp(`\\b${keys}\\s*:\\s*(['"\`])[^'"\`]*\\d(?:\\.\\d+)?px[^'"\`]*\\1`, 'g');
-  return [...source.matchAll(pattern)].map((match) => match[0]);
+  return [...source.matchAll(PX_STRING), ...source.matchAll(PX_NUMBER)].map((match) => match[0].trim());
 }
 
-test('文字の基準は、幅 1536px を超えたら幅に比例する（上限 2.5 倍・下限は利用者の設定）', () => {
-  // 100vw / 96 は、幅 1536px で 16px。下限の 100% は、ブラウザの文字の大きさの設定を生かす
-  assert.match(css, /html\s*\{\s*font-size:\s*clamp\(100%,\s*calc\(100vw \/ 96\),\s*250%\);\s*\}/);
+test('文字の基準は、幅 1536px を超えたら幅に合わせて大きくなる（上限は利用者の設定の 2.5 倍）', () => {
+  // 幅 1536px でちょうど 1rem。html の font-size に書いた rem は、ブラウザの文字の大きさの設定（既定は 16px）を指す。
+  // 既定の設定なら、幅 2560px で約 26.7px、幅 3840px で 40px（上限）
+  assert.match(css, /html\s*\{\s*font-size:\s*clamp\(1rem,\s*calc\(1rem \+ \(100vw - 1536px\) \/ 96\),\s*2\.5rem\);\s*\}/);
 });
 
 test('画面の大きさを px で直に書いていない（Tailwind の任意の値）', () => {
@@ -58,7 +64,7 @@ test('画面の大きさを px で直に書いていない（Tailwind の任意�
   assert.deepEqual(offenders, [], 'px ではなく rem で書く（16px = 1rem）。線の太さだけは px のままでよい');
 });
 
-test('画面の大きさを px で直に書いていない（style の指定）', () => {
+test('画面の大きさを px で直に書いていない（style などの指定）', () => {
   const offenders = [];
   for (const file of sourceFiles(SRC)) {
     for (const hit of pxInlineSizes(readFileSync(file, 'utf8'))) {
@@ -75,9 +81,15 @@ test('検査そのものが、px の直書きを見つけられる', () => {
     'min-h-[calc(100vh-80px)]',
   ]);
   assert.deepEqual(pxArbitraryValues('<p className="text-[0.6875rem] max-w-[70%] grid-cols-[auto_12.5rem_1fr]">'), []);
+  // 名前が border で始まっても、線の太さでないものは止める
+  assert.deepEqual(pxArbitraryValues('<table className="border-spacing-[8px] border-l-[5px] ring-offset-[2px]">'), [
+    'border-spacing-[8px]',
+  ]);
   assert.deepEqual(pxInlineSizes("style={{ minHeight: '42px', maxHeight: 'calc(100vh - 150px)', color: 'red' }}"), [
     "minHeight: '42px'",
     "maxHeight: 'calc(100vh - 150px)'",
   ]);
   assert.deepEqual(pxInlineSizes("style={{ minHeight: '2.625rem', border: '1px solid' }}"), []);
+  // 数だけの指定も、React が px として出すので止める（0 は通す）
+  assert.deepEqual(pxInlineSizes('style={{ maxHeight: 200, top: 0, opacity: 0.5 }}'), ['maxHeight: 200']);
 });

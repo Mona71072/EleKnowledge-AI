@@ -18,6 +18,10 @@ test('カードは、回答の端に近い印では端にそろえる', () => {
   assert.equal(citationCardAlign(500, 100, 900), 'center');
   assert.equal(citationCardAlign(150, 100, 900), 'left');
   assert.equal(citationCardAlign(850, 100, 900), 'right');
+  // 大きなモニター（文字の基準が 2.5 倍）では、端までの余裕も 2.5 倍で見る
+  assert.equal(citationCardAlign(400, 100, 3000), 'center');
+  assert.equal(citationCardAlign(400, 100, 3000, 2.5), 'left');
+  assert.equal(citationCardAlign(2700, 100, 3000, 2.5), 'right');
   // 幅が狭い（スマートフォン）ときは左にそろえる
   assert.equal(citationCardAlign(150, 40, 350), 'left');
   assert.equal(citationCardAlign(Number.NaN, 0, 100), 'center');

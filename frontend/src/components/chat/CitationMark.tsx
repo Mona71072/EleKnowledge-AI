@@ -41,7 +41,9 @@ export function CitationMark({ href, label, title }: CitationMarkProps) {
     if (!mark || !frame) return;
     const markRect = mark.getBoundingClientRect();
     const frameRect = frame.getBoundingClientRect();
-    setAlign(citationCardAlign(markRect.left + markRect.width / 2, frameRect.left, frameRect.right));
+    // 大きなモニターでは文字の基準が大きくなり、カードも大きくなる。端までの余裕を同じ倍率で見る
+    const scale = (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16;
+    setAlign(citationCardAlign(markRect.left + markRect.width / 2, frameRect.left, frameRect.right, scale));
   };
   return (
     <span className="group/cite relative inline-block" onMouseEnter={place} onFocus={place}>

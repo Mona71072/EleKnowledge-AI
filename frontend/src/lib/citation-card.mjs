@@ -1,7 +1,7 @@
 // 本文の出典の印に触れたときに出すカードの中身と位置（純粋関数）。
 
 const PAGE_TAIL = /^(.*\S)[ 　]+p\.([1-9][0-9]{0,3})$/u;
-/** カードの幅の半分＋余白。印がこれより端に近いときは、カードを端にそろえる */
+/** カードの幅の半分＋余白（文字の基準が 16px の時の px）。印がこれより端に近いときは、カードを端にそろえる */
 const EDGE = 140;
 
 /**
@@ -23,11 +23,13 @@ export function citationCardParts(title) {
  * @param {number} markCenter 印の中心の横位置
  * @param {number} frameLeft 回答の本文の左端
  * @param {number} frameRight 回答の本文の右端
+ * @param {number} [scale] 文字の基準の倍率（文字の基準 ÷ 16px）。大きなモニターではカードも大きくなるので、端までの余裕も同じ倍率で見る
  * @returns {'left'|'center'|'right'}
  */
-export function citationCardAlign(markCenter, frameLeft, frameRight) {
+export function citationCardAlign(markCenter, frameLeft, frameRight, scale = 1) {
   if (![markCenter, frameLeft, frameRight].every(Number.isFinite)) return 'center';
-  if (markCenter - frameLeft < EDGE) return 'left';
-  if (frameRight - markCenter < EDGE) return 'right';
+  const edge = EDGE * (Number.isFinite(scale) && scale > 0 ? scale : 1);
+  if (markCenter - frameLeft < edge) return 'left';
+  if (frameRight - markCenter < edge) return 'right';
   return 'center';
 }

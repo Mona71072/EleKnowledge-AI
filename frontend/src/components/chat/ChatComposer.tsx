@@ -1,4 +1,4 @@
-import type { ComponentProps, RefObject } from 'react';
+import { useEffect, type ComponentProps, type RefObject } from 'react';
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { ChatFilterBar } from '@/components/chat/ChatFilterBar';
 import {
@@ -38,6 +38,13 @@ interface ChatComposerProps {
   onStop?: () => void;
 }
 
+/** 入力欄の高さを、内容に合わせる。上限は 12.5rem（max-h と同じ。px で決め打ちしない） */
+function fitTextareaHeight(target: HTMLTextAreaElement) {
+  target.style.height = 'auto';
+  const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+  target.style.height = `${Math.min(target.scrollHeight, 12.5 * rootPx)}px`;
+}
+
 /**
  * チャット画面の下部（回答モード、絞り込み、法令・読み取り専用の案内、入力欄、送信）。
  * 表示だけを受け持ち、状態はチャット画面（app/chat/page.tsx）に置く。
@@ -64,6 +71,15 @@ export function ChatComposer({
   canStop = false,
   onStop,
 }: ChatComposerProps) {
+  // 窓の幅が変わると、文字の基準（大きなモニターでは幅に合わせて大きくなる）も変わる。
+  // 入力の時に px で決めた高さが残ると、見える行が減るので、決め直す
+  useEffect(() => {
+    const onResize = () => {
+      if (textareaRef.current) fitTextareaHeight(textareaRef.current);
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [textareaRef]);
   return (
           <div className={answerFirst ? 'border-t border-ds-line bg-white sticky bottom-0 z-10 flex-shrink-0' : 'border-t border-gray-200 bg-white/95 backdrop-blur-sm sticky bottom-0 z-10 flex-shrink-0 shadow-lg'}>
             <div className="p-3 sm:p-4">
@@ -131,11 +147,7 @@ export function ChatComposer({
                     onChange={(e) => {
                       onInputChange(e.target.value);
                       // 高さを自動調整
-                      const target = e.target as HTMLTextAreaElement;
-                      target.style.height = 'auto';
-                      // 上限は 12.5rem（max-h と同じ）。大きなモニターでは文字の基準が大きくなるので、px で決め打ちしない
-                      const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-                      target.style.height = `${Math.min(target.scrollHeight, 12.5 * rootPx)}px`;
+                      fitTextareaHeight(e.target as HTMLTextAreaElement);
                     }}
                     onKeyDown={(e) => {
                       if (shouldSubmitChatOnKeyDown(e)) {
