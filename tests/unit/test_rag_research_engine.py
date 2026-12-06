@@ -1128,3 +1128,16 @@ def test_review6_session_items_skip_rows_past_their_ttl(monkeypatch):
     items = store.session_items(chatlogs, "s1")
     assert [item["messageId"] for item in items] == ["m2", "m3"]
     assert "#ttl" in chatlogs.query.call_args.kwargs["ProjectionExpression"]
+
+
+def test_review7_previous_knowhow_is_not_reused():
+    """指摘 7: 保存した前の回のノウハウは、今の公開状態を確かめられないので再利用しない（撤回・差し替えを使わない）。"""
+    rows = [_prev("knowhow://K-1", "撤回されたかもしれないカード", kind="knowhow",
+                  knowhow={"knowledgeId": "K-1", "cardVersion": 1}),
+            _prev("s3://b/k.pdf", "AXIEZの本文")]
+    stats = {"used": 0, "droppedByCondition": 0, "droppedByHash": 0}
+    kept = store.select_previous(rows, [{"uri": "s3://b/other.pdf", "sourceKind": "document", "metadata": {}}],
+                                 sources=["document", "knowhow"], filters={},
+                                 model_matches=lambda metadata, model: True, stats=stats)
+    assert [row["uri"] for row in kept] == ["s3://b/k.pdf"]
+    assert stats["droppedByCondition"] == 1

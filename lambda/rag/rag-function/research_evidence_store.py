@@ -196,7 +196,10 @@ def select_previous(rows, current, *, sources, filters, model_matches, stats):
     for row in rows:
         kind = row.get("sourceKind", "document")
         metadata = row.get("metadata") or {}
-        if kind not in sources:
+        # ノウハウは再利用しない。保存した版には今の公開状態（撤回・差し替え・読者）を照合する材料
+        # （manifest と照らす本文の sha256）が無く、撤回したカードを次の回で使うおそれがある
+        # （設計 §11.13「撤回・修正されたカードは、次の回答から使わない」）
+        if kind not in sources or kind == "knowhow":
             stats["droppedByCondition"] += 1
             continue
         if kind == "document" and model_type and not common.is_common_model(metadata.get("model_type")) \
