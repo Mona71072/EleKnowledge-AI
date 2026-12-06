@@ -208,6 +208,10 @@ def test_log_hint_opens_the_whole_evaluation_window_of_p90_alarms():
     # ストリーミングのアラームは rag-stream のログを開く
     stream = read.log_hint("P2-rag-stream-duration-p90", "2026-12-03T01:47:00Z")
     assert stream["logGroup"] == "/aws/lambda/rag-stream-dev"
+    # 通常モードの時間のアラームは、数えた行を出す保存クエリへ案内する（ほかのストリームのアラームには無い）
+    assert stream["queryName"] == "EleKnowledge/dev/rag-stream-latency"
+    assert read.log_hint("P2-rag-stream-first-text-p90", "2026-12-03T01:47:00Z")["queryName"] is None
+    assert read.log_hint("P1-rag-stream-answer-lost", "2026-12-03T01:47:00Z")["queryName"] is None
     # p90 でないアラームは、今までどおり前後 15 分
     other = read.log_hint("P1-rag-api-5xx", "2026-12-03T01:47:00Z")
     assert (other["from"], other["to"]) == ("2026-12-03T01:32:00Z", "2026-12-03T02:02:00Z")

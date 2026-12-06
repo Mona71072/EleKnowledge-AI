@@ -262,11 +262,11 @@ SLO は **p90 20 s** と決めた（Q1、itai 2026-09-10）。`AGENTS.md` の「
 
 ### 4.4 ダッシュボードからの導線
 
-> 最終検証: 2026-12-03 — 手順 3 の案内先と時間範囲だけ。`lambda/metrics/read/app.py` の `log_hint` が返す案内先（`rag-request-latency`・`rag-slow-requests`・`rag-stream`）と p90 の時間範囲は単体テストで確認。保存クエリの名前（この 2 つと `slow-requests`）は、監視テンプレートの定義を読んで照合。配備後の画面では未確認
+> 最終検証: 2026-12-03 — 手順 3 の案内先と時間範囲だけ。`lambda/metrics/read/app.py` の `log_hint` が返す案内先（`rag-request-latency`・`rag-slow-requests`・`rag-stream`）と p90 の時間範囲は単体テストで確認。保存クエリの名前（この 2 つと `slow-requests`、2026-12-03 に足した `rag-stream-latency`）は、監視テンプレートの定義を読んで照合。配備後の画面では未確認
 
 1. アラームのメールが来る → 件名でアラーム名と P1/P2 が分かる（現状どおり）
 2. `/admin/dashboard` を開く → 「いま」に現在の ALARM、「出来事」に遷移時刻が並ぶ
-3. 行の「→ ログ」で Logs Insights を該当ロググループ・前後 15 分で開く。p90 のアラーム（`rag-duration-p90`・`rag-stream-duration-p90`・`rag-stream-first-text-p90`）は直近 1 時間のうち 3 区切りで鳴るので、75 分前から 15 分後までを開く（2026-12-03）。ストリーミングのアラームは `/aws/lambda/rag-stream-<環境>` を開く。4xx なら `api-4xx-breakdown`、5xx なら `rag-error-lines`、遅延なら `slow-requests`（API Gateway のログ）。同期の回答の時間のアラーム（`rag-duration-p90`）は、アラームと同じ行を出す `rag-request-latency`。P1 だった頃の `P1-rag-duration-max` の履歴は、Lambda の `REPORT` を読む `rag-slow-requests`（2026-11-26）
+3. 行の「→ ログ」で Logs Insights を該当ロググループ・前後 15 分で開く。p90 のアラーム（`rag-duration-p90`・`rag-stream-duration-p90`・`rag-stream-first-text-p90`）は直近 1 時間のうち 3 区切りで鳴るので、75 分前から 15 分後までを開く（2026-12-03）。ストリーミングのアラームは `/aws/lambda/rag-stream-<環境>` を開く。そのうち `rag-stream-duration-p90` は、アラームと同じ行（通常モードだけ）を出す `rag-stream-latency` を開く（2026-12-03）。4xx なら `api-4xx-breakdown`、5xx なら `rag-error-lines`、遅延なら `slow-requests`（API Gateway のログ）。同期の回答の時間のアラーム（`rag-duration-p90`）は、アラームと同じ行を出す `rag-request-latency`。P1 だった頃の `P1-rag-duration-max` の履歴は、Lambda の `REPORT` を読む `rag-slow-requests`（2026-11-26）
 4. `apiRequestId` を `request-by-id` に貼れば、アクセスログと Lambda ログを照合できる。利用者単位の記録は認可済み DynamoDB 側で確認する
 
 **○ 任意の拡張「行内の内訳」**: 出来事の行を開くと、read API がその時間帯（前後 15 分）について Logs Insights の `StartQuery` を 1 本流し（5〜10 秒）、結果の**集計だけ**を行内に出す。4xx なら `errorType × status × resourcePath`、5xx なら `stage × errorCode`、いずれも `apiRequestId` の上位 5 件。ログ本文は出さず、本文が要るときは同じ条件で Logs Insights を開く。アプリ内ログビューアを作らずに「どこで何が」の 8 割を画面で済ませられる。費用は走査量課金（△ 1 GB あたり数セント）で、この規模では無視できる。I1・I2 が入った後に足す。

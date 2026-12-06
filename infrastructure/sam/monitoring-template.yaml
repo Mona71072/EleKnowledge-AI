@@ -1058,6 +1058,8 @@ Resources:
   # 2 つの p90 は、同期の回答と同じく「5 分ごとの p90 が超えた 5 分が直近 1 時間に 3 つ以上」で鳴らす（2026-12-03）。
   # 共有 dev の 30 日では、rag-stream-dev の実行 6 回のうち 1 回ずつの遅い回答で、全文の p90 が 2 回・最初の文字の p90 が 1 回
   # 鳴っていた（12-03 13:45 は 1 件の回答で 2 本が同時に鳴った）。新しい条件ではどちらも鳴らない
+  # 全文の p90 は通常モードだけを数える（2026-12-03。設計 10 章 L10。RagStreamLatencyFilter の説明を参照）。
+  # 最大値・Errors・回答の喪失・最初の文字は、モードで分けない
   # ------------------------------------------------------------------
   RagStreamDurationMaxAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1084,6 +1086,41 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
+  # ストリーミング回答の全文までの時間を、モードで分けて rag_request 行の latencyMs から作る（設計 10 章 L10。2026-12-03）。
+  # WHY: Lambda の Duration は関数の時間なので mode で分けられない。法令のストリーム（生成だけで 15〜23 秒）が
+  # 流れると、通常モード用の 20 秒の p90 に法令の時間が混ざり、鳴り続ける見込みだった。
+  # - 通常モード（mode = "normal"）だけを StreamLatencyMs に入れ、p90 のアラームはこれを見る
+  # - 法令（mode = "law"）は StreamLawLatencyMs に数字だけためる。アラームは置かない（2 週間の実績を見てから値を決める）
+  # - mode の無い行は、どちらにも入らない（!= は使わない。項目が無い行に != がどう働くかに頼らないため）。
+  #   今のサーバー（telemetry.request_mode_of）は rag_request 行に必ず "normal" か "law" を出す
+  # - 条件は同期側（RagRequestLatencyFilter）と同じ考え方: 200 と 500 以上だけ（入力の誤りなどの 4xx・対象外の 403 は速いので入れない）、
+  #   DefaultValue は置かない（0 を混ぜると p90 が下がる）、名前空間に環境を入れる
+  # - 経路の条件（route）は置かない。この関数の rag_request 行はストリームの経路だけで、streamed で区別する
+  RagStreamLatencyFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.streamed IS TRUE && $.mode = "normal" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
+          MetricName: StreamLatencyMs
+          MetricValue: '$.latencyMs'
+          Unit: Milliseconds
+
+  # 法令のストリームの時間。数字だけためる（アラームは置かない）。条件は mode 以外 RagStreamLatencyFilter と同じにすること
+  RagStreamLawLatencyFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.streamed IS TRUE && $.mode = "law" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
+          MetricName: StreamLawLatencyMs
+          MetricValue: '$.latencyMs'
+          Unit: Milliseconds
+
   RagStreamDurationP90Alarm:
     Type: AWS::CloudWatch::Alarm
     Condition: HasRagStream
@@ -1103,10 +1140,9 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-stream-duration-p90
-      AlarmDescription: "ストリーミング回答の全文までの時間の遅い状態が続いている: 5 分ごとの p90 が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上（Bedrock / KB の遅延傾向）。1 件の遅い回答では鳴らない → 最初に見る場所: ランブック §5.9 / Bedrock メトリクス InvocationLatency"
-      Namespace: AWS/Lambda
-      MetricName: Duration
-      Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
+      AlarmDescription: "通常モードのストリーミング回答の全文までの時間の遅い状態が続いている: 5 分ごとの p90（rag_request 行の latencyMs、mode=normal だけ。法令は数えない）が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上（Bedrock / KB の遅延傾向）。1 件の遅い回答では鳴らない → 最初に見る場所: ランブック §5.9 / 保存クエリ rag-stream-latency（このアラームと同じ行を遅い順に出す）、Bedrock メトリクス InvocationLatency"
+      Namespace: !Sub ${ProjectName}/${Environment}/Rag
+      MetricName: StreamLatencyMs
       ExtendedStatistic: p90
       Period: 300
       EvaluationPeriods: 12
@@ -1284,6 +1320,22 @@ Resources:
       QueryString: |
         filter event = "rag_request" and route = "/rag/query" and (statusCode = 200 or statusCode >= 500) and latencyMs >= 0
         | fields @timestamp, requestId, statusCode, latencyMs, responseType, mode
+        | sort latencyMs desc
+        | limit 50
+
+  # ストリーミング回答の時間のアラーム（P2-rag-stream-duration-p90）と同じ行を、遅い順に出す。
+  # 条件は RagStreamLatencyFilter と同じにすること（mode = "normal" だけ）。法令の行を見る時は mode を "law" に替える。
+  # Logs Insights では JSON の true は 1 として比べる（共有 dev の rag-stream-dev の実ログで streamed = 1 が当たることを確認。2026-12-03）。
+  # ストリームのロググループは RagStreamFunctionName を渡した環境だけにあるので、同じ条件で作る
+  QueryRagStreamLatency:
+    Type: AWS::Logs::QueryDefinition
+    Condition: HasRagStream
+    Properties:
+      Name: !Sub ${ProjectName}/${Environment}/rag-stream-latency
+      LogGroupNames: [!Sub '/aws/lambda/${RagStreamFunctionName}']
+      QueryString: |
+        filter event = "rag_request" and streamed = 1 and mode = "normal" and (statusCode = 200 or statusCode >= 500) and latencyMs >= 0
+        | fields @timestamp, requestId, statusCode, latencyMs, firstDeltaMs, responseType, mode
         | sort latencyMs desc
         | limit 50
 
