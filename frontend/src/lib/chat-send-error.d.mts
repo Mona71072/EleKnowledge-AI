@@ -14,6 +14,8 @@ export type ChatSendErrorKind =
   | 'unknown';
 export declare const CHAT_SEND_ERROR_MESSAGES: Readonly<Record<ChatSendErrorKind, string>>;
 export declare function chatSendErrorMessage(err: unknown, options?: { query?: string | null }): string;
+export declare function chatStreamHttpErrorMessage(status: number, body: unknown, query?: string | null): string;
+export declare function chatStreamErrorEventMessage(error: unknown): string;
 export declare const RESEARCH_SEND_ERROR_MESSAGES: Readonly<{
   DailyLimitExceeded: string;
   ResearchAlreadyRunning: string;

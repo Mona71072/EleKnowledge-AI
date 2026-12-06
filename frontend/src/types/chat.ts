@@ -1,3 +1,4 @@
+import type { StreamPhase } from '@/lib/rag-stream.mjs';
 import type { ResearchSource } from '@/lib/research-sources.mjs';
 
 /** チャットの検索対象（通常の資料 / 法令） */
@@ -12,6 +13,10 @@ export interface Message {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  /** 画面の並びの鍵。ストリーミングの回答は、途中で id が本物に替わっても描き直さないために持つ */
+  clientKey?: string;
+  /** ストリーミングで受け取った回答の進み具合（rag-stream.mjs）。同期の回答と履歴には無い */
+  stream?: { phase: StreamPhase; label: string; notice: string };
   citations?: string[];
   responseType?: 'clarify' | 'pages' | 'not_found' | 'research';
   clarifyQuestions?: string[];

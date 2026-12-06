@@ -1,50 +1,61 @@
 # KB 資料確認 → カードへ要約する手順
 
-Lists / OneNote 突合の **後**、共有 KB（Bedrock データソース）上の PDF を確認し、カードの統合回答を **根拠付きで更新** するための流れ。
+Lists / OneNote 突合の後、共有 KB（Bedrock データソース）上の PDF を確認し、カードの統合回答を根拠付きで更新する。
 
-## 正本
+## 一覧と照合記録
 
-| 種類 | 場所 |
+| 種類 | 場所・意味 |
 | --- | --- |
-| **KB 資料一覧（正本）** | **`docs/kb-metadata-catalog-2026-08-26.md`** — S3 実測 3,745 件（C資料 729 / TI 308 / 据付基準 121 …）。突合は **必ずこの一覧の filename 列** を見る |
-| 機械可読索引 | `knowledge/registry/kb-document-index.jsonl`（生成物） |
+| 現行KBの存在確認 | S3 データソース内の `.metadata.json` 全ページから取得した `metadataAttributes.filename` |
+| 静的一覧 | `knowledge/registry/kb-document-index.jsonl`（2026-08-26 の静的スナップショット。現行存在の証明に使わない） |
 | 資料番号 → ファイル突合 | `knowledge/registry/kb-ref-resolution.jsonl`（生成物） |
 | Wave 突合表 | `knowledge/validation/kb-ref-status-wave1-2.md` |
 
-C 資料・TI・据付基準（SUE-*）など **category** はカタログの章見出し（例: `C資料`、`テクニカルインフォメーション`、`据付基準`）に対応する。
+静的スナップショットの category は当時の分類情報である。照合結果には `source_type: static_snapshot`、`catalog_as_of`、`current_presence_proven: false` を記録し、現行KBに存在すると扱わない。
 
-## コマンド（索引更新）
+## 照合規則
+
+`resolve_one` は完全一致、版記号だけ異なる候補、その他の前方一致の順で照合する。完全一致を優先し、版違いは `J` → `B` → `E` の順で優先する。`-_` と `_B` を認識し、最優先の同順位候補が複数なら `catalog_ambiguous` とする。未知の版記号、追補、枝番、別番号を含む前方一致は、候補が一つでも自動採用しない。候補が無い場合だけ `not_in_catalog` とする。一覧が空なら `ValueError` にし、不存在判定をしない。
+
+既存の `document_number` / `kb_verify_status` / `match_kind` / `kb_filename` 等の出力項目は維持し、`kb_resolved_at`（YYYY-MM-DD）を追加する。
+
+## KB一覧取得
+
+`fetch_s3_kb_filenames(s3_client, bucket=..., prefix=...)` は引数で受けた S3 クライアントから一覧の全ページを取得し、各 `.metadata.json` の JSON と `metadataAttributes.filename` を検証する。結果は `complete`、`count`、`prefix`、`fetched_at`、`source_type` を持つ。ページ欠落、途中失敗、不正 JSON、filename 欠落、空一覧は `IncompleteKbListingError` となり、`not_in_catalog` 判定に使わない。AWS呼出はこの実装作業では行っていない。
+
+従来コマンドの `knowledge/registry/kb-document-index.jsonl` 経路は静的スナップショットとして残す。
 
 ```bash
 python3 scripts/knowledge/build_kb_document_index.py
 python3 scripts/knowledge/resolve_kb_refs.py
 ```
 
-カードの `source_refs` に `document_number` を足したあと、上記を再実行する。
-
-## `kb_verify_status`（Must）
+## `kb_verify_status` と公開条件
 
 | 値 | 意味 |
 | --- | --- |
-| `pending` | Lists 等から資料名だけ拾った |
-| `catalog_matched` | カタログ上の PDF 文件名が特定できた（**本文未読**） |
-| `catalog_ambiguous` | 複数候補。人手で `kb_filename` を1つ選ぶ |
-| `not_in_catalog` | 2026-08-26 カタログに無い（別表記・未索引・KB 外の可能性） |
-| `content_reviewed` | KB/PDF を開き、該当節を読んだ。**要約をカードに反映済み** |
+| `pending` | 資料名または番号を記録したが照合未完了 |
+| `catalog_matched` | filename が照合できた（本文未読） |
+| `catalog_ambiguous` | 候補があり、人が選ぶ必要がある |
+| `not_in_catalog` | 照合一覧に候補がない。静的一覧の場合はそのスナップショット時点の意味 |
+| `content_reviewed` | KB/PDFを開き、該当節を読み要約をカードに反映済み |
 
-**正式値の断定**は `content_reviewed` 以降のみ。それ以前は Lists/OneNote 由来の記述に留める。
+`catalog_matched` はファイル名の照合だけであり、`content_reviewed` に自動昇格させない。`kb_resolved_at` は名前の照合日であって本文確認日ではない。
 
-## カードへの書き方
+下書きでは `pending` / `catalog_ambiguous` を許す。公開版の `status: approved` として検証する場合は、これらが1件でもあれば公開を止める。`catalog_matched` / `content_reviewed` は `kb_filename` 必須、`not_in_catalog` は `kb_filename` 空とする。`filename_in_catalog` / `not_reviewed` は契約外のため拒否する。
 
-1. `source_refs` の `kb_document` に次を載せる（[CONTRACT.md](./CONTRACT.md) 参照）:
-   - `document_number`（業務番号・図番）
-   - `kb_filename` / `kb_category`（突合後）
-   - `kb_verify_status`
-   - `locator`（確認後: 節・ページ）
-   - `summary_from_kb`（確認後: 1〜3 文。カード §3 へ転記可）
-2. 本文に **「KB確認に基づく追記」** セクションを置き、`content_reviewed` 後に統合回答を更新する。
-3. C 資料（`C-*`）は category が `C資料` のファイルを優先。Lists の `C-6-R56.1` のように **カタログ未収載** の場合は `not_in_catalog` のまま止め、RAG 検索または S3 再取得で別名を探す（断定しない）。
+現行公開カードには `pending` が残るため、強制ゲートは接続していない。既存カードを変えずに違反一覧を出すには次を使う。
 
-## アプリ側（後続）
+```bash
+node scripts/knowledge/build-senpai-index.mjs audit-published-kb-refs <snapshotDir>
+```
 
-EleKnowledge の RAG チャット／資料ビューアで該当 PDF に到達したら、同じ `document_number` でカードと突合する。実装は Bedrock KB 連携 PR で行う（本ドキュメントは運用・データ契約のみ）。
+このコマンドは `report_only` のメタデータ監査であり、カードや索引を変更しない。強制ゲートは既存カード改版後に接続する。
+
+## カードへの記録
+
+`source_refs` の `kb_document` には `document_number`、照合後の `kb_filename` / `kb_category`、`kb_verify_status`、`kb_resolved_at` を記録する。本文の要約・locator は資料を読んだ後にだけ記録する。`not_in_catalog` でも元の業務番号は出典として残す。
+
+## 今回の実装境界
+
+索引への KB 現存確認、実カード115枚の改版、人が選ぶ7件、AWS実行、`app.py` と調査ジョブへの別枠検索配線は未実施。検索トレースの `knowhow_pinned` は itai 側の別PRで扱う。

@@ -319,6 +319,43 @@ Parameters:
       - 3008
     Description: RAG Lambda function memory (MB)
   
+  RagStreamingEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues:
+      - 'false'
+      - 'true'
+    Description: >-
+      When true, create the rag-stream function and POST /rag/query/stream (answers are sent
+      as they are generated). Default off. See docs/design-2026-11-20-rag-streaming.md
+
+  RagStreamingAudience:
+    Type: String
+    Default: admin
+    AllowedValues:
+      - admin
+      - all
+    Description: >-
+      Who may call POST /rag/query/stream when RagStreamingEnabled is true. admin = only the Cognito
+      admin group (others get 403 and keep the sync answer). all = every signed-in user.
+
+  RagStreamLambdaTimeout:
+    Type: Number
+    Default: 120
+    MinValue: 30
+    MaxValue: 900
+    Description: >-
+      rag-stream function timeout (seconds). Sync answers were p99 51 s over 30 days (113 requests);
+      about twice that. Keep the RagStreamApi event's TimeoutInMillis equal to this value.
+
+  LambdaWebAdapterLayerVersion:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    Description: >-
+      Version of the AWS Lambda Web Adapter layer (awslabs, account 753240598075) used by rag-stream.
+      Pinned; 30 is the version measured on 2026-11-20.
+
   ChatLambdaTimeout:
     Type: Number
     Default: 30
@@ -412,6 +449,7 @@ Parameters:
       s3:// URIs are stored and resolved per click via GET /rag/document.
 
 Conditions:
+  RagStreamingOn: !Equals [!Ref RagStreamingEnabled, 'true']
   HasRerankModelArn: !Not [!Equals [!Ref RerankModelArn, '']]
   LawRagDevEnabled: !And
     - !Equals [!Ref Environment, dev]
@@ -818,6 +856,130 @@ Resources:
             RestApiId: !Ref RagApi
             Path: /rag/document
             Method: GET
+
+  # ============================================================================
+  # Lambda Functions - RAG streaming (off by default)
+  # docs/design-2026-11-20-rag-streaming.md。処理は RagFunction と同じコード（app.py）。
+  # Lambda Web Adapter の後ろで stream_app.py が HTTP を受け、回答を順に返す。
+  # ============================================================================
+  RagStreamBedrockPolicy:
+    Type: AWS::IAM::Policy
+    Condition: RagStreamingOn
+    Properties:
+      PolicyName: !Sub rag-stream-bedrock-${Environment}
+      Roles:
+        - !Ref RagLambdaRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          # RagLambdaRole の bedrock:InvokeModel と同じ対象・同じ条件で、ストリーミングの呼び出しだけを足す
+          - Effect: Allow
+            Action:
+              - bedrock:InvokeModelWithResponseStream
+            Resource: !If
+              - BedrockModelIdIsApplicationProfile
+              - !Ref BedrockModelId
+              - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+          - Effect: Allow
+            Action:
+              - bedrock:InvokeModelWithResponseStream
+            Resource: !If
+              - BedrockModelIdIsApplicationProfile
+              - 'arn:aws:bedrock:*::foundation-model/*'
+              - !Sub
+                - arn:aws:bedrock:*::foundation-model/${FoundationModelId}
+                - FoundationModelId: !Join
+                    - '.'
+                    - - !Select [1, !Split ['.', !Join ['', [!Ref BedrockModelId, '..']]]]
+                      - !Select [2, !Split ['.', !Join ['', [!Ref BedrockModelId, '..']]]]
+            Condition:
+              StringLike:
+                bedrock:InferenceProfileArn: !If
+                  - BedrockModelIdIsApplicationProfile
+                  - !Ref BedrockModelId
+                  - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+
+  RagStreamFunction:
+    Type: AWS::Serverless::Function
+    Condition: RagStreamingOn
+    DependsOn: RagStreamBedrockPolicy
+    Properties:
+      Tags:
+        gyoumu012Project: !Ref CostProjectName
+        gyoumu012Component: rag
+        gyoumu012Usage: !Ref CostUsage
+      FunctionName: !Sub rag-stream-${Environment}
+      CodeUri: ../../lambda/rag/rag-function/
+      # Lambda Web Adapter の zip 構成: ハンドラーは起動スクリプト
+      Handler: run.sh
+      Description: RAG query with response streaming (same pipeline as rag; Lambda Web Adapter)
+      Role: !GetAtt RagLambdaRole.Arn
+      Timeout: !Ref RagStreamLambdaTimeout
+      MemorySize: !Ref RagLambdaMemory
+      Layers:
+        - !Sub arn:aws:lambda:${AWS::Region}:753240598075:layer:LambdaAdapterLayerX86:${LambdaWebAdapterLayerVersion}
+      Environment:
+        Variables:
+          AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
+          AWS_LWA_INVOKE_MODE: response_stream
+          PORT: '8080'
+          RAG_STREAMING_AUDIENCE: !Ref RagStreamingAudience
+          # 見出しの生成は同期の rag に頼む（この関数は内部の呼び出しを受けられない）
+          SESSION_TITLE_FUNCTION_NAME: !Sub rag-${Environment}
+          KNOWLEDGE_BASE_ID: !Ref KnowledgeBaseId
+          RAG_LOGIC_VERSION: !Ref RagLogicVersion
+          LAW_KNOWLEDGE_BASE_ID: !Ref LawKnowledgeBaseId
+          LAW_RAG_ENABLED: !Ref LawRagEnabled
+          KNOWHOW_ENABLED: !If [KnowhowIndexDevEnabled, 'true', 'false']
+          # Keep the private location known even while disabled, so /rag/document
+          # never signs a URL for a previously configured admin index.
+          KNOWHOW_INDEX_BUCKET: !Ref KnowhowIndexBucket
+          KNOWHOW_INDEX_KEY: !Ref KnowhowIndexKey
+          KNOWHOW_CANONICAL_BUCKET: !If [KnowhowPublishedGuardEnabled, !Ref KnowhowCanonicalBucket, '']
+          KNOWHOW_AUDIENCES: !Ref KnowhowAudiences
+          ENVIRONMENT: !Ref Environment
+          ADMIN_GROUP_NAME: admin
+          LAW_DATA_BUCKET_NAME: !If [LawFullTextDevEnabled, !Ref LawDataBucketName, '']
+          LAW_DATA_BUCKET_OWNER: !If [LawFullTextDevEnabled, !Ref AWS::AccountId, '']
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_REQUEST_STYLE: !Ref BedrockRequestStyle
+          # 同期の生成の期限。ストリーミングでは使わない（流し始めた本文はやり直さない）が、
+          # rag と同じコードを同じ設定で動かすためにそろえる
+          GENERATION_DEADLINE_SECONDS: !Ref GenerationDeadlineSeconds
+          # 履歴一覧の見出し生成。既定は BEDROCK_MODEL_ID と同じモデル（追加の IAM 不要）
+          SESSION_TITLE_LLM: !Ref SessionTitleLlm
+          RAG_SEARCH_TYPE: !Ref RagSearchType
+          KB_PROFILE_JSON: !Ref KbProfileJson
+          MODEL_PROFILE_JSON: !Ref ModelProfileJson
+          RERANK_MODEL_ARN: !Ref RerankModelArn
+          RERANK_MAX_CANDIDATES: !Ref RerankMaxCandidates
+          QUERY_REWRITE_MODEL_ID: !Ref QueryRewriteModelId
+          GLOSSARY_BUCKET: !Ref GlossaryBucket
+          GLOSSARY_KEY: !Ref GlossaryKey
+          GLOSSARY_EXPAND_QUERY: !Ref GlossaryExpandQuery
+          GENERATION_THINKING: !Ref GenerationThinking
+          GENERATION_EFFORT: !Ref GenerationEffort
+          KB_SOURCE_BUCKET: !Ref KnowledgeBaseDataSourceBucket
+          KB_SOURCE_PREFIX: !Ref KnowledgeBaseSourcePrefix
+          CHATLOGS_TABLE:
+            Fn::ImportValue: !Sub ${ProjectName}-${Environment}-ChatLogsTableName
+          # 日別集計キー metricDayShard のシャード数（集計 Lambda と一致させる。変えたらバックフィルをやり直す）
+          CHATLOGS_METRIC_SHARDS: "10"
+          DOCUMENTS_BUCKET:
+            Fn::ImportValue: !Sub ${ProjectName}-${Environment}-DocumentsBucketName
+          PRESIGNED_URL_EXPIRES_IN: !Ref PresignedUrlExpiresIn
+          CITATION_URI_MODE: !Ref CitationUriMode
+      Events:
+        RagStreamApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref RagApi
+            Path: /rag/query/stream
+            # POST だけ。エッジ最適化型は、応答の遅い GET を裏で 3 回まで実行し直す（2026-11-20 実測）
+            Method: POST
+            ResponseTransferMode: RESPONSE_STREAM
+            # RagStreamLambdaTimeout（秒）と同じ値にする
+            TimeoutInMillis: 120000
 
   KnowhowRewriteLambdaRole:
     Type: AWS::IAM::Role

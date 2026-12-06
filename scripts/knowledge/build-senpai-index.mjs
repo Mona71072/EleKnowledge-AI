@@ -47,12 +47,19 @@ const KNOWHOW_ORIGINS = new Set(['editor', 'field_report']);
 // knowledge-research.mjs (tests/unit/test_knowhow_contract_sync.py).
 const SOURCE_REF_KEYS = new Set([
   'ref_type', 'list_item_id', 'onenote_id', 'source_id', 'document_number', 'kb_filename',
-  'kb_verify_status', 'page_role', 'law_id', 'law_title', 'locator', 'knowhow_id', 'origin',
+  'kb_verify_status', 'kb_resolved_at', 'page_role', 'law_id', 'law_title', 'locator', 'knowhow_id', 'origin',
 ]);
 // Editor-only annotations on source refs. They are dropped at build and never reach the index.
 const SOURCE_REF_ANNOTATION_KEYS = new Set([
   'note', 'law_rag_status', 'retrieval', 'summary_from_kb', 'record_id', 'kb_category',
 ]);
+const KB_RESOLVED_DATE = /^\d{4}-\d{2}-\d{2}$/u;
+
+function validCalendarDate(value) {
+  if (typeof value !== 'string' || !KB_RESOLVED_DATE.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
 // Free-text ref fields may contain "/" as ordinary notation (e.g. "D14 DCB/DOB").
 const SOURCE_REF_FREE_TEXT_KEYS = new Set(['law_title', 'locator']);
 // SYNC: must equal MODEL_SCOPE_KEYS in knowhow_retrieval.py and KNOWHOW_SCOPE_FIELDS in
@@ -247,13 +254,16 @@ function sourceRefs(metadata) {
     if (ref.ref_type === 'draft_record') continue;
     for (const key of Object.keys(ref)) if (!SOURCE_REF_KEYS.has(key) && !SOURCE_REF_ANNOTATION_KEYS.has(key)) fail('A source reference contains an unsupported field.');
     if (!SOURCE_REF_TYPES.has(ref.ref_type)) fail('A source reference type is unsupported.');
+    if (ref.ref_type === 'kb_document') {
+      if (ref.kb_resolved_at !== undefined && !validCalendarDate(ref.kb_resolved_at)) fail('A KB resolution date must be YYYY-MM-DD.');
+    }
     const identityField = SOURCE_ID_KEYS[ref.ref_type];
     const id = ref[identityField];
     if (id === undefined || id === null) fail('A source reference is missing its stable identity.');
     if ((ref.ref_type === 'knowhow') !== (ref.origin !== undefined)
       || (ref.origin !== undefined && !KNOWHOW_ORIGINS.has(ref.origin))) fail('A knowhow source reference needs origin editor or field_report.');
     const result = { ref_type: ref.ref_type };
-    for (const key of ['list_item_id', 'onenote_id', 'source_id', 'document_number', 'kb_filename', 'kb_verify_status', 'page_role', 'law_id', 'law_title', 'locator', 'knowhow_id', 'origin']) {
+    for (const key of ['list_item_id', 'onenote_id', 'source_id', 'document_number', 'kb_filename', 'kb_verify_status', 'kb_resolved_at', 'page_role', 'law_id', 'law_title', 'locator', 'knowhow_id', 'origin']) {
       const value = ref[key];
       if (value === undefined || value === null || value === '') continue;
       result[key] = safeScalar(value, 'Source reference field', { allowSlash: SOURCE_REF_FREE_TEXT_KEYS.has(key) });
@@ -452,6 +462,57 @@ export async function buildPublishedIndex({ snapshotDir, generatedAt = new Date(
     selected.push(indexCard({ parsed, metadata: parsed.metadata, sha256 }, today));
   }
   return assembleIndex(selected, generatedAt);
+}
+
+/** Report KB evidence that would block future publication; this never edits cards or gates legacy snapshots. */
+export function auditKbPublicationRefs(sourceRefs) {
+  const violations = [];
+  for (const [index, ref] of (Array.isArray(sourceRefs) ? sourceRefs : []).entries()) {
+    if (!ref || ref.ref_type !== 'kb_document') continue;
+    const status = ref.kb_verify_status;
+    const filename = ref.kb_filename ?? '';
+    let reason = '';
+    if (!['pending', 'catalog_matched', 'catalog_ambiguous', 'not_in_catalog', 'content_reviewed'].includes(status)) {
+      reason = 'status_outside_contract';
+    } else if (typeof filename !== 'string') {
+      reason = 'kb_filename_invalid';
+    } else if (['catalog_matched', 'content_reviewed'].includes(status) && !filename) {
+      reason = 'kb_filename_required';
+    } else if (status === 'not_in_catalog' && filename) {
+      reason = 'kb_filename_must_be_empty';
+    } else if (['pending', 'catalog_ambiguous'].includes(status)) {
+      reason = 'unresolved_kb_reference';
+    }
+    if (reason) violations.push({ referenceIndex: index, reason });
+  }
+  return violations;
+}
+
+/** Read a published snapshot and return a metadata-only violation report. */
+export async function auditPublishedKbReferences(snapshotDir) {
+  const { resolved } = await rootInfo(snapshotDir);
+  const listing = JSON.parse(await readFile(path.join(resolved, 'published.json'), 'utf8'));
+  exactKeys(listing, new Set(['schemaVersion', 'purpose', 'audiences', 'snapshotAt', 'entries']), 'Published listing');
+  if (listing.schemaVersion !== 1 || listing.purpose !== 'common-knowledge-published' || !Array.isArray(listing.entries)) {
+    fail('Published listing purpose or schema is invalid.');
+  }
+  const violations = [];
+  for (const entry of listing.entries) {
+    if (typeof entry?.knowledgeId !== 'string' || !PUBLISHED_ID.test(entry.knowledgeId)) continue;
+    try {
+      const relativePath = `cards/${entry.knowledgeId}.md`;
+      const absolutePath = await checkNoSymlinkPath(resolved, relativePath);
+      if ((await lstat(absolutePath)).size > MAX_SOURCE_BYTES) fail('A published card exceeds the 256 KiB limit.');
+      const markdown = await readFile(absolutePath, 'utf8');
+      const parsed = parseKnowledgeMarkdown(markdown);
+      for (const issue of auditKbPublicationRefs(parsed.metadata.source_refs)) {
+        violations.push({ knowledgeId: entry.knowledgeId, ...issue });
+      }
+    } catch {
+      violations.push({ knowledgeId: entry.knowledgeId, reason: 'published_card_unreadable' });
+    }
+  }
+  return { mode: 'report_only', count: violations.length, violations };
 }
 
 async function writePrivateOutput(root, filename, value) {
@@ -712,6 +773,11 @@ async function runCheck(args) {
 }
 
 async function main(args) {
+  if (args[0] === 'audit-published-kb-refs' && args.length === 2) {
+    const result = await auditPublishedKbReferences(args[1]);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
   if (args[0] === 'check') {
     await runCheck(args.slice(1));
     return;
@@ -742,7 +808,7 @@ async function main(args) {
     process.stdout.write(`Index built from published versions: ${index.cards.length} cards; index ${index.indexVersion}. No upload was performed.\n`);
     return;
   }
-  fail('Usage: build-senpai-index.mjs inventory <root> | build <root> <manifest.json> | build-published <root> <snapshotDir> | ledger <root> | check <root> [--eval-index <path>] [--json] [--no-ledger]');
+  fail('Usage: build-senpai-index.mjs inventory <root> | build <root> <manifest.json> | build-published <root> <snapshotDir> | audit-published-kb-refs <snapshotDir> | ledger <root> | check <root> [--eval-index <path>] [--json] [--no-ledger]');
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
