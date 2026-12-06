@@ -30,7 +30,15 @@ MONITORING = "infrastructure/sam/monitoring-template.yaml"
 API_TYPES = ("AWS::Serverless::Api", "AWS::ApiGateway::RestApi")
 
 # 5XX のアラームを意図して置かない API: {(テンプレートのファイル名, 論理 ID): 理由}
-NO_5XX_ALARM_ALLOWED = {}
+NO_5XX_ALARM_ALLOWED = {
+    # じっくり調べるの API は、5XX の P1 のアラームを調査のスタック自身に持つ（監視テンプレートではなく）。
+    # API の名前が StackSuffix で変わり（itai のスタックと dev）、共有 dev には調査のスタックがまだ無い。
+    # 監視テンプレートに置くと、値の入らない時系列を見るアラームが共有 dev にできる
+    ("research-template.yaml", "ResearchApi"): (
+        "5XX の P1 のアラームは調査のスタック自身にある（research-template.yaml の ResearchApi5xxAlarm。"
+        "形は tests/unit/test_rag_research_sam.py が確かめる）"
+    ),
+}
 # WAF の関連付けを意図して置かない API: {(テンプレートのファイル名, 論理 ID): 理由}
 NO_WAF_ALLOWED = {}
 

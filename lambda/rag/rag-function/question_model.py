@@ -81,5 +81,18 @@ def model_from_question(question):
     return models[0] if len(models) == 1 else None
 
 
+def missing_model_names(question) -> list:
+    """質問に別名だけで出てくる機種の正式名（機種キー）を、出てきた順に返す（2026-11-13 itai 決定）。
+
+    「リンクスの〜」なら ["AXIEZ-LINKs"]。正式名がすでに書かれていれば足さない。
+    検索語に足して、キーワード検索でも正式名の資料に当たるようにする。2 機種以上でも全部返す
+    （絞り込みとは別。比較の質問でも両方の資料に当たるようにする）。
+    """
+    if not isinstance(question, str) or not question:
+        return []
+    text = _normalize(question[:MAX_QUESTION_CHARS])
+    return [model for model in mentioned_models(question) if _normalize(model) not in text]
+
+
 def notice(model: str) -> str:
     return f'※質問の文言から機種を {model} と判断して絞り込みました（画面の「機種」で変更できます）。'

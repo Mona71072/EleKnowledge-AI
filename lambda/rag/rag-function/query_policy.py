@@ -178,8 +178,8 @@ def build_clarify_content(questions: list) -> str:
 
 def build_not_found_content(filters: dict = None) -> str:
     text = (
-        "条件に合う頁が十分に見つかりませんでした。\n"
-        "機種・症状・対象部位を具体化して再検索してください。\n"
+        "条件に合う資料が十分に見つかりませんでした。\n"
+        "言い方を変えるか、資料の名前・機種・作業の場面などの手がかりを足して、もう一度質問してください。\n"
         "（見当違いの回答で埋めないため、ここでは断定しません）"
     )
     if query_filters_have_category(filters):

@@ -168,17 +168,16 @@ def test_sink_closes_quietly_when_the_client_is_gone(events_module):
 
 def test_pages_events_in_order_and_deltas_equal_content(rag_app, monkeypatch, handler_env):
     _pages(monkeypatch, rag_app)
-    sink, response, body = _stream(rag_app)
+    sink, response, body = _stream(rag_app, omitNotices=True)
     assert response['statusCode'] == 200
-    # 最初の delta は冒頭の注記（機種未指定）。続けて本文の 3 つ
     assert sink.names() == ['stage', 'context', 'stage', 'stage', 'sources', 'stage',
-                            'delta', 'delta', 'delta', 'delta']
+                            'delta', 'delta', 'delta']
     stages = [data for name, data in sink.events if name == 'stage']
     assert stages[0]['key'] == 'accepted' and stages[0]['sessionId'] == body['sessionId']
     assert stages[1] == {'key': 'search', 'state': 'start'}
     assert stages[2] == {'key': 'search', 'state': 'done', 'count': 1}
     assert stages[3] == {'key': 'answer', 'state': 'start'}
-    assert sink.text() == body['content'] == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n' + ''.join(PARTS)
+    assert sink.text() == body['content'] == ''.join(PARTS)
     # 保存される本文も同じ
     assert handler_env[-1]['content'] == body['content']
 
@@ -191,13 +190,14 @@ def test_sources_event_matches_the_final_response(rag_app, monkeypatch, handler_
     assert sources['citations'] == body['citations']
     assert json.loads(json.dumps(sources['sourceDocuments'], default=float)) == body['sourceDocuments']
     assert len(body['sourceDocuments']) == 1
+    assert sources['assumptions'] == body['assumptions']
     # 資料の一覧は、回答の続きより前
     assert sink.names().index('sources') < sink.names().index('delta')
 
 
 def test_notice_is_sent_as_the_first_delta(rag_app, monkeypatch, handler_env):
     _pages(monkeypatch, rag_app)
-    sink, _, body = _stream(rag_app)  # 機種未指定
+    sink, _, body = _stream(rag_app)  # 機種未指定・omitNotices なし
     deltas = [data for name, data in sink.events if name == 'delta']
     # 注記（kind 付き）→ 生成本文（kind 無し）の順
     assert deltas[0] == {'text': rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n', 'kind': 'notice'}
@@ -206,14 +206,13 @@ def test_notice_is_sent_as_the_first_delta(rag_app, monkeypatch, handler_env):
     assert body['content'] == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n' + ''.join(PARTS)
 
 
-def test_context_has_no_model_because_reading_it_is_for_senpai_chat_only(rag_app, monkeypatch, handler_env):
-    # develop では、質問から機種を読むのは先輩チャットだけ（ストリーミングは先輩チャットを断る）。
-    # context の形は先に決めておき、通常チャットで読むようになったらここへ値が入る。
+def test_context_carries_the_model_read_from_the_question(rag_app, monkeypatch, handler_env):
     monkeypatch.setattr(rag_app.question_model, 'model_from_question', lambda query: 'AXIEZ-LINKs')
     _pages(monkeypatch, rag_app)
     sink, _, body = _stream(rag_app)
-    assert dict(sink.events)['context'] == {'modelFromQuestion': None}
+    assert dict(sink.events)['context'] == {'modelFromQuestion': 'AXIEZ-LINKs'}
     assert sink.text() == body['content']
+    assert body['content'].startswith(rag_app.question_model.notice('AXIEZ-LINKs'))
 
 
 def test_only_the_stream_passes_on_text(rag_app, monkeypatch, handler_env):

@@ -43,6 +43,7 @@ import {
 } from '@/lib/chat-failures';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
+import { RESEARCH_MODE_SETTING, isResearchAllowedNow, useResearchAllowed } from '@/hooks/useResearchAllowed';
 import { useRagStream, type SessionLoadResult } from '@/hooks/useRagStream';
 import { useProductWish } from '@/hooks/useProductWish';
 
@@ -50,12 +51,6 @@ interface ToastState {
   message: string;
   variant: 'success' | 'error' | 'info';
 }
-
-const RESEARCH_MODE_SETTING = ['off', 'beta', 'on'].includes(
-  process.env.NEXT_PUBLIC_RESEARCH_MODE || 'off',
-)
-  ? process.env.NEXT_PUBLIC_RESEARCH_MODE || 'off'
-  : 'off';
 
 // 回答を先に出し、百分率と弱い候補の旧表記を出さない表示（完成イメージの段階 1b）。既定はオフ
 const ANSWER_FIRST = isAnswerFirstEnabled(process.env.NEXT_PUBLIC_ANSWER_FIRST);
@@ -122,7 +117,8 @@ export default function ChatPage() {
     setWishText, handleSubmitWish, openWishModal, closeWishModal,
   } = useProductWish(currentSession, () => setToast({ message: '要望を送信しました。ありがとうございます。', variant: 'success' }));
   const isLawMode = ragMode === 'law';
-  const researchModeAvailable = !isLawMode && RESEARCH_MODE_SETTING !== 'off';
+  // 管理者にだけ出す（調査 API は管理者以外に 403 を返す。使えない人に選択肢を見せない）
+  const researchModeAvailable = useResearchAllowed() && !isLawMode;
   const searchWait = useSearchWaitNotice({ loading, isLawMode, isResearch: answerMode === 'research' && researchModeAvailable });
   const researchIsRunning = researchJob?.status === 'queued' || researchJob?.status === 'running';
   // 表示中の告知（障害中・復旧・メンテナンスなど、チャット画面の帯に出すもの）
@@ -273,7 +269,7 @@ export default function ChatPage() {
   }, []);
 
   const resumeResearchJob = async (sessionId: string) => {
-    if (RESEARCH_MODE_SETTING === 'off') return;
+    if (!(await isResearchAllowedNow())) return;
     try {
       const token = await getAuthToken();
       if (!token) return;
@@ -354,7 +350,7 @@ export default function ChatPage() {
     }
     // 先輩チャットの「じっくり調べるで確かめる」(?research=1&q=...)。選んだ状態で開くだけで、送信は利用者が行う。
     if (params.get('research') === '1' && initialMode !== 'law' && RESEARCH_MODE_SETTING !== 'off') {
-      setAnswerMode('research');
+      void isResearchAllowedNow().then((allowed) => { if (allowed) setAnswerMode('research'); });
       dirty = true;
     }
     if (sessionId) {
