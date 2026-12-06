@@ -11,6 +11,7 @@
 import hashlib
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -37,6 +38,11 @@ _STAGE_BY_OPERATION = {
     'GetItem': 'history',
     'GetObject': 'document',
 }
+
+# 画面が送信ごとに作る ID（clientRequestId）の形。UUID に限る。app.RAG_CLIENT_REQUEST_ID_PATTERN の正本。
+# ログ行には、この形を通った値だけを出す（検証していない利用者の値をログに出さない）。
+CLIENT_REQUEST_ID_PATTERN = re.compile(
+    r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
 
 GENERIC_500_MESSAGE = '処理に失敗しました。時間をおいて再度お試しください。'
 
@@ -69,18 +75,37 @@ def route_of(event) -> str:
     return context.get('resourcePath') or (event or {}).get('resource') or ''
 
 
-def request_mode_of(event) -> str:
-    """rag_request 行の mode。law だけ区別し、それ以外は normal に丸める（利用者の値はそのまま出さない）。
-
-    law（法令モード）と通常検索の not_found を CloudWatch 側で分けるための項目。
-    """
+def _request_body(event):
+    """要求の本文（JSON のオブジェクト）。読めなければ None。"""
     raw = (event or {}).get('body')
     try:
         body = json.loads(raw) if isinstance(raw, str) else raw
     except (TypeError, ValueError):
         body = None
-    mode = body.get('mode') if isinstance(body, dict) else None
+    return body if isinstance(body, dict) else None
+
+
+def request_mode_of(event) -> str:
+    """rag_request 行の mode。law だけ区別し、それ以外は normal に丸める（利用者の値はそのまま出さない）。
+
+    law（法令モード）と通常検索の not_found を CloudWatch 側で分けるための項目。
+    """
+    body = _request_body(event)
+    mode = body.get('mode') if body is not None else None
     return 'law' if mode == 'law' else 'normal'
+
+
+def request_client_request_id_of(event):
+    """rag_request 行の clientRequestId。UUID の形を通った値だけを返し、それ以外・省略は None。
+
+    画面の計測（rag_client_timing。チャット API が出す）とこの行を突き合わせるための項目。
+    形を検証していない値はログに出さない。
+    """
+    body = _request_body(event)
+    value = body.get('clientRequestId') if body is not None else None
+    if isinstance(value, str) and CLIENT_REQUEST_ID_PATTERN.fullmatch(value):
+        return value
+    return None
 
 
 def elapsed_ms(started_at: float) -> int:
@@ -140,7 +165,8 @@ def _emit(payload: dict) -> None:
 def log_request(event, response: dict, started_at: float, extra: dict = None) -> None:
     """成功・失敗を問わず 1 リクエスト 1 行。本文は出さず、件数と ID だけ。
 
-    extra はストリーミングの入口が足す項目（streamed・firstEventMs・firstDeltaMs）。
+    extra はストリーミングの入口が足す項目（streamed・firstEventMs・firstDeltaMs・firstAnswerDeltaMs）。
+    clientRequestId は同期・ストリーミングの両方に付く（UUID の形のときだけ値、ほかは None）。
     """
     try:
         status = int((response or {}).get('statusCode') or 0)
@@ -158,6 +184,7 @@ def log_request(event, response: dict, started_at: float, extra: dict = None) ->
                             status_code=status, started_at=started_at),
             'responseType': body.get('responseType'),
             'mode': request_mode_of(event),
+            'clientRequestId': request_client_request_id_of(event),
             'pageCandidates': len(body.get('pageCandidates') or []),
             'sourceDocuments': len(body.get('sourceDocuments') or []),
             'priorityExpanded': body.get('priorityExpanded'),
