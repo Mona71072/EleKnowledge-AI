@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -594,16 +595,23 @@ def test_clarify_retry_with_the_same_client_request_id_returns_the_first_result(
             _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
         second = research_api._handle_post(
             _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
-        # 会話を消した後の再送では、聞き返しの本文を返さない
+        # 会話を消した後の再送では、聞き返しの本文を返さない（行が無い・TTL 切れ・他人の行も同じ）
         chatlogs.get_item.return_value = {"Item": {"messageId": "m2", "userId": "user-1", "deleted": True}}
         after_delete = research_api._handle_post(
             _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+        gone = []
+        for row in ({}, {"Item": {"messageId": "m2", "userId": "user-1", "ttl": int(time.time())}},
+                    {"Item": {"messageId": "m2", "userId": "user-2", "ttl": 4102444800}}):
+            chatlogs.get_item.return_value = row
+            gone.append(research_api._handle_post(
+                _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock()))
 
     assert first["statusCode"] == 200 and second["statusCode"] == 200
     assert json.loads(second["body"]) == json.loads(first["body"])
     assert json.loads(first["body"])["sessionId"] == "session-1"
     assert chatlogs.get_item.call_args.kwargs["Key"] == {"sessionId": "session-1", "messageId": "m2"}
     assert after_delete["statusCode"] == 404 and "教えてください" not in after_delete["body"]
+    assert all(r["statusCode"] == 404 and "教えてください" not in r["body"] for r in gone)
     assert len(saved) == 2
     reserve.assert_not_called()
 
@@ -681,14 +689,21 @@ def test_failure_and_refund_do_not_depend_on_the_next_jobs_lock(fail, extra):
 ])
 def test_failure_is_kept_when_the_lock_release_is_throttled(fail, extra, capsys):
     """失敗の確定と返金が済んだ後、ロックの解除だけが失敗しても例外にしない（ロックは期限で上書きされる）。"""
-    client = Mock()
-    client.delete_item.side_effect = ClientError(
-        {"Error": {"Code": "ProvisionedThroughputExceededException"}}, "DeleteItem")
-    getattr(research_job_store, fail)(
-        client, table_name="research-jobs", user_id="user-1", job_id="job-a",
-        now=datetime(2026, 11, 4, 1, 0, tzinfo=timezone.utc), error_code="Timeout", **extra,
-    )
+    from botocore.exceptions import ReadTimeoutError
 
-    client.transact_write_items.assert_called_once()
-    client.delete_item.assert_called_once()
-    assert "active_lock_release_failed error_code=ProvisionedThroughputExceededException" in capsys.readouterr().out
+    for error, code in (
+        (ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "DeleteItem"),
+         "ProvisionedThroughputExceededException"),
+        (ReadTimeoutError(endpoint_url="https://dynamodb.example"), "ReadTimeoutError"),
+    ):
+        client = Mock()
+        client.delete_item.side_effect = error
+        getattr(research_job_store, fail)(
+            client, table_name="research-jobs", user_id="user-1", job_id="job-a",
+            now=datetime(2026, 11, 4, 1, 0, tzinfo=timezone.utc), error_code="Timeout", **extra,
+        )
+
+        client.transact_write_items.assert_called_once()
+        client.delete_item.assert_called_once()
+        logged = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+        assert logged == {"event": "research_active_lock_release_failed", "errorCode": code}

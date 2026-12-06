@@ -1,12 +1,13 @@
 """Atomic persistence operations for long-running research jobs."""
 
+import json
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from boto3.dynamodb.types import TypeSerializer
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 
 SUCCESS_QUOTA_LIMIT = 10
@@ -354,12 +355,19 @@ def reserve_research_job(client, **reservation: Any) -> None:
     )
 
 
+def _log_lock_release_failure(error_code: str) -> None:
+    # SECURITY: 利用者の ID やキーは出さない（種類だけ）
+    print(json.dumps({"event": "research_active_lock_release_failed", "errorCode": error_code},
+                     separators=(",", ":")))
+
+
 def release_active_lock(client, *, table_name: str, user_id: str, job_id: str) -> None:
     """このジョブが持つ ACTIVE のロックだけを消す。後続のジョブのロックなら何もしない。
 
     失敗の確定と返金は、ロックの持ち主に依存させない（時間切れの後に次のジョブがロックを取っていても成り立つ）。
-    ここで消せなくても、ロックは expiresAt を過ぎれば次の予約で上書きされる。消せなかった時（スロットリングなど）も
-    例外にしない（失敗の確定と返金は済んでいるので、呼び出し側の応答を 500 にしない）。
+    ここで消せなくても、ロックは expiresAt を過ぎれば次の予約で上書きされる。消せなかった時（スロットリング・
+    通信の時間切れなど）も例外にしない（失敗の確定と返金は済んでいるので、呼び出し側の応答を 500 にしない）。
+    その間（最長でロックの期限まで）、同じ利用者の次の調査は 409 ResearchAlreadyRunning になる。
     """
     try:
         client.delete_item(
@@ -371,7 +379,9 @@ def release_active_lock(client, *, table_name: str, user_id: str, job_id: str) -
     except ClientError as error:
         code = error.response.get("Error", {}).get("Code")
         if code != "ConditionalCheckFailedException":
-            print(f"[research] active_lock_release_failed error_code={code}")
+            _log_lock_release_failure(code)
+    except BotoCoreError as error:  # 通信の時間切れなど（ClientError ではない）
+        _log_lock_release_failure(type(error).__name__)
 
 
 def fail_queued_research_job(client, **failure: Any) -> None:
