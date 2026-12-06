@@ -160,11 +160,21 @@ def _accepted_existing_job(table, job_id: str, user_id: str, headers: dict):
     return _response(202, payload, headers)
 
 
+def _replay_request(table, record: dict, user_id: str, headers: dict):
+    """受付済みの clientRequestId への再送。ジョブならその状態、聞き返しなら最初の結果を返す。"""
+    if record.get("jobId"):
+        return _accepted_existing_job(table, record["jobId"], user_id, headers)
+    if isinstance(record.get("clarify"), str):
+        return _response(200, json.loads(record["clarify"]), headers)
+    # 同じ要求の聞き返しをまだ保存している途中。送り直してもらう
+    return _error(503, "ResearchUnavailable", headers)
+
+
 def classify_reservation_conflict(table, user_id: str, client_request_id: str, now: datetime, headers: dict):
     """Recover a useful idempotency/quota/concurrency response without cancellation details."""
     existing = _get_request_record(table, user_id, client_request_id)
     if existing:
-        return _accepted_existing_job(table, existing["jobId"], user_id, headers)
+        return _replay_request(table, existing, user_id, headers)
 
     active = table.get_item(
         Key={"pk": f"ACTIVE#{user_id}"}, ConsistentRead=True
@@ -292,7 +302,7 @@ def _handle_post(event, headers, user_id: str, jobs_table, dynamodb_client):
     client_request_id = request["clientRequestId"]
     existing = _get_request_record(jobs_table, user_id, client_request_id)
     if existing:
-        return _accepted_existing_job(jobs_table, existing["jobId"], user_id, headers)
+        return _replay_request(jobs_table, existing, user_id, headers)
 
     session_id = request.get("sessionId") or rag_app.generate_session_id()
     if request.get("sessionId"):
@@ -311,23 +321,50 @@ def _handle_post(event, headers, user_id: str, jobs_table, dynamodb_client):
         request["query"], request.get("filters"), chat_history
     )
     if should_clarify:
-        content = rag_app.build_clarify_content(questions)
-        title = rag_app._fallback_session_title(request["query"]) if not chat_history else None
-        user_message_id = rag_app.save_message_to_dynamodb(
-            session_id=session_id, user_id=user_id, role="user",
-            content=request["query"], session_title=title, query_filters=request.get("filters", {}),
-        )
-        ai_message_id = rag_app.save_message_to_dynamodb(
-            session_id=session_id, user_id=user_id, role="assistant",
-            content=content, response_type="clarify", clarify_questions=questions,
-            query_filters=request.get("filters", {}),
-        )
-        return _response(200, {
-            "sessionId": session_id, "userMessageId": user_message_id,
-            "aiMessageId": ai_message_id, "responseType": "clarify",
-            "clarifyQuestions": questions, "content": content,
-            "modelFromQuestion": model_from_question,
-        }, headers)
+        # 聞き返しでも clientRequestId を先に押さえ、再送では会話を作り直さず最初の結果を返す
+        request_key = {"pk": f"REQ#{user_id}#{client_request_id}"}
+        try:
+            jobs_table.put_item(
+                Item={**request_key, "kind": "clarify",
+                      "ttl": int(time.time()) + research_job_store.REQUEST_TTL_SECONDS},
+                ConditionExpression="attribute_not_exists(pk)",
+            )
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+                raise
+            return _replay_request(
+                jobs_table, _get_request_record(jobs_table, user_id, client_request_id) or {}, user_id, headers)
+        try:
+            content = rag_app.build_clarify_content(questions)
+            title = rag_app._fallback_session_title(request["query"]) if not chat_history else None
+            user_message_id = rag_app.save_message_to_dynamodb(
+                session_id=session_id, user_id=user_id, role="user",
+                content=request["query"], session_title=title, query_filters=request.get("filters", {}),
+            )
+            ai_message_id = rag_app.save_message_to_dynamodb(
+                session_id=session_id, user_id=user_id, role="assistant",
+                content=content, response_type="clarify", clarify_questions=questions,
+                query_filters=request.get("filters", {}),
+            )
+            payload = {
+                "sessionId": session_id, "userMessageId": user_message_id,
+                "aiMessageId": ai_message_id, "responseType": "clarify",
+                "clarifyQuestions": questions, "content": content,
+                "modelFromQuestion": model_from_question,
+            }
+            jobs_table.update_item(
+                Key=request_key, UpdateExpression="SET #clarify = :clarify",
+                ExpressionAttributeNames={"#clarify": "clarify"},
+                ExpressionAttributeValues={":clarify": json.dumps(payload, ensure_ascii=False)},
+            )
+        except Exception:
+            # 保存できなかった要求は、同じ clientRequestId の再送で作り直せるよう押さえを外す
+            try:
+                jobs_table.delete_item(Key=request_key)
+            except ClientError as cleanup_error:
+                print(f"[research] clarify_request_cleanup_failed error_type={type(cleanup_error).__name__}")
+            raise
+        return _response(200, payload, headers)
 
     job_id = str(uuid.uuid4())
     user_message_id = rag_app.generate_message_id()
@@ -357,7 +394,7 @@ def _handle_post(event, headers, user_id: str, jobs_table, dynamodb_client):
         if len(reason_codes) > 3 and reason_codes[3] == "ConditionalCheckFailed":
             duplicate = _get_request_record(jobs_table, user_id, client_request_id)
             if duplicate:
-                return _accepted_existing_job(jobs_table, duplicate["jobId"], user_id, headers)
+                return _replay_request(jobs_table, duplicate, user_id, headers)
         quota = get_daily_quota(jobs_table, user_id, now)
         if reason_codes and reason_codes[0] == "ConditionalCheckFailed":
             return _error(409, "ResearchAlreadyRunning", headers)

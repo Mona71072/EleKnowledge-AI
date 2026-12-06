@@ -526,3 +526,98 @@ def test_post_rejects_a_session_of_another_mode_before_saving(stored_mode, statu
     assert json.loads(result["body"])["error"] == error
     assert saved == []
     reserve.assert_not_called()
+
+
+class _FakeJobsTable:
+    """research-jobs の GetItem・条件付き PutItem・UpdateItem・DeleteItem だけを真似る。"""
+
+    name = "research-jobs-test"
+
+    def __init__(self):
+        self.items = {}
+
+    def get_item(self, Key, ConsistentRead=False):
+        item = self.items.get(Key["pk"])
+        return {"Item": dict(item)} if item else {}
+
+    def put_item(self, Item, ConditionExpression=None):
+        if ConditionExpression == "attribute_not_exists(pk)" and Item["pk"] in self.items:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+        self.items[Item["pk"]] = dict(Item)
+
+    def update_item(self, Key, UpdateExpression, ExpressionAttributeNames, ExpressionAttributeValues):
+        assert UpdateExpression == "SET #clarify = :clarify"
+        self.items[Key["pk"]][ExpressionAttributeNames["#clarify"]] = ExpressionAttributeValues[":clarify"]
+
+    def delete_item(self, Key):
+        self.items.pop(Key["pk"], None)
+
+
+@patch.dict("os.environ", {
+    "RESEARCH_MODE_ENABLED": "beta",
+    "RESEARCH_JOBS_TABLE": "research-jobs-test",
+    "CHATLOGS_TABLE": "chatlogs-test",
+    "RESEARCH_WORKER_FUNCTION": "rag-research-worker-dev",
+}, clear=False)
+def test_clarify_retry_with_the_same_client_request_id_returns_the_first_result():
+    """指摘 5: 聞き返しでも clientRequestId を記録し、再送では会話を作り直さず最初の結果を返す。"""
+    saved = []
+    session_ids = iter(["session-1", "session-2"])
+    message_ids = iter(["m1", "m2", "m3", "m4"])
+
+    def save(**kwargs):
+        saved.append(kwargs)
+        return next(message_ids)
+
+    fake_app = SimpleNamespace(
+        generate_session_id=lambda: next(session_ids),
+        generate_message_id=lambda: "unused",
+        owns_session=lambda *args, **kwargs: True,
+        get_chat_history=lambda *args, **kwargs: [],
+        needs_clarify=lambda *args, **kwargs: (True, ["機種は？"]),
+        build_clarify_content=lambda questions: "教えてください",
+        _fallback_session_title=lambda query: query[:50],
+        save_message_to_dynamodb=save,
+    )
+    jobs_table = _FakeJobsTable()
+    body = {"query": "異音がする", "clientRequestId": "550e8400-e29b-41d4-a716-446655440000"}
+    with (
+        patch.object(research_api, "_load_rag_app", return_value=fake_app),
+        patch.object(research_api.research_job_store, "reserve_research_job") as reserve,
+    ):
+        first = research_api._handle_post(
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+        second = research_api._handle_post(
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+
+    assert first["statusCode"] == 200 and second["statusCode"] == 200
+    assert json.loads(second["body"]) == json.loads(first["body"])
+    assert json.loads(first["body"])["sessionId"] == "session-1"
+    assert len(saved) == 2
+    reserve.assert_not_called()
+
+
+@patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta", "RESEARCH_JOBS_TABLE": "research-jobs-test",
+                           "CHATLOGS_TABLE": "chatlogs-test"}, clear=False)
+def test_clarify_save_failure_releases_the_request_id():
+    """指摘 5: 聞き返しの保存に失敗したら、記録した clientRequestId を消して再送で作り直せるようにする。"""
+    def save(**kwargs):
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "PutItem")
+
+    fake_app = SimpleNamespace(
+        generate_session_id=lambda: "session-1",
+        owns_session=lambda *args, **kwargs: True,
+        get_chat_history=lambda *args, **kwargs: [],
+        needs_clarify=lambda *args, **kwargs: (True, ["機種は？"]),
+        build_clarify_content=lambda questions: "教えてください",
+        _fallback_session_title=lambda query: query[:50],
+        save_message_to_dynamodb=save,
+    )
+    jobs_table = _FakeJobsTable()
+    body = {"query": "異音がする", "clientRequestId": "550e8400-e29b-41d4-a716-446655440000"}
+    with patch.object(research_api, "_load_rag_app", return_value=fake_app):
+        with pytest.raises(ClientError):
+            research_api._handle_post(
+                _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+
+    assert jobs_table.items == {}
