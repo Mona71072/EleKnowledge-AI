@@ -18,6 +18,7 @@ import {
   showsCandidateList,
 } from '@/lib/answer-evidence.mjs';
 import { documentHref, documentHrefWithPage } from '@/lib/documents';
+import { safeExternalHref } from '@/lib/safe-external-href.mjs';
 import { linkCitedNames, numberCitedNames } from '@/lib/citation-links.mjs';
 import { listedSourceDocuments } from '@/lib/research-sources.mjs';
 import { formatResearchAnswer } from '@/lib/research-answer-format.mjs';
@@ -130,7 +131,7 @@ export function ChatMessageBubble({
   const targetDocs = message.role === 'assistant' ? getUniqueDocs(message.sourceDocuments) : [];
   const citationTargets = targetDocs.map((doc) => {
     const ctx = { sessionId: currentSession, messageId: message.id };
-    if (doc.lawCitation) return { names: [doc.documentName, doc.title], href: doc.lawCitation.sourceUrl };
+    if (doc.lawCitation) return { names: [doc.documentName, doc.title], href: safeExternalHref(doc.lawCitation.sourceUrl) };
     // 本文にページが書かれていなくても、分かるときは該当ページを開く（回答を先に出す表示のとき）
     const page = answerFirst ? pageForDocument(doc, message.pageCandidates) : undefined;
     return {
@@ -420,7 +421,7 @@ export function ChatMessageBubble({
                             isOpen={citationsOpen}
                             onToggle={onToggleCitations}
                             hrefFor={(doc, page) => {
-                              if (doc.lawCitation) return doc.lawCitation.sourceUrl;
+                              if (doc.lawCitation) return safeExternalHref(doc.lawCitation.sourceUrl);
                               const ctx = { sessionId: currentSession, messageId: message.id };
                               const target = page ?? doc.pageNumber;
                               return answerFirst && typeof target === 'number'
@@ -471,7 +472,8 @@ export function ChatMessageBubble({
 /**
  * 回答を待っている間の「考え中...」の表示。オンのときは回答のカードと同じ白のカード（ds- の色）にする。
  */
-export function ChatTypingIndicator({ answerFirst }: { answerFirst: boolean }) {
+export function ChatTypingIndicator({ answerFirst, notice = '' }: { answerFirst: boolean; notice?: string }) {
+  // notice: 時間がかかっているときだけ添える検索の待ちの案内（いつ出すかは page.tsx が決める）
   const dotClass = answerFirst ? 'w-2.5 h-2.5 bg-ds-primary rounded-full animate-bounce' : 'w-2.5 h-2.5 bg-blue-500 rounded-full animate-bounce';
   return (
                   <div className="flex justify-start animate-fade-in">
@@ -489,6 +491,9 @@ export function ChatTypingIndicator({ answerFirst }: { answerFirst: boolean }) {
                         </div>
                         <span className={answerFirst ? 'text-sm text-ds-sub ml-2' : 'text-sm text-gray-500 ml-2'}>考え中...</span>
                       </div>
+                      <p role="status" aria-live="polite" className={answerFirst ? 'mt-2 text-xs text-ds-sub empty:hidden' : 'mt-2 text-xs text-gray-500 empty:hidden'}>
+                        {notice}
+                      </p>
                     </div>
                   </div>
   );

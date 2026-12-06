@@ -90,6 +90,8 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
     const row = (doc: SourceDocumentItem, key: string) => {
       const pages = doc.lawCitation ? [] : doc.pages ?? (typeof doc.pageNumber === 'number' ? [doc.pageNumber] : []);
       const coverage = lawCoverageNote(doc);
+      // 開ける URL が無い資料（sourceUri が無い、検証で落ちた）は、リンクの見た目にしない。名前とページは文字で出す
+      const nameHref = hrefFor(doc, pages[0]);
       return (
         <div
           key={key}
@@ -100,14 +102,18 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
           ) : null}
           {/* 技術資料には印を付けない（種類は行の右の資料の種類で分かる）。法令だけ印で区別する */}
           {doc.lawCitation ? <Tag tone="law">法令</Tag> : null}
-          <a
-            href={hrefFor(doc, pages[0])}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-w-[10rem] flex-1 break-words py-0.5 font-medium text-ds-primary hover:underline"
-          >
-            {sourceDocumentLabel(doc)}
-          </a>
+          {nameHref ? (
+            <a
+              href={nameHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-w-[10rem] flex-1 break-words py-0.5 font-medium text-ds-primary hover:underline"
+            >
+              {sourceDocumentLabel(doc)}
+            </a>
+          ) : (
+            <span className="min-w-[10rem] flex-1 break-words py-0.5 font-medium">{sourceDocumentLabel(doc)}</span>
+          )}
           {doc.lawCitation ? (
             <span className="whitespace-nowrap text-xs text-ds-sub">施行 {doc.lawCitation.effectiveDate}</span>
           ) : primaryCategory(doc.category) ? (
@@ -116,18 +122,25 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
           {coverage ? (
             <span className="whitespace-nowrap text-xs text-ds-sub" title={coverage.title}>{coverage.label}</span>
           ) : null}
-          {pages.map((page) => (
-            <a
-              key={page}
-              href={hrefFor(doc, page)}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`${sourceDocumentLabel(doc)} の ${page} ページを開く`}
-              className="inline-flex min-h-7 items-center whitespace-nowrap rounded-lg border border-ds-line px-2 text-xs text-ds-primary hover:bg-ds-primary-soft"
-            >
-              p.{page}
-            </a>
-          ))}
+          {pages.map((page) => {
+            const pageHref = hrefFor(doc, page);
+            return pageHref ? (
+              <a
+                key={page}
+                href={pageHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`${sourceDocumentLabel(doc)} の ${page} ページを開く`}
+                className="inline-flex min-h-7 items-center whitespace-nowrap rounded-lg border border-ds-line px-2 text-xs text-ds-primary hover:bg-ds-primary-soft"
+              >
+                p.{page}
+              </a>
+            ) : (
+              <span key={page} className="inline-flex min-h-7 items-center whitespace-nowrap px-2 text-xs text-ds-sub">
+                p.{page}
+              </span>
+            );
+          })}
         </div>
       );
     };
@@ -160,15 +173,10 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
   const legacyRow = (doc: SourceDocumentItem, key: string) => {
     const badge = relevanceBadge(doc.relevance, false);
     const coverage = lawCoverageNote(doc);
-    return (
-      <a
-        key={key}
-        href={hrefFor(doc)}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="flex items-center gap-2 text-sm text-blue-600 hover:text-blue-700 hover:underline transition-all duration-200 p-1.5 rounded-lg hover:bg-blue-50 group"
-      >
-        <DocIcon className="w-4 h-4 flex-shrink-0 group-hover:scale-110 transition-transform" />
+    const href = hrefFor(doc);
+    const content = (
+      <>
+        <DocIcon className={`w-4 h-4 flex-shrink-0 ${href ? 'group-hover:scale-110 transition-transform' : ''}`} />
         <span className="truncate flex-1">{sourceDocumentLabel(doc)}</span>
         {doc.lawCitation && (
           <span className="shrink-0 text-[11px] text-gray-500">施行 {doc.lawCitation.effectiveDate}</span>
@@ -177,6 +185,25 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
           <span className="shrink-0 text-[11px] text-gray-500" title={coverage.title}>{coverage.label}</span>
         )}
         {badge && <span className="text-gray-500 text-xs bg-gray-100 px-2 py-0.5 rounded-full">{badge}</span>}
+      </>
+    );
+    // 開ける URL が無い資料は、リンクの見た目にしない
+    if (!href) {
+      return (
+        <div key={key} className="flex items-center gap-2 text-sm text-gray-700 p-1.5">
+          {content}
+        </div>
+      );
+    }
+    return (
+      <a
+        key={key}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="flex items-center gap-2 text-sm text-blue-600 hover:text-blue-700 hover:underline transition-all duration-200 p-1.5 rounded-lg hover:bg-blue-50 group"
+      >
+        {content}
       </a>
     );
   };

@@ -44,6 +44,7 @@ function setup() {
     loginRedirectedRef: { current: false },
     researchPollerRef: { current: { stopAll: () => { events.stopped += 1; } } },
     pendingResearchRequestRef: { current: null },
+    searchWait: { text: '', recordAnswer() {} },
     setError: (error) => events.errors.push(error),
     setLoading() {}, setIsLoadingSessions() {}, setResearchJob() {}, setResearchRateLimited() {},
     setMessages() {}, setInput() {}, textareaRef: { current: null },
