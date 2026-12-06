@@ -40,6 +40,7 @@ source_refs:
     kb_filename: ""                 # カタログ解決後（例: TI-1335.pdf）
     kb_category: ""                 # C資料 / テクニカルインフォメーション / 据付基準 等
     kb_verify_status: pending       # pending | catalog_matched | catalog_ambiguous | not_in_catalog | content_reviewed
+    kb_resolved_at: ""              # 照合日 YYYY-MM-DD（filename 照合記録。本文確認日ではない）
     locator: ""                     # 確認後: 節・ページ
     summary_from_kb: ""             # 確認後: KB 本文に基づく短い要約（§3 へ転記可）
   - ref_type: law_rag               # EleKnowledge 法令専用 KB（e-Gov 条文・PoC 53法令）
@@ -58,6 +59,15 @@ review_status: in_review
 publication_status: not_published
 cloud_approval: not_reviewed
 ```
+
+### KB 根拠の公開条件
+
+- 下書きでは `pending` / `catalog_ambiguous` を許容する。
+- `status: approved` の公開版として索引化する操作では、`pending` / `catalog_ambiguous` の `kb_document` があれば停止する。
+- `catalog_matched` / `content_reviewed` は `kb_filename` を必須とする。`not_in_catalog` は `kb_filename` を空にする。
+- `filename_in_catalog` / `not_reviewed` など契約外の `kb_verify_status` は拒否する。
+- `catalog_matched` は filename の照合だけを表し、`content_reviewed` に昇格させない。
+- 現行実装では既存公開カードの `pending` を一括改版していない。索引作成は従来互換を保ち、公開版スナップショット向けの監査コマンドで違反を報告する段階である。強制ゲートの接続は既存カード改版後に行う。
 
 機種キー・機種の別名・汎用ラベル（`全エレ機種` / `全エス機種`）は [registry/applicability-vocabulary.json](registry/applicability-vocabulary.json) から生成したコード（Lambda・索引作成・画面）が使う。語彙ファイルを変えたら `python scripts/knowledge/generate_vocabulary.py` を実行し、生成物も一緒にコミットする（古いままだと `tests/unit/test_applicability_vocabulary.py` が失敗する）。
 
@@ -104,7 +114,7 @@ Lists の機種欄は信頼できない（例: VFGH と書かれたカードが�
 | 種別 | 正本（取得時点・不変） |
 | --- | --- |
 | Lists | `source-snapshots/首都工_不具合情報共有リスト_初期スナップショット.md` の `## Lists item ID {n}`（**照合用**。カード §8・索引には **`Lists §{n}` / `list_item_id` のみ** — 本パスを繰り返さない） |
-| OneNote | `source-snapshots/onenote/*.md` の frontmatter `onenote_id` |
+| OneNote | 保管版（タグ `archive/onenote-2026-11-20`）の `source-snapshots/onenote/*.md` の frontmatter `onenote_id`。[保管先と参照方法](./README.md#onenoteの保管先と参照方法) |
 | KB | 共有 KB PDF。索引 `docs/kb-metadata-catalog-*.md` → `registry/kb-document-index.jsonl`。手順 [KB-REF-WORKFLOW.md](./KB-REF-WORKFLOW.md) |
 | 法令 RAG | 本家 `docs/features/development/legal-rag-target-laws.md` の `law_id`。手順 [LAW-RAG-REF-WORKFLOW.md](./LAW-RAG-REF-WORKFLOW.md) |
 | 告示・条例・社内法令整理 | OneNote セクション `401f288f-0e3f-4ada-b89d-14799070162d` のスナップショット（法令 RAG **53件外**） |

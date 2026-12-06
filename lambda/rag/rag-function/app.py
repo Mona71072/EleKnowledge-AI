@@ -1,4 +1,6 @@
 """EleKnowledge RAG Lambda: Knowledge Base 検索と Bedrock 生成。"""
+import functools
+import random
 import hashlib
 import json
 import os
@@ -14,6 +16,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from urllib.parse import urlparse
 from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import ConnectionClosedError, ConnectionError as BotoConnectionError
+from botocore.exceptions import ReadTimeoutError
 from botocore.config import Config
 from botocore.config import Config as BotoConfig
 try:
@@ -270,6 +274,74 @@ bedrock_runtime = boto3.client(
         connect_timeout=5,
     ),
 )
+# 同期の回答（POST /rag/query）の生成だけは、上のクライアントを使わない（2026-12-03）。
+# botocore の standard / adaptive の再試行は、読み取りの時間切れ（ReadTimeoutError は HTTPClientError）
+# も同じ生成をやり直す対象にし、設定では外せない（boto3 の Retries ガイド・botocore retries/standard.py）。
+# 25 秒の時間切れのあとにやり直すと、Lambda は同じ生成を最初から繰り返して動き続ける
+# （PR #270 の実測で 48〜136 秒）。そこで SDK の再試行を切り、時間切れではやり直さず、
+# スロットリング等の再試行は invoke_generation_within_deadline が判断する。
+SYNC_GENERATION_READ_TIMEOUT_SECONDS = int(os.environ.get('BEDROCK_READ_TIMEOUT', '25'))
+SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS = 2
+# Config の max_attempts は最初の 1 回を含まない（boto3 Retries ガイド）。従来と同じ回数にそろえる。
+SYNC_GENERATION_MAX_ATTEMPTS = 1 + int(os.environ.get('BEDROCK_MAX_ATTEMPTS', '4'))
+# 期限つき（下の GENERATION_DEADLINE_SECONDS を指定した時）だけ: スロットリング等のあとにやり直すのは、
+# 待った後の期限までの残りがこの秒数以上ある時だけ。通常の生成は 10〜20 秒かかり、これより少ないと、
+# やり直しても期限で切れて費用だけかかる（PR #270 と同じ考え方）。期限なし（既定）では使わない。
+GENERATION_RETRY_MIN_REMAINING_SECONDS = float(
+    os.environ.get('GENERATION_RETRY_MIN_REMAINING_SECONDS', '10')
+)
+# 生成の期限（受付からの秒）。既定は「期限なし」（2026-12-03 itai 決定）。
+# - 期限なし（未設定・空・0）: 読み取りの期限は BEDROCK_READ_TIMEOUT（25 秒）のまま。残り時間で短くせず、
+#   残りが少なくてもモデルを呼ぶ。生成が 25 秒以内に返れば、受付から 29 秒を過ぎていても成功として保存する
+#   （利用者には API Gateway の 504 が返る。保存された回答は会話を開き直すと読める。画面が自動で読み直すのは
+#   PR #255 が入った後）。
+#   期限で打ち切ると、今は成功している遅い回答がエラーになる（共有 dev の 11/19 以降の 66 件で、29 秒の 504 は
+#   7 件なのに、期限 26 秒では 25〜26 件、28.5 秒でも 16〜18 件が間に合わない）。
+# - 期限つき（3.5〜28.5 の値）: 生成の呼び出しを戻したい時刻（成功でも時間切れでも）。読み取りの期限は、
+#   ここまでの残りから接続の期限（SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS）と戻ってからの余裕を引いて決める。
+#   短くするのは読み取り 1 回ごとの上限で、生成が終わる時刻や 503 が利用者に届く時刻を保証するものではない
+#   （クライアントの用意に時間がかかった時・応答が分かれて届いた時・生成の前の処理が期限を過ぎた時は超える）。
+#   時間切れの 503 を、なるべく 29 秒の前に返したい時に使う。
+# 戻ってから 503 を組み立てて返すまでの余裕（例外の処理・ログ 2 行・JSON。実測ではミリ秒単位）。
+GENERATION_RETURN_MARGIN_SECONDS = 0.5
+# 上限: 時間切れの 503 も 29 秒までに返すため、29 秒から 503 を返す余裕を引いた値まで。
+GENERATION_DEADLINE_MAX_SECONDS = 29 - GENERATION_RETURN_MARGIN_SECONDS
+# 下限: 接続の期限・戻ってからの余裕・読み取り 1 秒（読み取りの期限は整数秒）を取れなければ、生成を一度も
+# 呼べず、生成が要る質問がすべて 503 になる。
+GENERATION_DEADLINE_MIN_SECONDS = SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS + GENERATION_RETURN_MARGIN_SECONDS + 1
+
+
+def _parse_generation_deadline(raw) -> float | None:
+    """GENERATION_DEADLINE_SECONDS を読む。未設定・空・0 は期限なし（None）。範囲外は起動時に止める。"""
+    if raw is None or not str(raw).strip():
+        return None
+    value = float(raw)
+    if value == 0:
+        return None
+    if not GENERATION_DEADLINE_MIN_SECONDS <= value <= GENERATION_DEADLINE_MAX_SECONDS:
+        raise ValueError(
+            f'GENERATION_DEADLINE_SECONDS must be 0 (no deadline) or between '
+            f'{GENERATION_DEADLINE_MIN_SECONDS} and {GENERATION_DEADLINE_MAX_SECONDS}')
+    return value
+
+
+GENERATION_DEADLINE_SECONDS = _parse_generation_deadline(os.environ.get('GENERATION_DEADLINE_SECONDS'))
+
+
+@functools.lru_cache(maxsize=None)
+def _sync_generation_client(read_timeout_seconds: int):
+    """同期の生成用のクライアント（読み取りの期限ごとに 1 つ。SDK の再試行なし）。"""
+    return boto3.client(
+        'bedrock-runtime',
+        region_name=AWS_REGION,
+        config=Config(
+            connect_timeout=SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS,
+            read_timeout=read_timeout_seconds,
+            retries={'total_max_attempts': 1},
+        ),
+    )
+
+
 bedrock_runtime_query_rewrite = None
 # 非同期の見出しタスク起動は回答を待たせない短いクライアントで行う。
 lambda_client = boto3.client('lambda', region_name=AWS_REGION,
@@ -310,6 +382,123 @@ def _get_query_rewrite_client():
             ),
         )
     return bedrock_runtime_query_rewrite
+
+
+class GenerationTimeoutError(Exception):
+    """同期の生成が読み取りの期限（期限つきの時は生成の期限）までに終わらなかった。やり直さずに利用者へ返す。"""
+
+
+# 504 は画面（PR #255）が「API Gateway で切れたので保存された回答を読み直す」合図に使う。
+# この失敗では回答を保存しないので 503 にする（形は 500 と同じ error / message / requestId）。
+GENERATION_TIMEOUT_RESPONSE = {
+    'status_code': 503,
+    'error_name': 'GenerationTimeout',
+    'message': '回答の作成に時間がかかりすぎたため、中断しました。少し待ってから、もう一度お試しください。',
+    'stage': 'generate',
+}
+
+
+# 再試行の待ち時間の基準（boto3 の standard と同じ: スロットリング 1 秒・一時的な失敗 50 ミリ秒、上限 20 秒）
+GENERATION_RETRY_THROTTLE_BASE_SECONDS = 1.0
+GENERATION_RETRY_TRANSIENT_BASE_SECONDS = 0.05
+GENERATION_RETRY_MAX_BACKOFF_SECONDS = 20
+_GENERATION_THROTTLE_CODES = frozenset({
+    'Throttling', 'ThrottlingException', 'TooManyRequestsException', 'ServiceUnavailableException',
+})
+# モデル側の時間切れ（408）。botocore も再試行しない。読み取りの時間切れと同じ案内にする。
+_GENERATION_TIMEOUT_CODES = frozenset({'ModelTimeoutException'})
+
+
+def _generation_failure_kind(error) -> str | None:
+    """'timeout'（やり直さない）・'throttle' / 'transient'（残り時間があればやり直す）・None（やり直さない）。"""
+    if isinstance(error, ReadTimeoutError):
+        return 'timeout'
+    if isinstance(error, ClientError):
+        code = (error.response.get('Error') or {}).get('Code')
+        status = (error.response.get('ResponseMetadata') or {}).get('HTTPStatusCode')
+        if code in _GENERATION_TIMEOUT_CODES:
+            return 'timeout'
+        if code in _GENERATION_THROTTLE_CODES or status == 429:
+            return 'throttle'
+        return 'transient' if status in (500, 502, 503, 504) else None
+    if isinstance(error, (BotoConnectionError, ConnectionClosedError)):
+        return 'transient'
+    return None
+
+
+def _log_generation_attempt(event_name: str, call_name: str, attempt: int, started: float,
+                            request_id: str = None, **fields) -> None:
+    # 質問文・本文・userId は出さない。再試行の行は、成功したやり直しで P1-rag-error-lines が鳴らないよう
+    # Error / Exception の語を含めない（失敗を返す時は error_response の rag_error 行が鳴らす）。
+    # requestId（API Gateway）は rag_error / rag_request の行と突き合わせるため。渡されない呼び出しでは省く。
+    print(json.dumps({
+        'event': event_name, **({'requestId': request_id} if request_id else {}),
+        'call': call_name, 'attempt': attempt,
+        'elapsedMs': int((time.monotonic() - started) * 1000), **fields,
+    }, separators=(',', ':')))
+
+
+def invoke_generation_within_deadline(deadline, model_id: str, system_prompt: str,
+                                      messages: list, call_name: str = 'answer',
+                                      invoke=None, request_id: str = None, **kwargs) -> tuple:
+    """同期の回答の生成。読み取りの時間切れではやり直さず GenerationTimeoutError を出す。
+
+    deadline が None（既定の「期限なし」）: 読み取りの期限は BEDROCK_READ_TIMEOUT のまま。スロットリング・
+    一時的な 5xx・接続の失敗は、従来の SDK の再試行と同じく回数（SYNC_GENERATION_MAX_ATTEMPTS）の中で
+    やり直す（時間切れのやり直しだけを外した形）。
+    deadline（time.monotonic() 基準）を渡した時: この呼び出しを戻したい時刻。読み取りの期限は、残りから
+    接続の期限と戻ってからの余裕を引いた整数秒（上限は BEDROCK_READ_TIMEOUT）。やり直すのは、待った後の
+    残りが GENERATION_RETRY_MIN_REMAINING_SECONDS 以上ある時だけ。
+    invoke は invoke_generation と同じ形の生成関数（API の引用の経路などを同じ規則で呼ぶため）。
+    request_id は API Gateway のリクエスト ID（ログの行に付ける。生成には渡さない）。
+    """
+    invoke = invoke or invoke_generation
+    if kwargs.get('on_text') is not None:
+        # 本文を流す呼び出し（ストリーミング。生成関数に on_text が渡る）は、途中まで流した本文を
+        # 流し直さないよう、ここではやり直さず、期限も付けず、共有のクライアントで 1 回だけ呼ぶ。
+        # 共有のクライアントの SDK の再試行は、流し始める前の要求にしか効かない。
+        return invoke(bedrock_runtime, model_id, system_prompt, messages,
+                      call_name=call_name, **kwargs)
+    log = functools.partial(_log_generation_attempt, request_id=request_id)
+    started = time.monotonic()
+    attempt = 0
+    while True:
+        attempt += 1
+        read_timeout = SYNC_GENERATION_READ_TIMEOUT_SECONDS
+        if deadline is not None:
+            # 接続に上限いっぱいかかっても、deadline を超えて戻らないように引く
+            usable = (deadline - time.monotonic() - SYNC_GENERATION_CONNECT_TIMEOUT_SECONDS
+                      - GENERATION_RETURN_MARGIN_SECONDS)
+            read_timeout = min(read_timeout, int(usable))
+        if read_timeout < 1:
+            log('generation_timeout', call_name, attempt, started, cause='no_time_left',
+                retried=False, readTimeoutSeconds=None, deadlineSet=deadline is not None)
+            raise GenerationTimeoutError('no time left for generation')
+        try:
+            return invoke(_sync_generation_client(read_timeout), model_id, system_prompt, messages,
+                          call_name=call_name, **kwargs)
+        except (ClientError, BotoCoreError) as error:
+            kind = _generation_failure_kind(error)
+            if kind == 'timeout':
+                log(
+                    'generation_timeout', call_name, attempt, started, retried=False,
+                    cause='model_timeout' if isinstance(error, ClientError) else 'read_timeout',
+                    readTimeoutSeconds=read_timeout, deadlineSet=deadline is not None,
+                )
+                raise GenerationTimeoutError('generation timed out') from error
+            if kind is None or attempt >= SYNC_GENERATION_MAX_ATTEMPTS:
+                raise
+            base = (GENERATION_RETRY_THROTTLE_BASE_SECONDS if kind == 'throttle'
+                    else GENERATION_RETRY_TRANSIENT_BASE_SECONDS)
+            delay = random.random() * min(GENERATION_RETRY_MAX_BACKOFF_SECONDS,
+                                          base * (2 ** (attempt - 1)))
+            if (deadline is not None and deadline - time.monotonic() - delay
+                    < GENERATION_RETRY_MIN_REMAINING_SECONDS):
+                log('generation_retry_skipped', call_name, attempt, started, reason=kind)
+                raise
+            log('generation_retry', call_name, attempt, started,
+                reason=kind, delayMs=int(delay * 1000))
+            time.sleep(delay)
 
 
 # フロントの安定キー → Knowledge Base の実メタデータ `category` 値。
@@ -372,8 +561,20 @@ HANDLED_MODEL_TYPES = frozenset({
     '駅舎エレ',
 })
 
+# 機種の欄（metadata model_type）に機種ではなく部位・道具の名前が入っている資料の値。
+# 画面の機種で絞り込むとどの機種でも出てこないため、機種指定時は全機種共通（* / general）
+# と同じく常に対象に含める（機種未指定の検索の挙動は変えない。値は HANDLED_MODEL_TYPES に含まれる）。
+# 根拠: PR #259 問い4（mona 2026-12-03 判断）。影響: 据付基準 42+3 件、据付ノート 6 件
+#       （#259 3章、目録と新 KB で計数）。
+# 暫定処置。恒久対策は KB メタデータの修正（一覧がまとまってから一括依頼）。
+# 語彙ファイル（applicability-vocabulary.json）には部位・道具を表す属性が無いため、ここに置く。
+PART_OR_TOOL_MODEL_TYPES = frozenset({
+    'レールブラケット', 'ボルトナット・アンカーボルト', 'その他上部作業床',
+    'LINKs上部作業床', '治工具',
+})
+
 # UI の機種絞り込み項目 → 対象 model_type（要素完全一致）。
-# 選択時は展開された各機種の listContains を orAll で検索前フィルタに掛ける。
+# 選択時は展開された各機種を検索前フィルタに掛ける（既定は `in` のリスト 1 個。build_kb_filter 参照）。
 # UI項目別の実測母数（AXIEZ 1,137 / AXIEZ-LINKs 913 / NEXCUBE 485 /
 # メルシティ 292 / メルワイド 291 / エスカレーター 83 ＋共通819常時）:
 # docs/rag-model-filter-mapping-2026-08-26.md §1（PR #54）
@@ -848,8 +1049,8 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     # 旧 stringContains の部分一致誤マッチ（AXIEZ⊂['AXIEZ-LINKs'] 等・実測752件）は
     # listContains 化で検索前に消える。
     #
-    # UI 項目は UI_MODEL_FILTERS で複数 model_type に展開し、各機種の listContains を
-    # orAll で合成する（UI に無い値はその値1つの listContains にフォールバック）。
+    # UI 項目は UI_MODEL_FILTERS で複数 model_type に展開する
+    # （UI に無い値はその値1つにフォールバック）。
     #
     # 全機種共通（model_type が '*' / 'general'。計819件）は機種指定時も常に対象と
     # するため OR で含める。空文字・空配列・キー欠落は実データ0件のため、
@@ -861,22 +1062,35 @@ def build_kb_filter(filters: dict = None, categories: list = None) -> dict:
     # 機種未指定経路にはこの機種句自体が無いため現状実害なし。
     # 恒久解消は issue #53 依頼3（所有側でのメタデータ正規化）。
     # 根拠: docs/verification-2026-08-26-kb-vqv-metadata.md §4/§5.4（PR #55）
+    #
+    # 2026-12-04: 既定の演算子を `in`（値のリスト 1 個）に変えた。部位・道具の 5 値を足すと
+    # orAll が 8〜10 個になり、ユーザーガイドの上限（andAll / orAll は 5 個まで）を超えるため。
+    # 共有 dev の KB（Y8CYI3385E）では、`in` も list 型の要素・string 型の両方に一致し、
+    # listContains の orAll と同じ資料を返した（6 機種 × 3 問・上位 100 件）。
+    # これは実機の挙動で API の保証ではないので、検索後の model_type_matches は残す。
+    # 確かめたのは SAM テンプレートの既定の KB（Y8CYI3385E）だけ。別の KB を指定する
+    # スタックは、配備の前に同じ比較をやり直す。`in` が合わない KB は KB_PROFILE_JSON で
+    # listContains / equals を指定すれば値ごとの orAll に戻るが、その形は 8〜10 個で
+    # 上限を超える（Y8CYI3385E は断らなかった）。通ることと、string 型・list 型の資料が
+    # 両方返ることを確かめた KB でだけ使う。
+    # 根拠: docs/rag-model-filter-mapping-2026-08-26.md §4 の 2026-12-04 の追記
     model_type = filters.get('modelType')
     if model_type:
         targets = UI_MODEL_FILTERS.get(model_type, (model_type,))
-        clauses.append({
-            'orAll': [
-                *[{KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': t
-                }} for t in targets],
-                {KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': '*'
-                }},
-                {KB_PROFILE.model_type_filter_operator: {
-                    'key': KB_PROFILE.model_type_key, 'value': 'general'
-                }},
-            ]
-        })
+        # 機種 + 全機種共通 + 部位・道具の名前（PART_OR_TOOL_MODEL_TYPES。機種指定時も共通扱い）
+        values = list(dict.fromkeys(
+            [*targets, '*', 'general', *sorted(PART_OR_TOOL_MODEL_TYPES)]
+        ))
+        operator = KB_PROFILE.model_type_filter_operator
+        if operator == 'in':
+            clauses.append({'in': {'key': KB_PROFILE.model_type_key, 'value': values}})
+        else:
+            clauses.append({
+                'orAll': [
+                    {operator: {'key': KB_PROFILE.model_type_key, 'value': v}}
+                    for v in values
+                ]
+            })
 
     # Bedrock APIはandAllに最低2つの要素が必要なため、1つの場合は直接その条件を使用
     if len(clauses) == 1:
@@ -915,7 +1129,7 @@ def _is_common_model_type(raw) -> bool:
 def model_type_matches(metadata: dict, model_type: str) -> bool:
     """UI で選択された機種絞り込みに該当するか（要素単位の完全一致）。
 
-    粗フィルタ（listContains）が要素完全一致になったため通常は素通りするが、
+    粗フィルタ（検索前フィルタ）が要素完全一致になったため通常は素通りするが、
     フィルタ構成の変更・KB 側のメタデータ変化に対する安全弁として残す。
     UI 項目は UI_MODEL_FILTERS で複数 model_type に対応する
     (例 'NEXCUBE' → NEXCUBE / NEXCUBE Limited / 特注機械室レスエレベーター)。
@@ -923,8 +1137,12 @@ def model_type_matches(metadata: dict, model_type: str) -> bool:
     raw = metadata.get(KB_PROFILE.model_type_key)
     if _is_common_model_type(raw):
         return True
+    elements = _model_type_elements(raw)
+    # 部位・道具の名前が入る資料は機種指定時も常に対象（PART_OR_TOOL_MODEL_TYPES）
+    if any(e in PART_OR_TOOL_MODEL_TYPES for e in elements):
+        return True
     targets = set(UI_MODEL_FILTERS.get(model_type, (model_type,)))
-    return any(e in targets for e in _model_type_elements(raw))
+    return any(e in targets for e in elements)
 
 
 def in_service_scope(metadata: dict) -> bool:
@@ -985,7 +1203,7 @@ def query_knowledge_base(query: str, filters: dict = None, number_of_results: in
                 f"count={len(raw_results)}"
             )
 
-        # post-filter（安全弁。粗フィルタが listContains の完全一致になったため
+        # post-filter（安全弁。粗フィルタが要素の完全一致になったため
         # 通常は素通りするが、KB 側メタデータ変化への防波堤として残置）:
         # 1) 取扱機種スコープ（機種未指定でも適用。共通文書は残る）
         # 2) 機種絞り込みの要素完全一致
@@ -2049,10 +2267,12 @@ def extract_response_text(response_body: dict) -> str:
     return ""
 
 
-def _generate_knowhow_text(system_prompt: str, messages: list) -> str:
+def _generate_knowhow_text(system_prompt: str, messages: list, generation_deadline=None,
+                           request_id: str = None) -> str:
     """ノウハウ回答の生成。空・空白のみは成功として扱わない。"""
-    text = invoke_generation(
-        bedrock_runtime, BEDROCK_MODEL_ID, system_prompt, messages, call_name='knowhow_answer',
+    text = invoke_generation_within_deadline(
+        generation_deadline, BEDROCK_MODEL_ID, system_prompt, messages, call_name='knowhow_answer',
+        request_id=request_id,
     )[0]
     if not isinstance(text, str) or not text.strip():
         raise EmptyGenerationError('empty generation')
@@ -2120,9 +2340,11 @@ def has_knowhow_candidates(knowhow_results) -> bool:
 def generate_response_with_claude(query: str, kb_results: dict, chat_history: list = None,
                                   mode: str = "normal", search_query: str = None,
                                   rank_key: str = None, return_meta: bool = False,
-                                  on_text=None):
+                                  on_text=None, generation_deadline: float = None,
+                                  request_id: str = None):
     """
     設定された Bedrock モデルと Knowledge Base の検索結果から回答を生成する。
+    generation_deadline（time.monotonic() 基準）までに終わらなければ、やり直さず GenerationTimeoutError。
 
     on_text を渡すと、本文の続きが届くたびに on_text(文字列) を呼ぶ（ストリーミング。
     docs/design-2026-11-20-rag-streaming.md）。
@@ -2160,8 +2382,8 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
         )
 
         generation_started = time.perf_counter()
-        assistant_message, usage, stop_reason = invoke_generation(
-            bedrock_runtime, BEDROCK_MODEL_ID, system_prompt, messages,
+        assistant_message, usage, stop_reason = invoke_generation_within_deadline(
+            generation_deadline, BEDROCK_MODEL_ID, system_prompt, messages, request_id=request_id,
             call_name='answer',
             **({'on_text': on_text} if on_text is not None else {}),
         )
@@ -3129,7 +3351,7 @@ def handle_rag_request(event, context, started_at, progress=None):
         "filters": {
             "category": "spec",        # CATEGORY_MAP の安定キー
             "modelType": "AXIEZ"       # UI項目名。UI_MODEL_FILTERS で機種へ展開し
-                                       # listContains（要素完全一致）で絞り込む
+                                       # 要素完全一致で絞り込む
         }
     }
     """
@@ -3139,6 +3361,12 @@ def handle_rag_request(event, context, started_at, progress=None):
 
     # 見出し生成は非同期であり、通常応答はBedrock見出し生成を待たない。
     request_deadline = time.monotonic() + RESPONSE_TIME_BUDGET_SECONDS
+    # 回答の生成の期限（受付から GENERATION_DEADLINE_SECONDS）。既定は期限なし（None）。名前を request_deadline と
+    # 分けるのは、他の経路（API の引用など）が request_deadline を自分の判定に使っており、引数が重ならないようにするため。
+    generation_deadline = (
+        None if GENERATION_DEADLINE_SECONDS is None
+        else request_deadline + (GENERATION_DEADLINE_SECONDS - RESPONSE_TIME_BUDGET_SECONDS)
+    )
 
     # CORS headers
     headers = {
@@ -3448,7 +3676,8 @@ def handle_rag_request(event, context, started_at, progress=None):
         if knowhow_only:
             response_type, ai_response = knowhow_answer.answer(
                 query, knowhow_payload, chat_history,
-                _generate_knowhow_text,
+                functools.partial(_generate_knowhow_text, generation_deadline=generation_deadline,
+                                  request_id=telemetry.request_id_of(event)),
             )
             if model_from_question:
                 ai_response = question_model.notice(model_from_question) + '\n' + ai_response
@@ -3794,6 +4023,8 @@ def handle_rag_request(event, context, started_at, progress=None):
             progress.delta(notice_prefix)
         generated = generate_response_with_claude(
             query, kb_results, chat_history, mode,
+            generation_deadline=generation_deadline,
+            request_id=telemetry.request_id_of(event),
             search_query=search_query,
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
@@ -3880,6 +4111,12 @@ def handle_rag_request(event, context, started_at, progress=None):
     except ClientError as e:
         # 段階（retrieve / generate / save）とエラーコードを構造化行に残し、利用者には一般化した本文だけを返す
         return telemetry.error_response(headers, e, started_at, event)
+
+    except GenerationTimeoutError as e:
+        # 生成が読み取りの期限（期限つきの時は生成の期限）までに終わらなかった。やり直しを促す本文で返し、
+        # 回答は保存しない。29 秒より前なら利用者に届く。期限なしで 29 秒を過ぎた時は、利用者には API Gateway の
+        # 504 が先に返っている（ClientError ではないので、ClientError の節の後でよい）
+        return telemetry.error_response(headers, e, started_at, event, **GENERATION_TIMEOUT_RESPONSE)
 
     except Exception as e:  # noqa: BLE001
         return telemetry.error_response(headers, e, started_at, event)

@@ -13,6 +13,10 @@ import { ChatMessageBubble, ChatTypingIndicator } from '@/components/chat/ChatMe
 import { ChatResearchStatus } from '@/components/chat/ChatResearchStatus';
 import { ChatErrorBar } from '@/components/chat/ChatErrorBar';
 import { ChatComposer } from '@/components/chat/ChatComposer';
+import { buildLoginPath, LOGIN_REASON_EXPIRED } from '@/lib/login-redirect.mjs';
+import { chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, RESEARCH_SEND_ERROR_MESSAGES } from '@/lib/chat-send-error.mjs';
+import { CHAT_PAGE_MESSAGES, chatLoadErrorMessage } from '@/lib/chat-page-messages.mjs';
+import { isSignedOutError, PAGE_LOAD_FAILED_MESSAGE } from '@/lib/signed-out-error.mjs';
 import {
   documentRequestDraft,
   isAnswerFirstEnabled,
@@ -24,6 +28,7 @@ import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
+import { useSearchWaitNotice } from '@/hooks/useSearchWaitNotice';
 import {
   availableResearchSources,
   normalizeResearchSources,
@@ -34,13 +39,12 @@ import { createJobPoller, type JobPoller, type ResearchJobStatus } from '@/lib/r
 import {
   BadFeedbackReasonId,
   FEEDBACK_COMMENT_MAX,
-  PRODUCT_WISH_TEXT_MAX,
-  submitProductWish,
 } from '@/lib/chat-failures';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
 import { RESEARCH_MODE_SETTING, isResearchAllowedNow, useResearchAllowed } from '@/hooks/useResearchAllowed';
 import { useRagStream } from '@/hooks/useRagStream';
+import { useProductWish } from '@/hooks/useProductWish';
 
 interface ToastState {
   message: string;
@@ -73,6 +77,8 @@ export default function ChatPage() {
     userMessageId: string;
   } | null>(null);
   const [currentSession, setCurrentSession] = useState<string | null>(null);
+  // 会話を開く・新規チャットのたびに進める番号。送信の応答を待つ間に切り替えたかを、失敗の時に確かめる（古い送信の質問を別の会話の入力欄へ戻さない）
+  const viewEpochRef = useRef(0);
   // admin が失敗一覧から他ユーザーのセッションを開いたとき true（閲覧のみ・送信不可）
   const [readOnlySession, setReadOnlySession] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -103,19 +109,20 @@ export default function ChatPage() {
     () => router.push('/admin/knowledge/research'),
     () => setToast({ message: '調査候補を開けませんでした。もう一度お試しください。', variant: 'error' }),
   );
-  const [wishOpen, setWishOpen] = useState(false);
-  const [wishText, setWishText] = useState('');
-  // 要望の送信画面の題と説明（見つからない時の「この資料を入れてほしい」から開いたときは資料の依頼）
-  const [wishVariant, setWishVariant] = useState<'wish' | 'document_request'>('wish');
-  const [wishSubmitting, setWishSubmitting] = useState(false);
-  const [wishSent, setWishSent] = useState(false);
-  const [wishError, setWishError] = useState<string | null>(null);
+  // 要望の送信画面。状態と送信の処理は useProductWish が持つ
+  const {
+    wishOpen, wishText, wishVariant, wishSubmitting, wishSent, wishError,
+    setWishText, handleSubmitWish, openWishModal, closeWishModal,
+  } = useProductWish(currentSession, () => setToast({ message: '要望を送信しました。ありがとうございます。', variant: 'success' }));
   const isLawMode = ragMode === 'law';
   // 管理者にだけ出す（調査 API は管理者以外に 403 を返す。使えない人に選択肢を見せない）
   const researchModeAvailable = useResearchAllowed() && !isLawMode;
+  const searchWait = useSearchWaitNotice({ loading, isLawMode, isResearch: answerMode === 'research' && researchModeAvailable });
   const researchIsRunning = researchJob?.status === 'queued' || researchJob?.status === 'running';
   // 表示中の告知（障害中・復旧・メンテナンスなど、チャット画面の帯に出すもの）
   const [notices, setNotices] = useState<Announcement[]>([]);
+  const [noticesFailed, setNoticesFailed] = useState(false);
+  const [sessionsLoadFailed, setSessionsLoadFailed] = useState(false);
 
   useEffect(() => {
     getAnnouncements(10)
@@ -128,7 +135,7 @@ export default function ChatPage() {
         });
         setNotices(merged);
       })
-      .catch(() => setNotices([]));
+      .catch(() => { setNotices([]); setNoticesFailed(true); }); // 障害・メンテの案内が出ないことを黙らない
   }, []);
 
   const API_URL = process.env.NEXT_PUBLIC_RAG_API_URL || '';
@@ -136,7 +143,6 @@ export default function ChatPage() {
   const CHAT_API_URL = process.env.NEXT_PUBLIC_CHAT_API_URL || '';
 
 
-  // 認可トークン取得関数
   const handleAuthenticationError = (err: unknown): boolean => {
     const status = axios.isAxiosError(err)
       ? err.response?.status
@@ -148,7 +154,7 @@ export default function ChatPage() {
     setError('ログインの有効期限が切れました。もう一度ログインしてください。');
     if (!loginRedirectedRef.current) {
       loginRedirectedRef.current = true;
-      router.replace('/login?next=%2Fchat');
+      router.replace(buildLoginPath('/chat', LOGIN_REASON_EXPIRED));
     }
     return true;
   };
@@ -317,7 +323,9 @@ export default function ChatPage() {
         await fetchSessions(initialMode);
       } catch (err) {
         console.error('Initialize error:', err);
-        router.push('/login');
+        // ログインが無い・切れた時だけログイン画面へ（ログイン画面はサインアウトする）。通信の失敗などはその場で案内する
+        if (isSignedOutError(err)) router.push(buildLoginPath(null));
+        else { setIsLoadingSessions(false); setSessionsLoadFailed(true); setError(PAGE_LOAD_FAILED_MESSAGE); }
       }
     };
 
@@ -348,7 +356,7 @@ export default function ChatPage() {
       // setRagMode は次の描画まで反映されないため、取得モードは明示的に渡す（既定の ragMode は古い）
       fetchSessionMessages(sessionId, initialMode).catch((err) => {
         console.error('Failed to open session from URL:', err);
-        setError('指定されたセッションを開けませんでした');
+        setError(CHAT_PAGE_MESSAGES.openFailed);
       });
     }
     if (dirty) {
@@ -397,7 +405,7 @@ export default function ChatPage() {
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
   const { streamActive, runStream, stopStream, detachStream } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
-    setError, setLoading, getAuthToken, handleAuthenticationError,
+    setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
     fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode) => fetchSessionMessages(id, mode),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
@@ -462,6 +470,7 @@ export default function ChatPage() {
         }
       });
       setSessions(response.data.sessions || []);
+      setSessionsLoadFailed(false);
     } catch (err: any) {
       if (handleAuthenticationError(err)) return;
       // err.config は headers.Authorization（ID トークン）を含むためログに出さない
@@ -471,13 +480,15 @@ export default function ChatPage() {
         statusText: err.response?.statusText,
         data: err.response?.data
       });
-      setError(`セッション取得に失敗しました: ${err.response?.status || err.message}`);
+      setSessionsLoadFailed(true);
+      setError(chatLoadErrorMessage('list', err));
     } finally {
       setIsLoadingSessions(false);
     }
   };
 
   const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode) => {
+    viewEpochRef.current += 1;
     try {
       detachStream();
       researchPollerRef.current?.stopAll();
@@ -516,14 +527,19 @@ export default function ChatPage() {
     } catch (err) {
       if (handleAuthenticationError(err)) return;
       console.error('Error fetching messages');
-      setError('メッセージ取得に失敗しました');
+      setError(chatLoadErrorMessage('open', err));
     }
   };
 
   const handleSendMessage = async () => {
+    // 開いた時の確認に失敗した後（利用者が分からないまま）は送れない。黙って何もしないのではなく、再読み込みを案内する
+    if (!userId && !isLoadingSessions && input.trim()) { setError(PAGE_LOAD_FAILED_MESSAGE); return; }
     if (!input.trim() || loading || researchIsRunning || !userId || readOnlySession) return;
 
     const trimmedQuery = input.trim();
+    const viewEpoch = viewEpochRef.current;
+    // 字数の上限を超えた質問は送らずに案内する（入力欄の質問は消さない）。じっくり調べるの受付は上限が別
+    if (!(answerMode === 'research' && researchModeAvailable) && isChatQueryTooLong(input)) { setError(CHAT_SEND_ERROR_MESSAGES.tooLong); return; }
     if (answerMode === 'research' && researchModeAvailable) {
       const pending = pendingResearchRequestRef.current;
       if (!pending || pending.query !== trimmedQuery || pending.sessionId !== currentSession) {
@@ -634,7 +650,12 @@ export default function ChatPage() {
       };
       
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
-      if (streamingAllowed && ragMode === 'normal' && await runStream(payload, token, userMessage.id) === 'handled') return;
+      if (streamingAllowed && ragMode === 'normal') {
+        const streamed = await runStream(payload, token, userMessage.id);
+        // 受け付けられずに終わった時は、同期の失敗と同じく質問を入力欄に戻す
+        if (streamed === 'rejected' && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
+        if (streamed !== 'fallback') return;
+      }
 
       const response = await axios.post(`${API_URL}/rag/query`, payload, {
         headers: {
@@ -657,6 +678,7 @@ export default function ChatPage() {
       };
 
       setMessages(prev => [...prev, aiMessage]);
+      searchWait.recordAnswer(response.data.responseType); // 次の質問で、待ちの案内を出すかを決めるのに使う
 
       // 質問の文言から読み取った機種（2026-11-13 itai 決定）を、未選択のときだけ「機種」に入れる。
       // 2 問目以降の「それが〜」のように機種名のない質問でも絞り込みが続く。利用者は画面で外せる。
@@ -698,16 +720,18 @@ export default function ChatPage() {
       const researchError = err.response?.data?.error;
       if (answerMode === 'research' && researchError === 'DailyLimitExceeded') {
         if (err.response?.data?.quota) setResearchQuota(err.response.data.quota);
-        setError('じっくり調査の本日の回数上限に達しました');
+        setError(RESEARCH_SEND_ERROR_MESSAGES.DailyLimitExceeded);
       } else if (answerMode === 'research' && researchError === 'ResearchAlreadyRunning') {
-        setError('このアカウントでは別のじっくり調査が実行中です');
+        setError(RESEARCH_SEND_ERROR_MESSAGES.ResearchAlreadyRunning);
         if (currentSession) void resumeResearchJob(currentSession);
       } else if (answerMode === 'research' && researchError === 'ResearchUnavailable') {
-        setError('じっくり調査の受付に失敗しました。少し待ってから同じ質問を再送してください');
+        setError(RESEARCH_SEND_ERROR_MESSAGES.ResearchUnavailable);
       } else {
-        setError(`エラーが発生しました: ${err.response?.data?.message || err.message || 'Unknown error'}`);
+        setError(chatSendErrorMessage(err, { query: input })); // サーバー・Gateway の英語の文は出さない
       }
-      // ユーザーメッセージは残す
+      // ユーザーメッセージは残す。打った質問も入力欄に戻す（その間に打ち始めた文があれば上書きしない）。
+      // 待つ間に別の会話へ切り替えていたら戻さない（別の会話の質問として送られてしまうため）
+      if (viewEpochRef.current === viewEpoch) setInput((current) => current || input);
     } finally {
       setLoading(false);
     }
@@ -715,6 +739,7 @@ export default function ChatPage() {
 
   const handleNewSession = () => {
     detachStream();
+    viewEpochRef.current += 1;
     researchPollerRef.current?.stopAll();
     setResearchJob(null);
     setResearchRateLimited(false);
@@ -728,7 +753,7 @@ export default function ChatPage() {
   };
 
   const handleDeleteSession = async (sessionId: string) => {
-    if (!window.confirm('このセッションを削除しますか？')) return;
+    if (!window.confirm(CHAT_PAGE_MESSAGES.deleteConfirm)) return;
 
     try {
       const token = await getAuthToken();
@@ -743,7 +768,8 @@ export default function ChatPage() {
         handleNewSession();
       }
     } catch (err) {
-      setError('セッション削除に失敗しました');
+      // 削除の 401 はログイン画面へ送らず、その場で案内する（削除と評価の送信は、認証切れの移動の対象外。docs/api/common.md）
+      setError(chatLoadErrorMessage('delete', err));
     }
   };
 
@@ -754,6 +780,7 @@ export default function ChatPage() {
       setTimeout(() => setCopiedMessageId(null), 2000);
     } catch (err) {
       console.error('Copy failed:', err);
+      setToast({ message: CHAT_PAGE_MESSAGES.copyFailed, variant: 'error' });
     }
   };
 
@@ -860,43 +887,10 @@ export default function ChatPage() {
     setPendingBadComment(existingComment || '');
   };
 
-  const handleSubmitWish = async () => {
-    const text = wishText.trim();
-    if (!text || wishSubmitting) return;
-    if (text.length > PRODUCT_WISH_TEXT_MAX) {
-      setWishError(`要望は ${PRODUCT_WISH_TEXT_MAX} 文字以内で入力してください`);
-      return;
-    }
-    setWishSubmitting(true);
-    setWishError(null);
-    try {
-      await submitProductWish(text, currentSession);
-      setWishText('');
-      setWishSent(true);
-      setToast({ message: '要望を送信しました。ありがとうございます。', variant: 'success' });
-      window.setTimeout(() => {
-        setWishOpen(false);
-        setWishSent(false);
-      }, 1800);
-    } catch (err) {
-      console.error('wish submit failed', err);
-      setWishError('要望の送信に失敗しました。もう一度お試しください。');
-    } finally {
-      setWishSubmitting(false);
-    }
-  };
-
-  const openWishModal = (variant: 'wish' | 'document_request' = 'wish') => {
-    setWishVariant(variant);
-    setWishError(null);
-    setWishSent(false);
-    setWishOpen(true);
-  };
-
   return (
     <div className={ANSWER_FIRST ? 'h-screen bg-ds-ground flex flex-col overflow-hidden' : 'h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex flex-col overflow-hidden'}>
       {/* 障害中・メンテナンスなどの帯（critical は閉じられない） */}
-      <NoticeBanner announcements={notices} />
+      <NoticeBanner announcements={notices} loadFailed={noticesFailed} />
       <ChatHeader
         answerFirst={ANSWER_FIRST}
         isLawMode={isLawMode}
@@ -914,11 +908,7 @@ export default function ChatPage() {
         variant={wishVariant}
         onTextChange={setWishText}
         onSubmit={handleSubmitWish}
-        onClose={() => {
-          setWishOpen(false);
-          setWishError(null);
-          setWishSent(false);
-        }}
+        onClose={closeWishModal}
       />
 
       {toast && (
@@ -935,6 +925,7 @@ export default function ChatPage() {
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
           isLoadingSessions={isLoadingSessions}
+          loadFailed={sessionsLoadFailed}
           sessions={sessions}
           currentSession={currentSession}
           onNewSession={handleNewSession}
@@ -1033,7 +1024,7 @@ export default function ChatPage() {
                   }}
                 />
                 {/* Typing Indicator */}
-                {loading && !streamActive && <ChatTypingIndicator answerFirst={ANSWER_FIRST} />}
+                {loading && !streamActive && <ChatTypingIndicator answerFirst={ANSWER_FIRST} notice={searchWait.text} />}
                 <div ref={messagesEndRef} />
               </>
               </div>

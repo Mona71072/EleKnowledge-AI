@@ -167,31 +167,36 @@ def log_request(event, response: dict, started_at: float, extra: dict = None) ->
         print(f"[telemetry] log_request failed: {_exception_label(e)}")
 
 
-def error_response(headers: dict, error: Exception, started_at: float, event) -> dict:
-    """500 の構造化エラー行を出し、利用者には一般化した本文と requestId だけを返す。"""
+def error_response(headers: dict, error: Exception, started_at: float, event, *,
+                   status_code: int = 500, error_name: str = 'InternalServerError',
+                   message: str = GENERIC_500_MESSAGE, stage: str = None) -> dict:
+    """5xx の構造化エラー行を出し、利用者には一般化した本文と requestId だけを返す。
+
+    既定は 500。生成の時間切れのように利用者への案内を変える時だけ、状態コード・error・message・stage を渡す。
+    """
     request_id = request_id_of(event)
     exception_class = type(error).__name__
     if isinstance(error, ClientError):
         err = error.response.get('Error', {}) if hasattr(error, 'response') else {}
         code = err.get('Code') or 'ClientError'
-        stage = stage_of(error)
+        stage = stage or stage_of(error)
     else:
         code = exception_class or 'InternalServerError'
-        stage = 'unknown'
+        stage = stage or 'unknown'
     _emit({
         **common_fields('rag_error', request_id=request_id, route=route_of(event),
-                        status_code=500, started_at=started_at),
+                        status_code=status_code, started_at=started_at),
         'stage': stage,
         'errorCode': code,
         'exceptionClass': exception_class,
         'errorFingerprint': error_fingerprint(stage, exception_class, code),
     })
     return {
-        'statusCode': 500,
+        'statusCode': status_code,
         'headers': headers,
         'body': json.dumps({
-            'error': 'InternalServerError',
-            'message': GENERIC_500_MESSAGE,
+            'error': error_name,
+            'message': message,
             'requestId': request_id,
         }, ensure_ascii=False),
     }

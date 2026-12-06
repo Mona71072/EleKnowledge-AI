@@ -169,6 +169,11 @@ function renderRoute(gate, enabled) {
       'next/link': Link,
       '@/components/ui/Loading': { Loading: ({ text }) => createElement('p', null, text) },
       '@/hooks/useAdminGate': { useAdminGate: () => gate },
+      '@/components/ui/PageLoadError': loadTsx('../src/components/ui/PageLoadError.tsx', {
+        'next/link': Link,
+        '@/components/ui/Button': { Button: ({ children }) => createElement('button', { type: 'button' }, children) },
+        '@/components/ui/ErrorMessage': { ErrorMessage: ({ message }) => createElement('p', { role: 'alert' }, message) },
+      }),
     });
     const Layout = loadTsx('../src/app/knowledge/chat/layout.tsx', {
       '@/components/auth/AdminOnlyGuard': { AdminOnlyGuard },
@@ -208,6 +213,16 @@ test('membership pending, including login redirect, never mounts the workspace',
   const { html, chatRenders } = renderRoute('loading', 'true');
   assert.equal(chatRenders, 0);
   assert.match(html, /読み込み中/);
+  assert.doesNotMatch(html, /<form/);
+});
+
+test('membership check failure (network) explains reload without mounting the workspace or redirecting to login', async () => {
+  const { PAGE_LOAD_FAILED_MESSAGE } = await import('../src/lib/signed-out-error.mjs');
+  const { html, chatRenders } = renderRoute('error', 'true');
+  assert.equal(chatRenders, 0);
+  assert.ok(html.includes(PAGE_LOAD_FAILED_MESSAGE));
+  assert.match(html, /再読み込み/);
+  assert.match(html, /href="\/"/);
   assert.doesNotMatch(html, /<form/);
 });
 

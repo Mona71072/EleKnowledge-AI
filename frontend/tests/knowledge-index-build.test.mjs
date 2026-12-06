@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { buildKnowhowIndex, inventoryKnowhowCards, parsePublicationManifest } from '../../scripts/knowledge/build-senpai-index.mjs';
+import { auditKbPublicationRefs, buildKnowhowIndex, inventoryKnowhowCards, parsePublicationManifest } from '../../scripts/knowledge/build-senpai-index.mjs';
 
 const card = ({ id = 'KH-TEST-001', version = 1, status = 'draft', title = 'Synthetic case', body = 'A synthetic body.', scope = { may_apply_to: ['synthetic only'], excludes: ['real cases'] }, refs = [{ ref_type: 'lists_item', list_item_id: 'SYNTH-LIST-1' }, { ref_type: 'kb_document', document_number: 'SYNTH-DOC-1', kb_filename: 'synthetic.pdf', kb_verify_status: 'pending' }] } = {}) => [
   '---', `knowledge_id: ${id}`, `card_version: ${version}`, `status: ${status}`, `title: ${title}`,
@@ -262,4 +262,27 @@ test('excluded, unconfirmed and note scope values never become search terms', as
   assert.equal(built.searchTerms.includes('AXIEZ'), true);
   for (const term of ['real cases', 'synthetic only', 'other products only']) assert.equal(built.searchTerms.includes(term), false);
   assert.deepEqual(built.modelScope.excludes, ['real cases']);
+});
+
+test('KB publication audit reports contract violations without changing card data', () => {
+  assert.deepEqual(auditKbPublicationRefs([
+    { ref_type: 'kb_document', kb_verify_status: 'catalog_matched', kb_filename: 'A.pdf' },
+    { ref_type: 'kb_document', kb_verify_status: 'content_reviewed', kb_filename: 'B.pdf' },
+    { ref_type: 'kb_document', kb_verify_status: 'not_in_catalog', kb_filename: '' },
+    { ref_type: 'kb_document', kb_verify_status: 'catalog_matched' },
+    { ref_type: 'kb_document', kb_verify_status: 'content_reviewed', kb_filename: '' },
+    { ref_type: 'kb_document', kb_verify_status: 'not_in_catalog', kb_filename: 'C.pdf' },
+    { ref_type: 'kb_document', kb_verify_status: 'pending' },
+    { ref_type: 'kb_document', kb_verify_status: 'catalog_ambiguous' },
+    { ref_type: 'kb_document', kb_verify_status: 'filename_in_catalog', kb_filename: 'C.pdf' },
+    { ref_type: 'kb_document', kb_verify_status: 'not_reviewed' },
+  ]), [
+    { referenceIndex: 3, reason: 'kb_filename_required' },
+    { referenceIndex: 4, reason: 'kb_filename_required' },
+    { referenceIndex: 5, reason: 'kb_filename_must_be_empty' },
+    { referenceIndex: 6, reason: 'unresolved_kb_reference' },
+    { referenceIndex: 7, reason: 'unresolved_kb_reference' },
+    { referenceIndex: 8, reason: 'status_outside_contract' },
+    { referenceIndex: 9, reason: 'status_outside_contract' },
+  ]);
 });

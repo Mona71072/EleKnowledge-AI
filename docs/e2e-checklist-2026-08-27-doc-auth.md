@@ -25,6 +25,8 @@ PR #50 のマージ条件だった実環境 E2E 4 ケースの**対象・期待�
 - **client 分岐**: `getIdToken()` がトークンを返せない → **API を呼ばずに** `DocumentAuthRequiredError` → `/login?next=...`
 - **server 分岐**: トークン付きで `GET /rag/document` を呼び、**401/403 応答を受けて** `DocumentAuthRequiredError` → `/login?next=...`
 
+> 注（2026-12-03）: 上は 2026-08-27 の確認の時点の動き。その後、403 はログイン画面へ送らず、その場に案内を出す形に変えた（`DocumentForbiddenError`。401 は今までどおりログイン画面へ）。このチェックリストのケースは当時の記録として残す。
+
 ---
 
 ## ケース1: 未ログイン（client 分岐）
