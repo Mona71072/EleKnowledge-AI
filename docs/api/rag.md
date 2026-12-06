@@ -21,7 +21,7 @@ related-code: lambda/rag/, frontend/src/app/chat/
 
 ## POST /rag/query
 
-> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`filters.modelType` の検索前フィルタの形（`in` 1 個）は 2026-12-04 に app.py と実 KB で照合（未デプロイ）
+> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`filters.modelType` の検索前フィルタの形（`in` 1 個）は 2026-12-04 に app.py と実 KB で照合（未デプロイ）。clientRequestId` は 2026-11-26 に app.py と単体テスト（`tests/unit/test_rag_client_request_id.py`）で照合（develop マージ・SAM デプロイ前）。画面が読み直す間隔・回数・期限（2 秒・30 回・90 秒。履歴の取得と、回答が見つかった後に画面へ出すための読み込み直しは、それぞれ 12 秒まで）は 2026-11-27 に `frontend/src/hooks/useRagStream.ts`・`frontend/src/lib/rag-stream.mjs` と画面のテスト（`frontend/tests/use-rag-stream.test.mjs`・`rag-stream.test.mjs`）で照合。実環境の画面では未確認
 
 RAGクエリ実行
 
@@ -32,10 +32,25 @@ RAGクエリ実行
   "userId": "user_xxxxx",
   "query": "火災管制運転の動作は？",
   "mode": "normal",
+  "clientRequestId": "0f8fad5b-d9cb-469f-a165-70867728950e",
   "filters": { "category": "spec", "modelType": "AXIEZ" }
 }
 ```
 
+- `clientRequestId`（任意。2026-11-26 追加、#255。develop マージ・SAM デプロイ前）: 画面が送信ごとに作る ID（`crypto.randomUUID()`）。形は UUID（じっくり調べるの API の `clientRequestId` と同じ）。
+  - 文字列でない値・UUID でない形は **400** `ValidationError`（`clientRequestId must be a UUID`）。省略・`null` は従来どおり受け付ける（古い画面との互換）。
+  - サーバーはこの値を、その要求の **assistant の行** に `clientRequestId` として保存する（回答・該当なし・聞き返し・ノウハウだけの回答のすべて。user の行には付けない。送られたままの文字で保存する）。応答の本文には含めない。
+  - クライアントが決める値なので、認可や行の特定（キー）には使わない。`userId` は従来どおり JWT から取る。
+  - 用途: 回答が画面に届かなかった時、画面は `GET /chat/sessions/{sessionId}/messages` を読み直し、同じ `clientRequestId` を持つ assistant の行がある時だけ「回答が届いた」とみなす。履歴の順序や質問の文面では照合しない（二つの要求の書き込みが交差して「質問 A → 質問 B → A への回答」の順に保存されることがあるため）。画面は同じ質問を自動で送り直さない。
+  - 画面が読み直す条件（2 秒待ってから確認し、最大 30 回。始めてから 90 秒を過ぎたら、回数が残っていても次の確認を始めない。確認がすぐ返れば全体でおよそ 60 秒、確認の通信が返らない時でも最長でおよそ 2 分で打ち切る。その間は同じ会話で次の質問を送れない）:
+    - 続きの会話（`sessionId` を付けた送信）で、同期の応答が 504（API Gateway の 29 秒の上限）だった時
+    - 続きの会話で、ストリーミングが途中で切れた時・質問が届いたか分からない時。受付のイベントまで届いていれば、新しい会話でもその `sessionId` で読み直す
+  - 読み直さない場合:
+    - 新しい会話（`sessionId` 無し）で、会話の ID が画面に届かなかった時。ID が無いので履歴は引けない。会話の一覧（`GET /chat/sessions`）を一定の間確かめ直し、一覧で確かめるよう案内する
+    - 同期の要求が、HTTP の応答を受け取る前に切れた時（504 以外の失敗）。通常のエラーとして表示する
+    - 送信の後に利用者が別の会話へ移っていた時。回答は元の会話に保存され、開き直せば読める
+  - ストリーミングの経路（`POST /rag/query/stream`）でも同じ項目・同じ検証・同じ保存。
+  - 配備の順番: Lambda（同期とストリーミングの両方）が先、画面が後。画面が先だと、古い Lambda は値を保存しないので、読み直しは回答を見つけられず「開き直して確認」の案内になる（要求そのものは失敗しない）。
 - `mode`: `normal`（標準 RAG）| `spec`（仕様確認モード。非推奨）| `law`（法令モード）。省略・`null`・空文字（`""`）の場合は `normal` として扱う。実装 [app.py](../../lambda/rag/rag-function/app.py) 参照。
   - 上記の受理値・正規化対象以外の値（数値・真偽値・配列・オブジェクト等を含む）は **400** `ValidationError`（`Unsupported RAG mode`）。
   - `law` は開発環境で機能フラグと法令 KB が設定されているときだけ使える。無効のときは **403** `FeatureUnavailable`（`法令モードは利用できません`）。
@@ -262,13 +277,13 @@ CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文�
 
 全行の共通項目: `schemaVersion`（現在 `1`）, `event`, `requestId`（API Gateway のリクエスト ID。アクセスログの `requestId` と同じ値）, `route`（API Gateway の `resourcePath`。パス値は含まない）, `statusCode`（HTTP 応答が決まる前の行は `null`）, `latencyMs`（リクエスト開始からその行を出すまでの経過ミリ秒）, `ragLogicVersion`（SAMの必須パラメータ`RagLogicVersion`から環境変数`RAG_LOGIC_VERSION`へ渡す、検証済みソースのGit SHA）。旧配信や環境変数未設定時の互換フォールバックだけを`unknown`とする。
 
-> 最終検証: 2026-10-14 — `RagLogicVersion`のSAM配線・必須指定・Git SHA形式をテンプレートと単体テストで照合。AWS未反映。
+> 最終検証: 2026-10-14 — `RagLogicVersion`のSAM配線・必須指定・Git SHA形式をテンプレートと単体テストで照合。AWS未反映。 `rag_request` の `clientRequestId`・`firstAnswerDeltaMs` は 2026-11-26 に `telemetry.py` と単体テストで照合（develop マージ・SAM デプロイ前）。
 
 `errorFingerprint` は `rag_error` に付く。段階（`stage`）・例外の型（`exceptionClass`）・エラーコードを `|` で連結した文字列の SHA-256 の先頭 16 文字。鍵は使わず、例外の文面・ID・本文は入力に含めないため、同一原因なら文面が違っても同じ値になる。
 
 | event | 主な項目（共通項目に加えて） | 用途 |
 |---|---|---|
-| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`。ストリーミング（`POST /rag/query/stream`。`itai` 環境のみ、develop マージ前）のときは `streamed`（`true`）・`firstEventMs`・`firstDeltaMs` が付く。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
+| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`, `clientRequestId`（2026-11-26 追加。要求の値が UUID の形の時だけ。それ以外・省略は `null`。画面の計測 `rag_client_timing`（[chat.md](chat.md) の `POST /chat/client-timing`）と突き合わせる）。ストリーミング（`POST /rag/query/stream`。`itai` 環境のみ、develop マージ前）の行には `streamed`（`true`）, `firstEventMs`, `firstDeltaMs`（種別を問わない最初の `delta` まで）, `firstAnswerDeltaMs`（2026-11-26 追加。注記を除いた最初の生成本文の `delta` まで。聞き返し・該当なしは `null`）。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
 | `stream_emit_failed` | `name`（イベントの名前）, `errorType`（例外の種類）。共通項目は付かない | ストリーミングの途中経過を 1 件組み立てられなかった（回答は続ける）。`itai` 環境のみ、develop マージ前 |
 | `rag_error` | `statusCode`（500。生成の時間切れは 503）, `stage`（retrieve / generate / save / history / `unknown`）, `errorCode`, `exceptionClass`, `errorFingerprint` | 500 の段階と原因。同一原因の集約は `errorFingerprint` で行う |
 | `document_open` | `statusCode`（200）, `documentName` | 資料到達の追跡 |

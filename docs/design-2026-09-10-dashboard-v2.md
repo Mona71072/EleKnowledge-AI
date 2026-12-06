@@ -164,11 +164,13 @@ Logs Insights への深いリンクはコンソール URL に時間範囲とク�
 
 ### 2.8 状態色の閾値（アラームと一致させる）
 
+> 最終検証: 2026-12-03 — 「rag p90（昨日）」の行のアラーム名だけ。監視テンプレートの `P2-rag-duration-p90` と、`rag-duration-max` を外したことを照合。ほかの行は見ていない
+
 | 指標 | 正常 | 注意 | 悪化 | 重大 | 根拠 |
 |---|---|---|---|---|---|
 | 現在の ALARM | なし | P2 のみ | — | P1 あり | ランブック §1 の P1 / P2 定義 |
 | 5xx（昨日、4 API + Amplify） | 0 | 1–5 | 6–20 | 21〜 | 既存 `THRESHOLDS` を踏襲。1 件でも P1 が鳴る設計なので注意から始める |
-| rag p90（昨日） | ≤ 20 s | ≤ 25 s | ≤ 29 s | > 29 s | SLO p90 20 s（Q1 決定）= P2 `rag-duration-p90`、P1 `rag-duration-max` 25 s、API GW 制限 29 s |
+| rag p90（昨日） | ≤ 20 s | ≤ 25 s | ≤ 29 s | > 29 s | SLO p90 20 s（Q1 決定）= P2 `rag-duration-p90`（2026-12-03 から、5 分ごとの p90 が 20 s 超の 5 分が直近 1 時間に 3 つ以上で鳴る）。25 s の `rag-duration-max` は 2026-12-03 に外した（画面の「注意」の 25 s は変えていない。アラームと一致しない点はランブック §1.1 の理由による）、API GW 制限 29 s |
 | rag 最大（昨日） | ≤ 25 s | ≤ 29 s | > 29 s | — | 25 s 超は 504 の可能性、29 s 超は 504 が確実に出ている |
 | Bedrock 費（昨日推定） | — | 7 日中央値の 3 倍超かつ 1 USD 超 | — | — | 暴走呼び出しの検知。1 USD の下限で少額期のノイズを避ける |
 | 集計鮮度 | 前日行あり | 09:00 JST に前日行なし | — | — | ランブック §5.4 |
@@ -260,9 +262,11 @@ SLO は **p90 20 s** と決めた（Q1、itai 2026-09-10）。`AGENTS.md` の「
 
 ### 4.4 ダッシュボードからの導線
 
+> 最終検証: 2026-12-03 — 手順 3 の案内先と時間範囲だけ。`lambda/metrics/read/app.py` の `log_hint` が返す案内先（`rag-request-latency`・`rag-slow-requests`・`rag-stream`）と p90 の時間範囲は単体テストで確認。保存クエリの名前（この 2 つと `slow-requests`）は、監視テンプレートの定義を読んで照合。配備後の画面では未確認
+
 1. アラームのメールが来る → 件名でアラーム名と P1/P2 が分かる（現状どおり）
 2. `/admin/dashboard` を開く → 「いま」に現在の ALARM、「出来事」に遷移時刻が並ぶ
-3. 行の「→ ログ」で Logs Insights を該当ロググループ・前後 15 分で開く。4xx なら `api-4xx-breakdown`、5xx なら `rag-error-lines`、遅延なら `slow-requests`
+3. 行の「→ ログ」で Logs Insights を該当ロググループ・前後 15 分で開く。p90 のアラーム（`rag-duration-p90`・`rag-stream-duration-p90`・`rag-stream-first-text-p90`）は直近 1 時間のうち 3 区切りで鳴るので、75 分前から 15 分後までを開く（2026-12-03）。ストリーミングのアラームは `/aws/lambda/rag-stream-<環境>` を開く。4xx なら `api-4xx-breakdown`、5xx なら `rag-error-lines`、遅延なら `slow-requests`（API Gateway のログ）。同期の回答の時間のアラーム（`rag-duration-p90`）は、アラームと同じ行を出す `rag-request-latency`。P1 だった頃の `P1-rag-duration-max` の履歴は、Lambda の `REPORT` を読む `rag-slow-requests`（2026-11-26）
 4. `apiRequestId` を `request-by-id` に貼れば、アクセスログと Lambda ログを照合できる。利用者単位の記録は認可済み DynamoDB 側で確認する
 
 **○ 任意の拡張「行内の内訳」**: 出来事の行を開くと、read API がその時間帯（前後 15 分）について Logs Insights の `StartQuery` を 1 本流し（5〜10 秒）、結果の**集計だけ**を行内に出す。4xx なら `errorType × status × resourcePath`、5xx なら `stage × errorCode`、いずれも `apiRequestId` の上位 5 件。ログ本文は出さず、本文が要るときは同じ条件で Logs Insights を開く。アプリ内ログビューアを作らずに「どこで何が」の 8 割を画面で済ませられる。費用は走査量課金（△ 1 GB あたり数セント）で、この規模では無視できる。I1・I2 が入った後に足す。

@@ -463,3 +463,20 @@ def test_knowhow_only_saves_the_card_ids_it_answered_from(rag_app, monkeypatch):
     user = next(item for item in items if item["role"] == "user")
     assert assistant["knowhowCardIds"] == ["KH-SYN-001"]
     assert "knowhowCardIds" not in user
+
+
+def test_knowhow_only_saves_the_client_request_id_on_the_answer_row(rag_app, monkeypatch):
+    """#255: ノウハウだけで答えた行にも、送信ごとの clientRequestId を残す（通常の回答と同じ。質問の行には付けない）。"""
+    writer = rag_app.save_message_to_dynamodb
+    _knowhow_only(rag_app, monkeypatch)
+    monkeypatch.setattr(rag_app, "save_message_to_dynamodb", writer)
+    table = MagicMock()
+    monkeypatch.setattr(rag_app, "chatlogs_table", table)
+    request_id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    response = rag_app.handle_rag_request(_event({
+        "query": "かごの走行中振動", "includeKnowhow": True, "knowhowOnly": True, "clientRequestId": request_id,
+    }), None, 0)
+    assert response["statusCode"] == 200
+    items = [call.kwargs["Item"] for call in table.put_item.call_args_list]
+    assert next(item for item in items if item["role"] == "assistant")["clientRequestId"] == request_id
+    assert "clientRequestId" not in next(item for item in items if item["role"] == "user")

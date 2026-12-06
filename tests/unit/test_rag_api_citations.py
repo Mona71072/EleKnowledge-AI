@@ -828,7 +828,7 @@ def test_handler_streaming_does_not_pass_citation_switches(rag_app, monkeypatch,
         def emit(self, name, data):
             pass
 
-        def delta(self, text):
+        def delta(self, text, kind=None):
             pass
 
     monkeypatch.setattr(rag_app, 'generate_response_with_claude', fake_generate)
