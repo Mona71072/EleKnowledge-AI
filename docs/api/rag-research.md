@@ -19,7 +19,7 @@ related-code:
 
 # じっくりモード API
 
-> **この文書の位置づけ（2026-11-24）:** `itai` 環境（スタック `EleKnowledge-itai-research`）で試行してきた実装の記録を、#251 で `develop` に入れるコードに合わせて持ってきたもの。本文の「develop は未反映」「itai 環境に配備済み」は、各節の「最終検証」の日付の時点の記述。**共有 dev には、じっくり調べるのスタックはまだ無い**（#251 のマージ後に、別スタック `EleKnowledge-dev-research` として作る）。
+> **この文書の位置づけ（2026-11-24）:** `itai` 環境（スタック `EleKnowledge-itai-research`）で試行してきた実装の記録を、#251 で `develop` に入れるコードに合わせて持ってきたもの。本文の「develop は未反映」「itai 環境に配備済み」は、各節の「最終検証」の日付の時点の記述。**共有 dev には、じっくり調べるのスタックはまだ無い。** #251 で `develop` に入るのは既定オフのコードとテストだけで、共有 dev に調査のスタックを作るか、誰に使わせるかは、別に決める（mona・itai、2026-12-06。#251・#253）。
 
 ## 提供条件
 
@@ -31,11 +31,11 @@ related-code:
 - 画面も同じ範囲に合わせる。管理者と確かめられるまで「じっくり調べる」の選択肢を出さず、この API も呼ばない（`frontend/src/hooks/useResearchAllowed.ts`）。画面の判定は使えない人に見せないためのもので、守るのはこの API の 403。
 - 判定の順は、機能オフ・dev 以外（404）→ 認証なし（401）→ 管理者でない（403）。
 - API は phase2 の `RagApi` とは別の API Gateway（`rag-research-api-<末尾>`）。Cognito の利用者プールは既存のもの（スタックの出力 `<ProjectName>-<Environment>-CognitoUserPoolArn`）を使う。IP の許可リストとスロットリング（毎秒 5・バースト 20）を自分で持ち、既存の WAF を関連付ける。利用者IDはJWTの `sub` から取得し、リクエスト本文の `userId` は使わない。
-- スタックは phase2 とは別。テンプレートは `infrastructure/sam/research-template.yaml` で、パラメータ `StackSuffix`（`itai`／`dev`）が資源の名前の末尾を決める。dev のスタックは `chatlogs-dev` 以外の会話の表を受け付けず、根拠の断片の短期保存（下記 S1）もオンにできない。
+- スタックは phase2 とは別。テンプレートは `infrastructure/sam/research-template.yaml` で、パラメータ `StackSuffix`（`itai`／`dev`）が資源の名前の末尾を決める。dev のスタックは `chatlogs-dev` 以外の会話の表を受け付けず、根拠の断片の短期保存（下記 S1）もオンにできない。これはテンプレートの作りの説明で、共有 dev に調査のスタックを作るか、誰に使わせるかは、まだ決めていない（別に決める。2026-12-06）。
 
 ## POST /rag/research
 
-> 最終検証: 2026-11-26 — #251 の `85fd16bc` のコードと照合した範囲は、202 の `pollAfterMs`・`modelFromQuestion`（`research_api.py`）と `sources` の要素数の検証（`research_request.py`）。共有 dev への配備は前で、実環境では未確認
+> 最終検証: 2026-12-06 — #251 の `e037da57` の `research_api.py`（`_handle_post`・`_replay_request`・`_clarify_is_live`）と照合した範囲は、`sessionId` のモードの照合（409 `SessionModeMismatch`）、同じ `clientRequestId` の再送（ジョブ・聞き返し・保存中の 503・消した会話の 404）、エラーの表。202 の `pollAfterMs`・`modelFromQuestion` と `sources` の要素数の検証（`research_request.py`）は 2026-11-26 に `85fd16bc` と照合したまま。共有 dev への配備は前で、実環境では未確認
 
 調査ジョブを作成し、workerを非同期起動する。
 
@@ -52,8 +52,8 @@ related-code:
 ```
 
 - `query`: 前後空白除去後に1〜2,000文字。
-- `clientRequestId`: 必須UUID。同じ送信の再試行には同じIDを使う。既存要求があれば同じjobIdを返す。
-- `sessionId`: 省略時は新規作成。指定時は所有者を確認し、他人・不存在を同じ404にする。
+- `clientRequestId`: 必須UUID。同じ送信の再試行には同じIDを使う。受付済みの ID の再送は、新しく作らずに最初の結果を返す（下の「同じ `clientRequestId` の再送」）。
+- `sessionId`: 省略時は新規作成。指定時は所有者を確認し、他人・不存在を同じ404にする。続けて会話のモードを確かめ、通常モード以外の会話（法令モードなど）なら `409 SessionModeMismatch` で断る（じっくりの行は通常モードの会話にだけ足す。通常の RAG API と同じ照合）。
 - `filters`: 任意。`category`（安定キー文字列または文字列配列）と `modelType` を受け付ける。
 - `sources`: 任意（段階 2'-c）。検索対象 `document`（技術資料）/ `law`（法令）/ `knowhow`（ノウハウ）の配列。省略時は `["document"]`。重複は除く。重複を除く前の入力が 4 要素以上（種類の数の 3 を超える）・空配列・未知の値・その利用者に使えない対象は `400 ValidationError`。使える対象は `GET /rag/research/quota` の `sources.available` で返す。
 - userId、質問本文、検索語はジョブ表へ複製しない。質問本文はchatlogsのuserメッセージだけに保存し、worker起動ペイロードは `{ "jobId": "..." }` のみ。
@@ -75,23 +75,35 @@ related-code:
 - `pollAfterMs`: 新しく受け付けたときは `5000`（最初の `GET /rag/research/{jobId}` までの待ち時間）。同じ `clientRequestId` の再送で既存のジョブを返すときは、`queued` なら `5000`、`completed` なら `0`、それ以外の状態では付かない。
 - `modelFromQuestion`: 質問から読み取った機種キー。読み取らなかったときは `null`（`docs/api/rag.md` の「質問からの機種の読み取り」と同じ）。新しく受け付けたときだけ付く。
 
-聞き返しが必要な質問は同期 `200` の `responseType: "clarify"` を返し、日次回数を消費しない。
+聞き返しが必要な質問は同期 `200` の `responseType: "clarify"` を返し、日次回数を消費しない。聞き返しでも `clientRequestId` を先に押さえてから、質問と聞き返しの行を会話に保存する。
+
+同じ `clientRequestId` の再送（受付の最初と、予約が重なった時の両方で同じ扱い）:
+
+| 最初の要求の状態 | 再送への応答 |
+|---|---|
+| ジョブを受け付け済み | `202`。同じ `jobId` と、その時点の `status`（`pollAfterMs` は上のとおり） |
+| 聞き返しを保存し終えた | `200`。最初と同じ聞き返し（同じ `sessionId`・`userMessageId`・`aiMessageId`・`clarifyQuestions`）。会話は作り直さない |
+| 聞き返しを保存している途中 | `503 ResearchUnavailable`。少し待って同じ ID で送り直す（保存が済めば上の `200` になる） |
+| 聞き返しの行がもう無い（会話を消した・TTL 切れ・本人の行でない） | `404 NotFound` |
+
+聞き返しの保存に失敗した時は、押さえた `clientRequestId` を外すので、同じ ID の再送で作り直せる。
 
 | Status | Error | 意味 |
 |---|---|---|
 | 400 | `ValidationError` | 入力不正 |
 | 401 | `Unauthorized` | Cognito `sub` がない |
 | 403 | `FeatureUnavailable` | 管理者グループでない（「提供条件」。ほかの 3 つの経路も同じ） |
-| 404 | `NotFound` | 機能off、dev以外、または所有しないセッション |
+| 404 | `NotFound` | 機能off、dev以外、所有しないセッション、または再送した聞き返しの行がもう無い（上の表） |
 | 409 | `ResearchAlreadyRunning` | 同一利用者の別ジョブが進行中 |
+| 409 | `SessionModeMismatch` | 指定した `sessionId` が通常モード以外の会話（法令モードなど）。本文に `message`（このチャットモードでは既存セッションを再利用できません）が付く |
 | 429 | `DailyLimitExceeded` / `DailyAttemptLimitExceeded` | JST日次上限 |
-| 503 | `ResearchUnavailable` | 予約・chatlogs保存・worker起動に失敗 |
+| 503 | `ResearchUnavailable` | 予約・chatlogs保存・worker起動に失敗。または、同じ `clientRequestId` の聞き返しを保存している途中の再送（上の表） |
 
 回数、同時実行ロック、起動回数、冪等キー、job行はDynamoDB `TransactWriteItems` で原子的に確保する。上限は成功10回/日、起動20回/日、同時実行1件。起動失敗・workerタイムアウトは予約日の成功回数を1回だけ返す。
 
 ## GET /rag/research/{jobId}
 
-> 最終検証: 2026-12-03 — #253 の指摘で、例の `pollAfterMs` と決まり方を `85fd16bc` と照合。`research_api.py` の `_job_response`（209〜214 行）、`research_worker.py` の `_set_progress`（616〜623 行）と各段階の呼び出し（searching 1088 行、checking 1341 行）。共有 dev への配備は前で、実環境では未確認
+> 最終検証: 2026-12-06 — 完了時の `message` の扱い（削除済み・期限切れの回答を含めない）を、#251 の `e037da57` の `research_api.py`（`_job_response`・`_is_live_message`）と照合。それ以外は 2026-12-03 のまま: #253 の指摘で、例の `pollAfterMs` と決まり方を `85fd16bc` と照合（行番号は `85fd16bc` のもの）。`research_api.py` の `_job_response`（209〜214 行）、`research_worker.py` の `_set_progress`（616〜623 行）と各段階の呼び出し（searching 1088 行、checking 1341 行）。共有 dev への配備は前で、実環境では未確認
 
 所有者のjob状態だけを返す。他人・不存在は同じ404。
 
@@ -114,7 +126,7 @@ related-code:
 | `running` で `checking`（照合中） | `3000`。worker が保存し、GET がそのまま返す |
 | `checking` の後（`saving` など） | 保存済みの `3000` がそのまま返る（worker は値を消さない） |
 
-つまり `pollAfterMs` は、受付時（POST の 202）は `5000`、以後は worker が段階ごとに保存した値を GET がそのまま返す。期限超過のqueued/running jobはこの取得時に条件付きで失敗化し、quota返却とロック解除を行う。完了時は `message` に既存chatlogsのassistantメッセージを含む。検索語・根拠本文はjob状態APIへ返さない。
+つまり `pollAfterMs` は、受付時（POST の 202）は `5000`、以後は worker が段階ごとに保存した値を GET がそのまま返す。期限超過のqueued/running jobはこの取得時に条件付きで失敗化し、quota返却とロック解除を行う。完了時は `message` に既存chatlogsのassistantメッセージを含む（`messageId`・`id`・`role`・`content`・`timestamp`・`citations`・`sourceDocuments`・`responseType`・`research`・`clarifyQuestions` のうち、行にある項目）。**回答の行が削除済み（会話を消した）・期限切れ（TTL）・本人の行でない時は、`message` を付けない。** `status` は `completed` のまま返る（通常チャットの履歴が、消した会話と期限切れの行を返さないのと同じ扱い）。検索語・根拠本文はjob状態APIへ返さない。
 
 ## GET /rag/research?sessionId=...
 
