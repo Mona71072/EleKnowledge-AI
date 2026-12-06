@@ -642,7 +642,12 @@ def test_monitoring_stream_alarms_exist_only_where_the_function_name_is_given():
     for name, suffix in STREAM_ALARMS.items():
         props = resources[name]['Properties']
         assert props['AlarmName'] == '${ProjectName}-${Environment}-' + suffix
-        assert props['AlarmActions'] == ['AlertTopic'] and props['OKActions'] == ['AlertTopic']
+        assert props['AlarmActions'] == ['AlertTopic']
+        # 復旧（OK）の通知は P1 だけ。P2 は ALARM だけを通知する（2026-12-03）
+        if suffix.startswith('P1-'):
+            assert props['OKActions'] == ['AlertTopic']
+        else:
+            assert 'OKActions' not in props
         assert props['TreatMissingData'] == 'notBreaching'
         assert '§5.9' in props['AlarmDescription']
 
@@ -663,7 +668,9 @@ def test_monitoring_stream_alarm_thresholds_follow_the_design():
         'AWS/Lambda', 'Duration', 'Maximum', 300)
     assert longest['Dimensions'] == dimensions and longest['Threshold'] == 'RagStreamDurationMaxThresholdMs'
     p90 = resources['RagStreamDurationP90Alarm']['Properties']
-    assert (p90['MetricName'], p90['ExtendedStatistic'], p90['Period']) == ('Duration', 'p90', 900)
+    # 1 件の遅い回答では鳴らさない: 5 分ごとの p90 が超えた 5 分が、直近 1 時間に 3 つ以上（2026-12-03）
+    assert (p90['MetricName'], p90['ExtendedStatistic'], p90['Period']) == ('Duration', 'p90', 300)
+    assert (p90['EvaluationPeriods'], p90['DatapointsToAlarm']) == (12, 3)
     assert p90['Dimensions'] == dimensions and p90['Threshold'] == 'RagStreamDurationP90ThresholdMs'
     errors = resources['RagStreamErrorsAlarm']['Properties']
     assert (errors['Namespace'], errors['MetricName'], errors['Statistic'], errors['Period'], errors['Threshold']) == (
@@ -681,7 +688,8 @@ def test_monitoring_stream_log_metrics_read_the_rag_request_line_of_the_stream_f
     assert metric['MetricValue'] == '$.firstDeltaMs' and 'DefaultValue' not in metric
     first_alarm = resources['RagStreamFirstTextP90Alarm']['Properties']
     assert (first_alarm['Namespace'], first_alarm['MetricName']) == (metric['MetricNamespace'], metric['MetricName'])
-    assert (first_alarm['ExtendedStatistic'], first_alarm['Period']) == ('p90', 900)
+    assert (first_alarm['ExtendedStatistic'], first_alarm['Period']) == ('p90', 300)
+    assert (first_alarm['EvaluationPeriods'], first_alarm['DatapointsToAlarm']) == (12, 3)
     assert first_alarm['Threshold'] == 'RagStreamFirstTextP90ThresholdMs'
 
     lost = resources['RagStreamAnswerLostFilter']['Properties']

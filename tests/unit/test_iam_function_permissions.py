@@ -26,7 +26,7 @@ CloudFormationLoader.add_multi_constructor("!", _construct_tagged_value)
 
 def _template(name):
     path = ROOT / "infrastructure" / "sam" / name
-    return yaml.load(path.read_text(), Loader=CloudFormationLoader)
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=CloudFormationLoader)
 
 
 def _role_for_function(template, function_name):
