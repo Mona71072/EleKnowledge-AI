@@ -485,3 +485,44 @@ def test_completion_checks_that_the_question_row_is_not_deleted():
     assert _unpack(check["Key"]) == {"sessionId": "session-1", "messageId": "m1"}
     assert "attribute_exists(messageId)" in check["ConditionExpression"]
     assert "#del = :false" in check["ConditionExpression"]
+
+
+@patch.dict("os.environ", {
+    "RESEARCH_MODE_ENABLED": "beta",
+    "RESEARCH_JOBS_TABLE": "research-jobs-test",
+    "CHATLOGS_TABLE": "chatlogs-test",
+    "RESEARCH_WORKER_FUNCTION": "rag-research-worker-dev",
+}, clear=False)
+@pytest.mark.parametrize("stored_mode, status, error", [
+    ("law", 409, "SessionModeMismatch"),
+    (None, 404, "NotFound"),
+])
+def test_post_rejects_a_session_of_another_mode_before_saving(stored_mode, status, error):
+    """指摘 2: 通常の RAG API と同じく、法令の会話に通常モードの行を混ぜない。"""
+    saved = []
+    fake_app = SimpleNamespace(
+        generate_session_id=lambda: "session-new",
+        generate_message_id=lambda: "message-1",
+        owns_session=lambda *args, **kwargs: True,
+        get_session_rag_mode=lambda session_id: stored_mode,
+        get_chat_history=lambda *args, **kwargs: [],
+        needs_clarify=lambda *args, **kwargs: (True, ["機種は？"]),
+        build_clarify_content=lambda questions: "教えてください",
+        _fallback_session_title=lambda query: query[:50],
+        save_message_to_dynamodb=lambda **kwargs: saved.append(kwargs) or "id",
+    )
+    body = {"query": "異音がする", "clientRequestId": "550e8400-e29b-41d4-a716-446655440000",
+            "sessionId": "law-session"}
+    with (
+        patch.object(research_api, "_load_rag_app", return_value=fake_app),
+        patch.object(research_api, "_get_request_record", return_value=None),
+        patch.object(research_api.research_job_store, "reserve_research_job") as reserve,
+    ):
+        result = research_api._handle_post(
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", Mock(), Mock(),
+        )
+
+    assert result["statusCode"] == status
+    assert json.loads(result["body"])["error"] == error
+    assert saved == []
+    reserve.assert_not_called()
