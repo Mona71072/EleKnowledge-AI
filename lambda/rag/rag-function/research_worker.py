@@ -891,6 +891,11 @@ def _merge_extra(existing, extra, limit):
     return merged
 
 
+def _failed_count(records):
+    """法令・ノウハウの検索の記録のうち、失敗した検索の数。"""
+    return sum(1 for record in records if record.get("failed"))
+
+
 class _Lanes:
     """1 回の調査の検索結果（技術資料・法令・ノウハウ）と、トレースの材料。"""
 
@@ -1072,6 +1077,7 @@ def run_research(app, question, filters, *, progress, deadline, previous_rows=No
     lanes = _Lanes()
     phase = time.monotonic()
     hints = []
+    all_failed = {}  # 法令・ノウハウの初回の検索が全部失敗したか（技術資料は _run_searches が例外にする）
     if "knowhow" in sources:
         # F5: ノウハウを先に検索し、カードが参照する資料を技術資料の検索語に足す
         knowhow_queries = [research_question] + ([plan["knowhowQuery"]] if plan.get("knowhowQuery") else [])
@@ -1080,6 +1086,8 @@ def run_research(app, question, filters, *, progress, deadline, previous_rows=No
         )
         trace["searches"].extend(records)
         lanes.search_count += len(records)
+        lanes.failures += _failed_count(records)
+        all_failed["knowhow"] = bool(records) and _failed_count(records) == len(records)
     searches = [{"query": _with_hints(research_question, hints), "purpose": "質問への直接回答を検索"}]
     for item in plan["searches"]:
         if item["query"] not in {search["query"] for search in searches}:
@@ -1096,7 +1104,12 @@ def run_research(app, question, filters, *, progress, deadline, previous_rows=No
         lanes.law, records = research_sources.search_law(app, law_queries, deadline=deadline)
         trace["searches"].extend(records)
         lanes.search_count += len(records)
+        lanes.failures += _failed_count(records)
+        all_failed["law"] = bool(records) and _failed_count(records) == len(records)
     timings["searchMs"] = int((time.monotonic() - phase) * 1000)
+    if not searches and sources and all(all_failed.get(kind) for kind in sources):
+        # 選んだ検索先がすべて失敗したら「見つからない」で完了させず、ジョブを失敗にする（日次枠を返す）
+        raise RuntimeError("All research searches failed")
 
     phase = time.monotonic()
     if searches:
@@ -1200,6 +1213,7 @@ def run_research(app, question, filters, *, progress, deadline, previous_rows=No
             records = [{**record, "query": f"（根拠の抜粋 {len(query)} 字）"} for record in records]
         trace["searches"].extend(records)
         lanes.search_count += len(records)
+        lanes.failures += _failed_count(records)
         before = len(lanes.law)
         lanes.law = _merge_extra(lanes.law, extra, research_sources.MAX_LAW_EVIDENCE)
         return len(lanes.law) - before

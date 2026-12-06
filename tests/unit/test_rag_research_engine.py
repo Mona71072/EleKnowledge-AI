@@ -1093,3 +1093,24 @@ def test_review1_completion_requires_the_question_row_to_be_live():
     with patch.object(worker.job_store, "complete_research_job") as complete:
         worker._complete(Mock(), "jobs", "chatlogs", job, "lease", result, app)
     assert complete.call_args.kwargs["question_message_id"] == "m1"
+
+
+def _failing_law_app(**kwargs):
+    app = _app({"research_plan": [_plan()], "research_judge": [_judge(("A1", "missing", None))]},
+               [_doc("s3://b/a.pdf")], law=[("第1条", LAW_TEXT)], **kwargs)
+    app.query_law_knowledge_base = Mock(side_effect=TimeoutError("law kb timeout"))
+    return app
+
+
+def test_review4_all_selected_sources_failing_fails_the_job():
+    """指摘 4: 選んだ検索先（法令だけ）がすべて失敗したら「見つからない」で完了させず、ジョブを失敗にする（枠を返す）。"""
+    app = _failing_law_app()
+    with pytest.raises(RuntimeError):
+        _run(app, filters={"sources": ["law"]})
+
+
+def test_review4_law_failures_are_counted_when_documents_succeed():
+    """指摘 4: 技術資料が取れていれば調査は続けるが、法令の検索の失敗は searchFailures に数える。"""
+    app = _failing_law_app()
+    result, _ = _run(app, filters={"sources": ["document", "law"]})
+    assert result["research"]["searchFailures"] >= 1  # 計画に lawQuery が無いので法令の初回の検索は 1 本
