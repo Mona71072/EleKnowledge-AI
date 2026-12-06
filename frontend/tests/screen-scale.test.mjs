@@ -44,8 +44,8 @@ const PX_STRING = new RegExp('\\b' + SIZE_KEYS + '\\s*:\\s*([\'"`])[^\'"`]*\\d(?
 // lineHeight は、数だけなら倍率（単位なし）なので、ここでは見ない
 const NUMBER_KEYS = SIZE_KEYS.replace('lineHeight|', '');
 const PX_NUMBER = new RegExp('\\b' + NUMBER_KEYS + '\\s*:\\s*(?!-?0\\s*[,}\\n])-?\\d+(?:\\.\\d+)?\\s*(?=[,}\\n])', 'g');
-// 要素の style に直に入れる指定（`el.style.height = '42px'`）
-const PX_ASSIGNED = /\.style\.[A-Za-z]+\s*=\s*(['"`])[^'"`]*\d(?:\.\d+)?px[^'"`]*\1/g;
+// 要素の style に直に入れる指定（`el.style.height = '42px'`）。大きさの項目だけを見る（線の太さは px のままでよい）
+const PX_ASSIGNED = new RegExp('\\.style\\.' + SIZE_KEYS + '\\s*=\\s*([\'"`])[^\'"`]*\\d(?:\\.\\d+)?px[^\'"`]*\\1', 'g');
 
 /** style などに直に書いた大きさで、px になるもの */
 export function pxInlineSizes(source) {
@@ -103,4 +103,5 @@ test('検査そのものが、px の直書きを見つけられる', () => {
   // 要素の style に直に入れる px も止める。計算した値を入れるもの（テンプレート文字列の式）は通す
   assert.deepEqual(pxInlineSizes("el.style.height = '42px'; el.style.height = 'auto';"), [".style.height = '42px'"]);
   assert.deepEqual(pxInlineSizes('el.style.height = `${Math.min(el.scrollHeight, limit)}px`;'), []);
+  assert.deepEqual(pxInlineSizes("el.style.borderWidth = '1px';"), []);
 });
