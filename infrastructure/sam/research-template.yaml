@@ -169,6 +169,12 @@ Parameters:
     Description: >-
       Stream of the chatlogs table (optional). With a stream, evidence is deleted right after a conversation
       is deleted; without it (chatlogs-itai has none), the hourly sweep deletes it.
+  AlertTopicArn:
+    Type: String
+    Default: ''
+    Description: >-
+      SNS topic for the P1 alarm of this API (AGENTS.md "API の追加と監視"). Pass the monitoring stack's
+      export <ProjectName>-<Environment>-AlertTopicArn. Empty = the alarm is created without notifications.
 
 Conditions:
   ResearchEnabled: !And
@@ -198,6 +204,9 @@ Conditions:
   ChatLogsStreamEnabled: !And
     - !Condition ResearchEnabled
     - !Not [!Equals [!Ref ChatLogsStreamArn, '']]
+  HasAlertTopic: !And
+    - !Condition ResearchEnabled
+    - !Not [!Equals [!Ref AlertTopicArn, '']]
 
 Globals:
   Function:
@@ -775,6 +784,35 @@ Resources:
     Properties:
       WebACLArn: !Ref WebAclArn
       ResourceArn: !Sub arn:aws:apigateway:${AWS::Region}::/restapis/${ResearchApi}/stages/${Environment}
+
+  # P1（AGENTS.md「API の追加と監視」）: 調査 API の 5XX。monitoring-template の RagApi5xxAlarm と同じ形。
+  # 調査 API は例外を 500 で return するので、Lambda の Errors には乗らない。名前は StackSuffix で分ける（itai / dev）
+  ResearchApi5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: ResearchEnabled
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+      AlarmName: !Sub ${ProjectName}-${StackSuffix}-P1-research-api-5xx
+      AlarmDescription: !Sub "Research API (じっくり調べる) returned 5XX → 最初に見る場所: ロググループ /aws/lambda/rag-research-api-${StackSuffix} の request_failed"
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions: [{ Name: ApiName, Value: !Sub 'rag-research-api-${StackSuffix}' }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
 
   ResearchWorker:
     Type: AWS::Serverless::Function

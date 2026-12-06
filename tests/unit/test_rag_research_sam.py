@@ -218,3 +218,21 @@ def test_rules_refuse_the_chat_table_of_the_other_environment_and_evidence_stora
     # 共有 dev では、根拠の断片の短期保存をオンにできない（PR #206 の条件）
     assert "EvidenceStoreMode" in text["DevStackUsesDevChatLogs"] and '"off"' in text["DevStackUsesDevChatLogs"]
     assert template["Parameters"]["ChatLogsTableName"]["AllowedValues"] == ["chatlogs-itai", "chatlogs-dev"]
+
+
+def test_research_api_has_a_p1_5xx_alarm_in_its_own_stack(template):
+    """AGENTS.md「API の追加と監視」: 調査 API の 5XX の P1 アラーム（monitoring-template の RAG API と同じ形）。"""
+    alarm = template["Resources"]["ResearchApi5xxAlarm"]
+    assert alarm["Condition"] == "ResearchEnabled"
+    props = alarm["Properties"]
+    assert "-P1-" in _named(props["AlarmName"]) and "${StackSuffix}" in _named(props["AlarmName"])
+    assert props["Namespace"] == "AWS/ApiGateway" and props["MetricName"] == "5XXError"
+    # 監視するのはこのスタックの API（ResearchApi の Name と同じ）
+    assert _named(props["Dimensions"][0]["Value"]) == _named(_function(template, "ResearchApi")["Name"])
+    assert props["Dimensions"][0]["Name"] == "ApiName"
+    assert (props["Statistic"], props["Period"], props["Threshold"]) == ("Sum", 300, 1)
+    assert props["TreatMissingData"] == "notBreaching"
+    # 通知先は引数で受け、未指定でもスタックは作れる（通知なしのアラームになる）。P1 なので復旧も通知する
+    assert template["Parameters"]["AlertTopicArn"]["Default"] == ""
+    for key in ("AlarmActions", "OKActions"):
+        assert props[key] == ["HasAlertTopic", ["AlertTopicArn"], "AWS::NoValue"]
