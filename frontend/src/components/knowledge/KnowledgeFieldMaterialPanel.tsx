@@ -287,7 +287,7 @@ export function KnowledgeFieldMaterialPanel({ body, busy, onApply, suggest }: Pr
           <div>
             <label htmlFor="field-material-excerpt" className="mb-1 block text-xs font-medium text-gray-700">抜粋（資料から正確に選択、最大2,000文字）</label>
             <textarea id="field-material-excerpt" value={excerpt} onChange={(event) => updateExcerpt(event.target.value)} rows={3} maxLength={6000} className="w-full rounded-lg border border-gray-300 p-3 font-mono text-xs leading-5" placeholder="プレビューで範囲を選択するか、資料と同じ文を入力" />
-            <p className="mt-1 text-right text-[11px] text-gray-500">{excerptLength(excerpt)}/{MAX_FIELD_MATERIAL_EXCERPT_CHARS.toLocaleString('ja-JP')}文字 · {excerptIsValid ? '資料内で一致' : '資料内の完全一致を確認してください'}</p>
+            <p className="mt-1 text-right text-[0.6875rem] text-gray-500">{excerptLength(excerpt)}/{MAX_FIELD_MATERIAL_EXCERPT_CHARS.toLocaleString('ja-JP')}文字 · {excerptIsValid ? '資料内で一致' : '資料内の完全一致を確認してください'}</p>
           </div>
 
           <details>
@@ -303,7 +303,7 @@ export function KnowledgeFieldMaterialPanel({ body, busy, onApply, suggest }: Pr
           <div>
             <label htmlFor="field-material-summary" className="mb-1 block text-xs font-medium text-gray-700">要約案（手で編集）</label>
             <textarea id="field-material-summary" value={summary} onChange={(event) => { setSummary(event.target.value); setSummaryOrigin('manual'); setReviewed(false); setPreviewMarkdown(''); }} rows={3} className="w-full rounded-lg border border-gray-300 p-3 text-sm leading-5" placeholder="抜粋から確認できる手順や条件を要約" />
-            <p className="mt-1 text-right text-[11px] text-gray-500">{excerptLength(summary)}/{MAX_FIELD_MATERIAL_SUMMARY_CHARS}文字</p>
+            <p className="mt-1 text-right text-[0.6875rem] text-gray-500">{excerptLength(summary)}/{MAX_FIELD_MATERIAL_SUMMARY_CHARS}文字</p>
           </div>
 
           {aiEnabled && <div className="rounded-lg border border-gray-200 bg-gray-50 p-3">
@@ -311,8 +311,8 @@ export function KnowledgeFieldMaterialPanel({ body, busy, onApply, suggest }: Pr
             <label htmlFor="field-material-topic" className="mb-1 mt-2 block text-xs text-gray-700">確認テーマ</label>
             <input id="field-material-topic" value={topic} onChange={(event) => updateTopic(event.target.value)} maxLength={200} className="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm" />
             <label className="mt-2 flex items-start gap-2 text-xs leading-5 text-gray-700"><input type="checkbox" checked={aiConsent} onChange={(event) => setAiConsent(event.target.checked)} className="mt-1" />選んだ抜粋・確認テーマ・資料名・確認日（本日）をAIへ送ってよいことを確認した</label>
-            <p className="mt-1 text-[11px] text-gray-500">送信する情報: 確認テーマ、資料名、選択した抜粋、確認日（本日）。原本全体と作業中のカード本文は送信しません。</p>
-            <p className="mt-1 text-[11px] text-gray-500">AI利用料金が発生する場合があります。</p>
+            <p className="mt-1 text-[0.6875rem] text-gray-500">送信する情報: 確認テーマ、資料名、選択した抜粋、確認日（本日）。原本全体と作業中のカード本文は送信しません。</p>
+            <p className="mt-1 text-[0.6875rem] text-gray-500">AI利用料金が発生する場合があります。</p>
             <button type="button" onClick={requestSuggestion} disabled={!aiConsent || !excerptIsValid || !topic.trim() || isSuggesting} className="mt-2 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 disabled:opacity-50">{isSuggesting ? '提案を作成中…' : '要約案を作る'}</button>
             {isSuggesting && <button type="button" onClick={invalidateSuggestion} className="ml-2 rounded-md px-3 py-1.5 text-xs text-gray-700 hover:bg-white">キャンセル</button>}
             {suggestion && <div className="mt-2 rounded-md border border-blue-200 bg-white p-3"><p className="whitespace-pre-wrap text-sm text-gray-800">{suggestion}</p><button type="button" onClick={applySuggestion} className="mt-2 rounded-md border border-blue-300 px-3 py-1.5 text-xs font-medium text-blue-900">要約欄へ反映</button></div>}

@@ -80,7 +80,7 @@ export default function DashboardPage() {
           <Section title={`昨日（${jstDateLabel(data.yesterday.date)}）`} sub="02:00 JST 確定。色はシステム信号にだけ付く">
             <YesterdayTiles data={data} />
             {data.todaySoFar && (
-              <div className="mt-2 text-[13px] text-gray-600 flex flex-wrap gap-x-4 gap-y-1">
+              <div className="mt-2 text-[0.8125rem] text-gray-600 flex flex-wrap gap-x-4 gap-y-1">
                 <span>
                   今日ここまで（<span className="tabular-nums">{data.todaySoFar.asOf ?? '—'}</span> 時点）
                 </span>
@@ -200,7 +200,7 @@ export default function DashboardPage() {
                 <h3 className="text-sm font-semibold text-gray-900">最終ゴールデン評価</h3>
                 <p className="text-xs text-gray-500 mt-0.5 mb-2">週次・第 1 層（機械採点）</p>
                 {data.reference.lastEval ? (
-                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[0.8125rem]">
                     <dt className="text-gray-500">実行日</dt>
                     <dd className="tabular-nums">{jstDateLabel(data.reference.lastEval.date)}</dd>
                     <dt className="text-gray-500">hit_in_candidates</dt>
@@ -232,7 +232,7 @@ function Section({ title, sub, right, children }: { title: string; sub?: string;
   return (
     <section>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-2">
-        <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide">{title}</h3>
+        <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide">{title}</h3>
         {sub && <span className="text-xs text-gray-500">{sub}</span>}
         {right && <span className="ml-auto">{right}</span>}
       </div>
@@ -257,7 +257,7 @@ function NowStrip({ data }: { data: DashboardResponse }) {
   return (
     <div className={`rounded-lg border border-gray-200 bg-white border-l-[5px] ${meta.stripe} grid grid-cols-1 md:grid-cols-[1.4fr_1fr_1fr] divide-y md:divide-y-0 md:divide-x divide-gray-200`}>
       <div className="p-4">
-        <div className="text-[11px] uppercase tracking-wider text-gray-500 mb-1">現在</div>
+        <div className="text-[0.6875rem] uppercase tracking-wider text-gray-500 mb-1">現在</div>
         <div className="flex items-center gap-2.5">
           <span aria-hidden className="text-2xl leading-none" style={{ color: meta.color }}>
             {meta.icon}
@@ -274,7 +274,7 @@ function NowStrip({ data }: { data: DashboardResponse }) {
               <span
                 key={a.name}
                 title={a.since ? `${jstDateTime(a.since)} から ALARM` : undefined}
-                className={`font-mono text-[11px] rounded border px-1.5 py-0.5 ${a.severity === 'P1' ? 'border-red-300 bg-red-50 text-red-800' : 'border-amber-300 bg-amber-50 text-amber-800'}`}
+                className={`font-mono text-[0.6875rem] rounded border px-1.5 py-0.5 ${a.severity === 'P1' ? 'border-red-300 bg-red-50 text-red-800' : 'border-amber-300 bg-amber-50 text-amber-800'}`}
               >
                 {a.name}
               </span>
@@ -306,7 +306,7 @@ function NowStrip({ data }: { data: DashboardResponse }) {
         </div>
       </div>
       <div className="p-4">
-        <div className="text-[11px] uppercase tracking-wider text-gray-500 mb-1">直近 60 分</div>
+        <div className="text-[0.6875rem] uppercase tracking-wider text-gray-500 mb-1">直近 60 分</div>
         <div className="flex gap-4">
           <Mini label="リクエスト" value={formatCount(now.last60min.requests)} />
           <Mini label="5xx" value={formatCount(now.last60min.http5xx)} status={now.last60min.http5xx > 0 ? 'warning' : undefined} />
@@ -314,7 +314,7 @@ function NowStrip({ data }: { data: DashboardResponse }) {
         </div>
       </div>
       <div className="p-4 text-xs text-gray-600 space-y-1">
-        <div className="text-[11px] uppercase tracking-wider text-gray-500 mb-1">鮮度</div>
+        <div className="text-[0.6875rem] uppercase tracking-wider text-gray-500 mb-1">鮮度</div>
         <div className="flex items-center gap-2">
           前日確定 <span className="tabular-nums">{jstTime(now.freshness.yesterdayAggregatedAt)}</span>
           <StatusPill status={now.freshness.status} extra={now.freshness.status !== 'good' ? '集計未完了' : undefined} />
@@ -330,7 +330,7 @@ function NowStrip({ data }: { data: DashboardResponse }) {
 function Mini({ label, value, status, small }: { label: string; value: string; status?: HealthStatus; small?: boolean }) {
   return (
     <div>
-      <div className="text-[11px] text-gray-500 whitespace-nowrap">{label}</div>
+      <div className="text-[0.6875rem] text-gray-500 whitespace-nowrap">{label}</div>
       <div className={`font-semibold tabular-nums whitespace-nowrap ${small ? 'text-sm pt-1' : 'text-lg'}`}>
         {value}
         {status && <StatusPill status={status} className="ml-1.5 align-middle" />}
@@ -353,7 +353,7 @@ function Tile({
   const stripe = status ? STATUS_META[status].stripe : 'border-l-gray-200';
   return (
     <div className={`rounded-lg border border-gray-200 bg-white p-3.5 border-l-4 ${stripe}`}>
-      <div className="flex items-center justify-between gap-2 text-[11px] text-gray-500 min-h-[20px]">
+      <div className="flex items-center justify-between gap-2 text-[0.6875rem] text-gray-500 min-h-[1.25rem]">
         <span>{label}</span>
         {status && <StatusPill status={status} />}
       </div>
@@ -460,13 +460,13 @@ function EventList({ events }: { events: DashboardEvent[] }) {
         const url = logsInsightsUrl({ logGroup: e.logGroup, from: e.from, to: e.to });
         const hint = [e.logGroup, e.queryName, e.from && e.to ? `${jstDateTime(e.from)}〜${jstTime(e.to)}` : null].filter(Boolean).join(' · ');
         return (
-          <div key={`${e.alarm}-${e.at}`} className={`grid grid-cols-1 md:grid-cols-[96px_60px_1fr_auto_auto] gap-x-3 gap-y-1 items-center px-4 py-2 text-[13px] ${open ? 'bg-red-50' : ''}`}>
+          <div key={`${e.alarm}-${e.at}`} className={`grid grid-cols-1 md:grid-cols-[6rem_3.75rem_1fr_auto_auto] gap-x-3 gap-y-1 items-center px-4 py-2 text-[0.8125rem] ${open ? 'bg-red-50' : ''}`}>
             <span className="text-xs text-gray-600 tabular-nums">{jstDateTime(e.at)}</span>
             <span>
               {e.kind === 'alarm' ? (
                 <SeverityBadge severity={e.severity} />
               ) : (
-                <span className="inline-flex items-center rounded border border-green-200 bg-green-50 px-1.5 py-0.5 text-[11px] font-semibold text-green-800">OK</span>
+                <span className="inline-flex items-center rounded border border-green-200 bg-green-50 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-green-800">OK</span>
               )}
             </span>
             <span className="min-w-0">

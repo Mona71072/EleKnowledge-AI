@@ -42,7 +42,7 @@ export function Funnel({
           const unmeasured = v === 'unmeasured';
           return (
             <div key={s.key} title={s.source}>
-              <div className="text-[11px] text-gray-500 whitespace-nowrap">{s.label}</div>
+              <div className="text-[0.6875rem] text-gray-500 whitespace-nowrap">{s.label}</div>
               {unmeasured ? (
                 <div className="text-xs text-gray-400 pt-1.5">未計測</div>
               ) : (

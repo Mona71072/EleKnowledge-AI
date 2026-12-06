@@ -83,7 +83,7 @@ export function ChatFilterBar({
                         className={
                           answerFirst
                             ? 'inline-flex items-center justify-center rounded-full bg-ds-primary text-white text-xs font-bold min-w-5 h-5 px-1'
-                            : 'inline-flex items-center justify-center rounded-full bg-blue-600 text-white text-[10px] font-bold min-w-[18px] h-[18px] px-1'
+                            : 'inline-flex items-center justify-center rounded-full bg-blue-600 text-white text-[0.625rem] font-bold min-w-[1.125rem] h-[1.125rem] px-1'
                         }
                       >
                         {selectedCategories.length + (selectedModel ? 1 : 0)}
@@ -189,7 +189,7 @@ export function ChatFilterBar({
                           <button
                             type="button"
                             onClick={() => setSelectedModel('')}
-                            className={answerFirst ? '-my-2 inline-flex min-h-9 items-center text-xs text-ds-sub hover:text-ds-text' : 'text-[11px] text-gray-500 hover:text-gray-700'}
+                            className={answerFirst ? '-my-2 inline-flex min-h-9 items-center text-xs text-ds-sub hover:text-ds-text' : 'text-[0.6875rem] text-gray-500 hover:text-gray-700'}
                           >
                             すべての機種に戻す
                           </button>
@@ -221,7 +221,7 @@ export function ChatFilterBar({
                           </Chip>
                         ))}
                       </div>
-                      <p className={answerFirst ? 'text-xs text-ds-sub' : 'text-[11px] text-gray-400'}>
+                      <p className={answerFirst ? 'text-xs text-ds-sub' : 'text-[0.6875rem] text-gray-400'}>
                         取扱機種の絞り込み 6 項目のみ表示しています（未指定でも取扱外機種の資料は検索対象外です）
                       </p>
                     </div>

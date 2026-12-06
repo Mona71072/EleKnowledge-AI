@@ -12,14 +12,14 @@ const OFF_CLASSES = {
   ChatHeader: [
     'bg-white border-b border-gray-200 px-4 sm:px-6 py-2 flex justify-between items-center flex-shrink-0 shadow-sm backdrop-blur-sm bg-white/95',
     'w-7 h-7 bg-gradient-to-br from-blue-500 to-blue-600 rounded-lg flex items-center justify-center',
-    'hidden sm:inline-block text-[10px] text-gray-500 mt-0 leading-tight',
+    'hidden sm:inline-block text-[0.625rem] text-gray-500 mt-0 leading-tight',
     'inline-flex items-center rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900',
   ],
   ChatSidebar: [
     "fixed md:static inset-y-0 left-0 z-50 md:z-auto w-64 bg-white border-r ${answerFirst ? 'border-ds-line' : 'border-gray-200'} flex flex-col h-full max-h-full",
     'flex-shrink-0 p-4 border-b border-gray-200 bg-gradient-to-b from-white to-gray-50',
     'bg-gradient-to-r from-blue-50 to-blue-100/50 border-l-4 border-blue-600 shadow-sm',
-    'text-[11px] text-gray-500 mt-0 flex items-center gap-1.5',
+    'text-[0.6875rem] text-gray-500 mt-0 flex items-center gap-1.5',
   ],
   ChatEmptyState: [
     'w-16 h-16 mx-auto bg-gradient-to-br from-blue-500 to-indigo-600 rounded-2xl flex items-center justify-center shadow-lg',
@@ -28,7 +28,7 @@ const OFF_CLASSES = {
   ],
   ChatComposer: [
     'border-t border-gray-200 bg-white/95 backdrop-blur-sm sticky bottom-0 z-10 flex-shrink-0 shadow-lg',
-    'rounded border border-violet-200 px-1 text-[10px] text-violet-800',
+    'rounded border border-violet-200 px-1 text-[0.625rem] text-violet-800',
     'mb-2 rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-950',
     'mb-2 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900',
     'w-full px-3 py-2 pr-10 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500',
@@ -38,15 +38,15 @@ const OFF_CLASSES = {
     "'border-gray-300 bg-white text-gray-600 hover:bg-gray-50'",
     'mt-2 rounded-lg border border-gray-200 bg-gray-50 p-3 space-y-2.5',
     'text-xs text-indigo-700 bg-indigo-50 border border-indigo-100 rounded-md px-2 py-1',
-    'text-[11px] text-gray-400',
+    'text-[0.6875rem] text-gray-400',
   ],
   ChatMessageBubble: [
     'px-4 py-3 rounded-2xl rounded-tl-md bg-violet-50 border border-violet-200 text-gray-900 shadow-sm max-w-full sm:max-w-[92%]',
     'px-4 py-3 rounded-2xl rounded-tl-md bg-white border border-gray-200 text-gray-900 shadow-sm max-w-full sm:max-w-[92%]',
     'w-6 h-6 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center',
     'rounded-lg border border-amber-200 bg-amber-50 p-3',
-    'chat-markdown text-gray-800 text-[13px] sm:text-[14px]',
-    'text-[11px] mt-1.5 text-blue-100 text-right',
+    'chat-markdown text-gray-800 text-[0.8125rem] sm:text-[0.875rem]',
+    'text-[0.6875rem] mt-1.5 text-blue-100 text-right',
   ],
   ChatResearchStatus: [
     "'border-amber-300 bg-amber-50'",

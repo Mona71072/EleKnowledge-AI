@@ -22,7 +22,7 @@ export function SenpaiChatHeader({ sidebarOpen, onOpenSidebar, onNewChat, newCha
     <header className="flex h-12 shrink-0 items-center justify-between px-2 sm:px-4">
       <div className="flex min-w-0 items-center gap-1">
         <button type="button" aria-label="履歴を開く" aria-controls="senpai-history" aria-expanded={sidebarOpen} onClick={onOpenSidebar} className={`${iconButton} md:hidden`}><MenuIcon /></button>
-        <h1 className="px-2 text-[15px] font-semibold text-gray-900">先輩チャット</h1>
+        <h1 className="px-2 text-[0.9375rem] font-semibold text-gray-900">先輩チャット</h1>
         <span className="text-xs text-gray-500">開発中</span>
       </div>
       <div className="flex items-center gap-1">

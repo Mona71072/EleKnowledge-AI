@@ -170,7 +170,7 @@ export function ChatMessageBubble({
                       className={`break-words min-w-0 ${
                         message.role === 'user'
                           ? answerFirst
-                            ? 'px-4 py-2.5 rounded-[14px] rounded-br-[2px] bg-ds-primary text-white max-w-[85%] sm:max-w-[70%]'
+                            ? 'px-4 py-2.5 rounded-[0.875rem] rounded-br-[0.125rem] bg-ds-primary text-white max-w-[85%] sm:max-w-[70%]'
                             : 'px-4 py-2.5 rounded-2xl rounded-br-md bg-gradient-to-br from-blue-600 to-blue-700 text-white shadow-sm max-w-[85%] sm:max-w-[70%]'
                           // オンの回答のカード（じっくり調査も同じ白のカード。種類は下の文字の印で示す）
                           : answerFirst
@@ -197,7 +197,7 @@ export function ChatMessageBubble({
                           role="status"
                           aria-live="polite"
                           className={streamRunning
-                            ? 'mb-2 flex items-center gap-2 text-[13px] text-ds-primary-strong'
+                            ? 'mb-2 flex items-center gap-2 text-[0.8125rem] text-ds-primary-strong'
                             : 'mb-2 text-xs text-ds-sub'}
                         >
                           {streamRunning && (
@@ -221,7 +221,7 @@ export function ChatMessageBubble({
                             {researchModeSetting === 'beta' ? 'じっくり調査（開発中）' : 'じっくり調査'}
                           </span>
                           {researchModeSetting === 'beta' && (
-                            <span className="rounded border border-violet-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-violet-800">
+                            <span className="rounded border border-violet-200 bg-white px-1.5 py-0.5 text-[0.625rem] font-medium text-violet-800">
                               開発中
                             </span>
                           )}
@@ -286,7 +286,7 @@ export function ChatMessageBubble({
 
                             {/* 見つからない時の定型文は、下の案内の見出しと同じ趣旨なので出さない（回答を先に出す表示のとき） */}
                             {!(answerFirst && message.responseType === 'not_found' && isStandardNotFoundText(message.content)) && (
-                            <div className={answerFirst ? 'chat-markdown text-ds-text text-[13px] sm:text-[14px]' : 'chat-markdown text-gray-800 text-[13px] sm:text-[14px]'}>
+                            <div className={answerFirst ? 'chat-markdown text-ds-text text-[0.8125rem] sm:text-[0.875rem]' : 'chat-markdown text-gray-800 text-[0.8125rem] sm:text-[0.875rem]'}>
                               {streamingMessageId === message.id ? (
                                 <>
                                   <ReactMarkdown components={answerFirst ? answerFirstMarkdownComponents : markdownComponents} remarkPlugins={[remarkGfm]}>
@@ -318,7 +318,7 @@ export function ChatMessageBubble({
                             )}
                             {/* 止めた・途切れたときの案内（届いた分は上に残す） */}
                             {stream && stream.notice && (
-                              <p role="status" className="rounded-xl border border-ds-caution-line bg-ds-caution-box px-3 py-2 text-[13px] text-ds-caution">
+                              <p role="status" className="rounded-xl border border-ds-caution-line bg-ds-caution-box px-3 py-2 text-[0.8125rem] text-ds-caution">
                                 {stream.notice}
                               </p>
                             )}
@@ -371,7 +371,7 @@ export function ChatMessageBubble({
                             )}
                           </div>
                         ) : (
-                          <p className={`whitespace-pre-wrap break-words text-[13px] leading-relaxed font-normal text-white`}>
+                          <p className={`whitespace-pre-wrap break-words text-[0.8125rem] leading-relaxed font-normal text-white`}>
                             {message.content}
                           </p>
                         )}
@@ -460,7 +460,7 @@ export function ChatMessageBubble({
 
                       {/* Timestamp (user) */}
                       {message.role === 'user' && (
-                        <p className={answerFirst ? 'text-xs mt-1.5 text-white/80 text-right' : 'text-[11px] mt-1.5 text-blue-100 text-right'}>
+                        <p className={answerFirst ? 'text-xs mt-1.5 text-white/80 text-right' : 'text-[0.6875rem] mt-1.5 text-blue-100 text-right'}>
                           {new Date(message.timestamp).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}
                         </p>
                       )}

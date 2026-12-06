@@ -296,7 +296,7 @@ test('オンのときの主ボタン・質問の吹き出し・選択中チッ�
   for (const cls of onClasses) {
     assert.equal(/gradient|violet-|indigo-|blue-\d|gray-\d|text-\[10px\]/.test(cls), false, cls);
   }
-  assert.ok(onClasses.some((c) => c.includes('rounded-[14px] rounded-br-[2px] bg-ds-primary')), '質問の吹き出し');
+  assert.ok(onClasses.some((c) => c.includes('rounded-[0.875rem] rounded-br-[0.125rem] bg-ds-primary')), '質問の吹き出し');
   assert.ok(onClasses.filter((c) => /min-h-11 .*bg-ds-primary .*font-bold/.test(c)).length >= 2, '送信と新規チャット');
   const chip = page.match(/const SELECTED_CHIP_CLASS =\s*'([^']*)'/);
   assert.ok(chip, 'SELECTED_CHIP_CLASS');
@@ -309,7 +309,7 @@ test('オンのときの主ボタン・質問の吹き出し・選択中チッ�
     'bg-gradient-to-br from-blue-600 to-blue-700 text-white shadow-sm',
     'bg-blue-100 text-blue-800 text-xs px-2.5 py-1',
     'bg-indigo-100 text-indigo-800 text-xs px-2.5 py-1',
-    'text-[10px] font-bold min-w-[18px] h-[18px]',
+    'text-[0.625rem] font-bold min-w-[1.125rem] h-[1.125rem]',
   ]) {
     assert.ok(page.includes(off), off);
   }

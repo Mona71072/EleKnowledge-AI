@@ -9,7 +9,7 @@ import { citationCardParts, citationCardAlign } from '@/lib/citation-card.mjs';
  * 本文より目立たせず、触れたとき・キーボードで選んだときだけ主色にする（itai 2026-11-19）。
  */
 export const CITATION_MARK_CLASS =
-  'mx-0.5 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-ds-line px-1.5 align-[0.1em] text-[11px] font-medium leading-none text-ds-sub no-underline transition-colors hover:bg-ds-primary hover:text-white focus-visible:bg-ds-primary focus-visible:text-white focus-visible:outline-none';
+  'mx-0.5 inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-ds-line px-1.5 align-[0.1em] text-[0.6875rem] font-medium leading-none text-ds-sub no-underline transition-colors hover:bg-ds-primary hover:text-white focus-visible:bg-ds-primary focus-visible:text-white focus-visible:outline-none';
 
 const ALIGN_CLASS = {
   left: 'left-0',
@@ -57,7 +57,7 @@ export function CitationMark({ href, label, title }: CitationMarkProps) {
       </a>
       <span
         aria-hidden
-        className={`pointer-events-none absolute bottom-full z-20 mb-1.5 hidden w-max max-w-[260px] rounded-lg border border-ds-line bg-white px-3 py-2 text-left text-xs font-normal not-italic leading-relaxed text-ds-text shadow-md group-hover/cite:block group-focus-within/cite:block ${ALIGN_CLASS[align]}`}
+        className={`pointer-events-none absolute bottom-full z-20 mb-1.5 hidden w-max max-w-[16.25rem] rounded-lg border border-ds-line bg-white px-3 py-2 text-left text-xs font-normal not-italic leading-relaxed text-ds-text shadow-md group-hover/cite:block group-focus-within/cite:block ${ALIGN_CLASS[align]}`}
       >
         <span className="block break-words font-medium">{name}</span>
         <span className="block text-ds-sub">{page ? `p.${page} を開く` : '資料を開く'}</span>

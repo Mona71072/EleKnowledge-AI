@@ -19,7 +19,7 @@ export function SenpaiDevPanel({ debug, steps, unverifiedRefs, knowhow }: {
 }) {
   const budget = debug?.budget;
   return (
-    <section aria-label="開発者表示" className="rounded-xl border border-gray-200 bg-gray-50 font-mono text-[11px] leading-5 text-gray-700">
+    <section aria-label="開発者表示" className="rounded-xl border border-gray-200 bg-gray-50 font-mono text-[0.6875rem] leading-5 text-gray-700">
       <details open>
         <summary className="cursor-pointer select-none px-3 py-2 font-sans text-xs font-medium text-gray-600">開発者表示</summary>
         <div className="space-y-3 px-3 pb-3">

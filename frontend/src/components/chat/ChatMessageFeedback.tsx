@@ -128,16 +128,16 @@ export function ChatMessageFeedback({
         </div>
 
         {feedback === 'good' && (
-          <span className={answerFirst ? 'text-xs text-ds-good font-medium' : 'text-[11px] text-green-700 font-medium'}>記録しました</span>
+          <span className={answerFirst ? 'text-xs text-ds-good font-medium' : 'text-[0.6875rem] text-green-700 font-medium'}>記録しました</span>
         )}
 
         {feedback === 'bad' && reasonLabel && !panelOpen && (
-          <span className={answerFirst ? 'text-xs font-bold px-2 py-0.5 rounded bg-ds-problem-soft text-ds-problem' : 'text-[11px] px-2 py-0.5 rounded-full bg-red-50 text-red-800 border border-red-100'}>
+          <span className={answerFirst ? 'text-xs font-bold px-2 py-0.5 rounded bg-ds-problem-soft text-ds-problem' : 'text-[0.6875rem] px-2 py-0.5 rounded-full bg-red-50 text-red-800 border border-red-100'}>
             {reasonLabel}
           </span>
         )}
 
-        <span className={answerFirst ? 'ml-auto text-xs text-ds-sub' : 'ml-auto text-[11px] text-gray-400'}>
+        <span className={answerFirst ? 'ml-auto text-xs text-ds-sub' : 'ml-auto text-[0.6875rem] text-gray-400'}>
           {new Date(timestamp).toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}
         </span>
       </div>
@@ -150,14 +150,14 @@ export function ChatMessageFeedback({
           <div className="flex items-start justify-between gap-2 mb-2">
             <div>
               <p className={answerFirst ? 'text-xs text-ds-text font-bold' : 'text-xs text-red-900 font-medium'}>詳しく教えてください（任意）</p>
-              <p className={answerFirst ? 'text-xs text-ds-sub mt-0.5 leading-relaxed' : 'text-[11px] text-red-800/75 mt-0.5 leading-relaxed'}>
+              <p className={answerFirst ? 'text-xs text-ds-sub mt-0.5 leading-relaxed' : 'text-[0.6875rem] text-red-800/75 mt-0.5 leading-relaxed'}>
                 理由を選んでも 👎 は既に記録済みです。補足があれば続けて書けます。
               </p>
             </div>
             <button
               type="button"
               onClick={onClosePanel}
-              className={answerFirst ? '-my-2 inline-flex min-h-9 items-center text-xs text-ds-sub hover:text-ds-text underline underline-offset-2 shrink-0' : 'text-[11px] text-red-700/70 hover:text-red-900 underline underline-offset-2 shrink-0'}
+              className={answerFirst ? '-my-2 inline-flex min-h-9 items-center text-xs text-ds-sub hover:text-ds-text underline underline-offset-2 shrink-0' : 'text-[0.6875rem] text-red-700/70 hover:text-red-900 underline underline-offset-2 shrink-0'}
             >
               閉じる
             </button>
@@ -178,7 +178,7 @@ export function ChatMessageFeedback({
               >
                 <span className="font-medium block">{r.label}</span>
                 {r.hint && (
-                  <span className={answerFirst ? `block text-xs mt-0.5 ${feedbackReason === r.id ? 'text-white' : 'text-ds-sub'}` : `block text-[10px] mt-0.5 ${feedbackReason === r.id ? 'text-red-100' : 'text-red-700/70'}`}>
+                  <span className={answerFirst ? `block text-xs mt-0.5 ${feedbackReason === r.id ? 'text-white' : 'text-ds-sub'}` : `block text-[0.625rem] mt-0.5 ${feedbackReason === r.id ? 'text-red-100' : 'text-red-700/70'}`}>
                     {r.hint}
                   </span>
                 )}
@@ -186,7 +186,7 @@ export function ChatMessageFeedback({
             ))}
           </div>
 
-          <label htmlFor={`feedback-comment-${messageId}`} className={answerFirst ? 'block text-xs text-ds-sub mb-1' : 'block text-[11px] text-red-800/90 mb-1'}>
+          <label htmlFor={`feedback-comment-${messageId}`} className={answerFirst ? 'block text-xs text-ds-sub mb-1' : 'block text-[0.6875rem] text-red-800/90 mb-1'}>
             補足（任意・{FEEDBACK_COMMENT_MAX}字まで）
           </label>
           <textarea
@@ -204,7 +204,7 @@ export function ChatMessageFeedback({
             className={answerFirst ? 'w-full text-xs rounded-lg border border-ds-line bg-white px-2 py-1.5 text-ds-text placeholder:text-ds-sub focus:outline-none focus:ring-2 focus:ring-ds-primary' : 'w-full text-xs rounded-md border border-red-200 bg-white px-2 py-1.5 text-gray-800 placeholder:text-gray-400 focus:outline-none focus:ring-1 focus:ring-red-300'}
           />
           <div className="flex items-center justify-between gap-2 mt-1.5">
-            <span className={answerFirst ? 'text-xs text-ds-sub' : 'text-[10px] text-red-700/60'}>
+            <span className={answerFirst ? 'text-xs text-ds-sub' : 'text-[0.625rem] text-red-700/60'}>
               {pendingComment.length}/{FEEDBACK_COMMENT_MAX}
               <span className={answerFirst ? 'hidden sm:inline text-ds-sub' : 'hidden sm:inline text-red-700/50'}> · ⌘/Ctrl+Enter で送信</span>
             </span>
@@ -223,14 +223,14 @@ export function ChatMessageFeedback({
       {feedback === 'bad' && !panelOpen && (
         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
           {feedbackComment && (
-            <p className={answerFirst ? 'text-xs text-ds-sub italic max-w-full break-words' : 'text-[11px] text-red-700/80 italic max-w-full break-words'}>
+            <p className={answerFirst ? 'text-xs text-ds-sub italic max-w-full break-words' : 'text-[0.6875rem] text-red-700/80 italic max-w-full break-words'}>
               補足: {feedbackComment}
             </p>
           )}
           <button
             type="button"
             onClick={onOpenPanel}
-            className={answerFirst ? 'inline-flex min-h-9 items-center text-xs text-ds-primary-strong hover:text-ds-primary underline underline-offset-2' : 'text-[11px] text-red-700/70 hover:text-red-900 underline underline-offset-2'}
+            className={answerFirst ? 'inline-flex min-h-9 items-center text-xs text-ds-primary-strong hover:text-ds-primary underline underline-offset-2' : 'text-[0.6875rem] text-red-700/70 hover:text-red-900 underline underline-offset-2'}
           >
             {feedbackReason || feedbackComment ? '理由・補足を編集' : '理由・補足を追加'}
           </button>

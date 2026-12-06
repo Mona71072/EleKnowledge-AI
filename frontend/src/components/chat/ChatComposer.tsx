@@ -82,9 +82,9 @@ export function ChatComposer({
                           <span className="inline-flex items-center gap-1.5">
                             じっくり調べる
                             {researchModeSetting === 'beta' && (
-                              <span className={answerFirst ? 'rounded border border-ds-line px-1 text-xs text-ds-sub' : 'rounded border border-violet-200 px-1 text-[10px] text-violet-800'}>開発中</span>
+                              <span className={answerFirst ? 'rounded border border-ds-line px-1 text-xs text-ds-sub' : 'rounded border border-violet-200 px-1 text-[0.625rem] text-violet-800'}>開発中</span>
                             )}
-                            {researchQuota && <span className={answerFirst ? 'text-xs' : 'text-[10px]'}>残り {researchQuota.remaining} 回</span>}
+                            {researchQuota && <span className={answerFirst ? 'text-xs' : 'text-[0.625rem]'}>残り {researchQuota.remaining} 回</span>}
                           </span>
                         ),
                       },
@@ -102,7 +102,7 @@ export function ChatComposer({
                             onChange={() => onToggleResearchSource(source)}
                           />
                           {RESEARCH_SOURCE_LABELS[source]}
-                          {source === 'knowhow' && <span className={answerFirst ? 'text-xs text-ds-sub' : 'text-[10px] text-violet-700'}>（参考・正規文書ではない）</span>}
+                          {source === 'knowhow' && <span className={answerFirst ? 'text-xs text-ds-sub' : 'text-[0.625rem] text-violet-700'}>（参考・正規文書ではない）</span>}
                         </label>
                       ))}
                     </fieldset>
@@ -133,7 +133,9 @@ export function ChatComposer({
                       // 高さを自動調整
                       const target = e.target as HTMLTextAreaElement;
                       target.style.height = 'auto';
-                      target.style.height = `${Math.min(target.scrollHeight, 200)}px`;
+                      // 上限は 12.5rem（max-h と同じ）。大きなモニターでは文字の基準が大きくなるので、px で決め打ちしない
+                      const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+                      target.style.height = `${Math.min(target.scrollHeight, 12.5 * rootPx)}px`;
                     }}
                     onKeyDown={(e) => {
                       if (shouldSubmitChatOnKeyDown(e)) {
@@ -150,12 +152,12 @@ export function ChatComposer({
                     rows={1}
                     className={
                       answerFirst
-                        ? 'w-full px-3 py-2 pr-10 border border-ds-line rounded-lg focus:outline-none focus:ring-2 focus:ring-ds-primary focus:border-ds-primary disabled:opacity-50 text-sm transition-all placeholder:text-ds-sub placeholder:opacity-100 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis hover:border-ds-sub bg-white text-ds-text resize-none min-h-[42px] max-h-[200px] overflow-y-auto'
-                        : 'w-full px-3 py-2 pr-10 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-50 text-sm transition-all placeholder:text-gray-500 placeholder:opacity-100 shadow-sm hover:border-gray-400 bg-white text-gray-900 resize-none min-h-[42px] max-h-[200px] overflow-y-auto'
+                        ? 'w-full px-3 py-2 pr-10 border border-ds-line rounded-lg focus:outline-none focus:ring-2 focus:ring-ds-primary focus:border-ds-primary disabled:opacity-50 text-sm transition-all placeholder:text-ds-sub placeholder:opacity-100 placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis hover:border-ds-sub bg-white text-ds-text resize-none min-h-[2.625rem] max-h-[12.5rem] overflow-y-auto'
+                        : 'w-full px-3 py-2 pr-10 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-50 text-sm transition-all placeholder:text-gray-500 placeholder:opacity-100 shadow-sm hover:border-gray-400 bg-white text-gray-900 resize-none min-h-[2.625rem] max-h-[12.5rem] overflow-y-auto'
                     }
                     style={{
                       height: 'auto',
-                      minHeight: '42px',
+                      minHeight: '2.625rem',
                     }}
                   />
                   {input.trim() && (

@@ -54,12 +54,12 @@ export function SenpaiConversationSidebar(props: Props) {
           {props.entries.map((entry) => (
             <button key={entry.conversationId} type="button" onClick={() => props.onSelect(entry.conversationId)} aria-current={entry.conversationId === props.selectedId ? 'page' : undefined} className={`block min-h-10 w-full rounded-xl px-3 py-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${entry.conversationId === props.selectedId ? 'bg-gray-200/70' : 'hover:bg-gray-100'}`}>
               <span className="block truncate text-sm text-gray-900">{entry.title}</span>
-              <span className="mt-0.5 block text-[11px] text-gray-500">{new Date(entry.lastMessageTime).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric' })} · {entry.messageCount}件の質問 · {entry.pending ? 'この画面の相談・保存未確認' : `保存期限まで約${entry.daysUntilDeletion}日`}</span>
+              <span className="mt-0.5 block text-[0.6875rem] text-gray-500">{new Date(entry.lastMessageTime).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric' })} · {entry.messageCount}件の質問 · {entry.pending ? 'この画面の相談・保存未確認' : `保存期限まで約${entry.daysUntilDeletion}日`}</span>
             </button>
           ))}
           {!props.complete && !props.error && <p className="px-3 py-2 text-xs leading-5 text-amber-700">履歴の一部を表示しています。</p>}
         </nav>
-        <p className="px-4 py-3 text-[11px] leading-4 text-gray-500">相談は60日間保存され、再読み込み後も履歴から開き直せます。</p>
+        <p className="px-4 py-3 text-[0.6875rem] leading-4 text-gray-500">相談は60日間保存され、再読み込み後も履歴から開き直せます。</p>
       </aside>
     </>
   );

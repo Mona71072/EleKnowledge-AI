@@ -86,7 +86,7 @@ export function ChartCard({
 // ---------------------------------------------------------------- Legend
 export function Legend({ items }: { items: { label: string; color: string; line?: boolean }[] }) {
   return (
-    <div className="flex flex-wrap gap-3 text-[11px] text-gray-600 mb-1">
+    <div className="flex flex-wrap gap-3 text-[0.6875rem] text-gray-600 mb-1">
       {items.map((it) => (
         <span key={it.label} className="inline-flex items-center gap-1.5">
           <span

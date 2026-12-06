@@ -405,28 +405,28 @@ export default function AdminFailuresPage() {
       )}
       <div className="grid grid-cols-2 md:grid-cols-4 rounded-lg border border-gray-200 bg-white divide-x divide-gray-200 mb-6">
         <div className="px-4 py-3 bg-blue-50/60">
-          <div className="text-[11px] text-gray-500">未振り分け</div>
+          <div className="text-[0.6875rem] text-gray-500">未振り分け</div>
           <div className="text-xl font-semibold tabular-nums">
-            {work.open} <span className="text-[11px] font-normal text-gray-500">件 → {(incomplete || truncationNotices.length > 0) ? '表示中の範囲で ' : ''}0 にするのが週次のゴール</span>
+            {work.open} <span className="text-[0.6875rem] font-normal text-gray-500">件 → {(incomplete || truncationNotices.length > 0) ? '表示中の範囲で ' : ''}0 にするのが週次のゴール</span>
           </div>
         </div>
         <div className="px-4 py-3">
-          <div className="text-[11px] text-gray-500">対応中</div>
+          <div className="text-[0.6875rem] text-gray-500">対応中</div>
           <div className="text-xl font-semibold tabular-nums">{work.inProgress}</div>
         </div>
         <div className="px-4 py-3">
-          <div className="text-[11px] text-gray-500">今週 対応済み</div>
+          <div className="text-[0.6875rem] text-gray-500">今週 対応済み</div>
           <div className="text-xl font-semibold tabular-nums">
             {work.doneThisWeek}
             {Object.keys(work.causes).length > 0 && (
-              <span className="text-[11px] font-normal text-gray-500 ml-1">
+              <span className="text-[0.6875rem] font-normal text-gray-500 ml-1">
                 原因: {Object.entries(work.causes).map(([c, n]) => `${TRIAGE_CAUSE_LABELS[c as TriageCause] ?? c} ${n}`).join(' · ')}
               </span>
             )}
           </div>
         </div>
         <div className="px-4 py-3">
-          <div className="text-[11px] text-gray-500">要望（未読）</div>
+          <div className="text-[0.6875rem] text-gray-500">要望（未読）</div>
           <div className="text-xl font-semibold tabular-nums">{work.wishesUnread}</div>
         </div>
       </div>
@@ -471,7 +471,7 @@ export default function AdminFailuresPage() {
                   key={reason}
                   type="button"
                   onClick={() => applyReasonChip(reason)}
-                  className={`text-[11px] px-2 py-1 rounded-full border transition-colors ${active ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300'}`}
+                  className={`text-[0.6875rem] px-2 py-1 rounded-full border transition-colors ${active ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300'}`}
                 >
                   {FEEDBACK_REASON_LABELS[reason]} · {count}
                 </button>
@@ -481,7 +481,7 @@ export default function AdminFailuresPage() {
               <button
                 type="button"
                 onClick={() => applyReasonChip('reason_omitted')}
-                className={`text-[11px] px-2 py-1 rounded-full border transition-colors ${kind === 'bad' && reasonFilter === 'reason_omitted' ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300'}`}
+                className={`text-[0.6875rem] px-2 py-1 rounded-full border transition-colors ${kind === 'bad' && reasonFilter === 'reason_omitted' ? 'bg-blue-700 text-white border-blue-700' : 'bg-white text-gray-700 border-gray-200 hover:border-blue-300'}`}
               >
                 理由なし 👎 · {summary.badWithoutReason}
               </button>
@@ -490,7 +490,7 @@ export default function AdminFailuresPage() {
               <button
                 type="button"
                 onClick={() => { setKind('not_found'); setReasonFilter('all'); }}
-                className={`text-[11px] px-2 py-1 rounded-full border transition-colors ${kind === 'not_found' ? 'bg-amber-700 text-white border-amber-700' : 'bg-white text-gray-700 border-gray-200 hover:border-amber-300'}`}
+                className={`text-[0.6875rem] px-2 py-1 rounded-full border transition-colors ${kind === 'not_found' ? 'bg-amber-700 text-white border-amber-700' : 'bg-white text-gray-700 border-gray-200 hover:border-amber-300'}`}
               >
                 not_found · {summary.notFoundCount}
               </button>
@@ -502,9 +502,9 @@ export default function AdminFailuresPage() {
           <div className="mb-3 text-xs text-blue-950/90 bg-white/70 rounded-md border border-blue-100 px-3 py-2 space-y-1">
             <p>週次: failures → 未振り分けを 0 に → golden 追加 → run_retrieve_eval.py → 悪化なしなら PR</p>
             <p>
-              <code className="text-[11px]">unresolved</code> は KB 悪と決め打ちせず、件ごとに検索／snippet／作文／KB を振り分け（原因を選んで保存）
+              <code className="text-[0.6875rem]">unresolved</code> は KB 悪と決め打ちせず、件ごとに検索／snippet／作文／KB を振り分け（原因を選んで保存）
             </p>
-            <p>ヒントは機械的な手がかりであって判断ではない。第1層の主指標は <code className="text-[11px]">hit_in_candidates</code>（ラベル済み）</p>
+            <p>ヒントは機械的な手がかりであって判断ではない。第1層の主指標は <code className="text-[0.6875rem]">hit_in_candidates</code>（ラベル済み）</p>
           </div>
         )}
 
@@ -541,7 +541,7 @@ export default function AdminFailuresPage() {
                         <li key={a}>{a}</li>
                       ))}
                     </ul>
-                    <p className="text-[11px] text-gray-500 mt-1.5">担当目安: {p.owner}</p>
+                    <p className="text-[0.6875rem] text-gray-500 mt-1.5">担当目安: {p.owner}</p>
                   </div>
                   <button type="button" onClick={() => applyProposalFilter(p)} className="shrink-0 text-xs px-2.5 py-1 rounded-md border border-blue-300 bg-blue-50 text-blue-900 hover:bg-blue-100">
                     該当を見る
@@ -609,7 +609,7 @@ export default function AdminFailuresPage() {
                     {item.signals.map((s) => (
                       <span
                         key={s}
-                        className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
+                        className={`text-[0.6875rem] font-semibold px-2 py-0.5 rounded-full border ${
                           s === 'bad' ? 'bg-red-50 text-red-700 border-red-200' : s === 'not_found' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-white text-gray-700 border-dashed border-gray-400'
                         }`}
                       >
@@ -617,11 +617,11 @@ export default function AdminFailuresPage() {
                       </span>
                     ))}
                     {item.feedbackReason && (
-                      <span className="text-[11px] px-2 py-0.5 rounded-full bg-gray-100 text-gray-700 border border-gray-200">
+                      <span className="text-[0.6875rem] px-2 py-0.5 rounded-full bg-gray-100 text-gray-700 border border-gray-200">
                         {FEEDBACK_REASON_LABELS[item.feedbackReason as FeedbackReason] || item.feedbackReason}
                       </span>
                     )}
-                    <span className="text-[11px] text-gray-400">{formatTs(item.timestamp)}</span>
+                    <span className="text-[0.6875rem] text-gray-400">{formatTs(item.timestamp)}</span>
                   </div>
                   <div className="flex gap-2">
                     {item.sessionId && (
@@ -655,9 +655,9 @@ export default function AdminFailuresPage() {
                 {/* ヒント */}
                 {item.hints && item.hints.length > 0 && (
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-gray-500">ヒント</span>
+                    <span className="text-[0.6875rem] text-gray-500">ヒント</span>
                     {item.hints.map((h) => (
-                      <span key={h} className="text-[11.5px] rounded border border-blue-200 bg-blue-50 text-blue-800 px-1.5 py-0.5">
+                      <span key={h} className="text-[0.71875rem] rounded border border-blue-200 bg-blue-50 text-blue-800 px-1.5 py-0.5">
                         ◇ {h}
                       </span>
                     ))}
@@ -665,7 +665,7 @@ export default function AdminFailuresPage() {
                 )}
 
                 {/* 検索の要約 */}
-                <div className="mt-2 text-[11.5px] text-gray-600 flex flex-wrap gap-x-3 gap-y-1">
+                <div className="mt-2 text-[0.71875rem] text-gray-600 flex flex-wrap gap-x-3 gap-y-1">
                   <span className="text-gray-500">検索の要約</span>
                   {item.traceSummary ? (
                     <>
@@ -684,8 +684,8 @@ export default function AdminFailuresPage() {
                 </div>
 
                 {/* 振り分け */}
-                <div className="mt-3 pt-2 border-t border-gray-100 grid grid-cols-1 md:grid-cols-[auto_auto_minmax(160px,1fr)_auto_auto] gap-2 items-center">
-                  <span className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${TRIAGE_CLS[t.status]}`} title={t.by && t.at ? `${t.by.slice(0, 8)} · ${formatTs(t.at)}` : undefined}>
+                <div className="mt-3 pt-2 border-t border-gray-100 grid grid-cols-1 md:grid-cols-[auto_auto_minmax(10rem,1fr)_auto_auto] gap-2 items-center">
+                  <span className={`inline-flex items-center rounded border px-2 py-0.5 text-[0.6875rem] font-semibold whitespace-nowrap ${TRIAGE_CLS[t.status]}`} title={t.by && t.at ? `${t.by.slice(0, 8)} · ${formatTs(t.at)}` : undefined}>
                     {TRIAGE_STATUS_LABELS[t.status]}
                   </span>
                   <select
@@ -774,14 +774,14 @@ export default function AdminFailuresPage() {
               return (
                 <li key={w.messageId} className="rounded-md border border-violet-100 bg-white px-3 py-2 text-sm">
                   <p className="text-gray-900 whitespace-pre-wrap break-words">{w.text}</p>
-                  <p className="text-[11px] text-gray-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <p className="text-[0.6875rem] text-gray-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
                     <span>{formatTs(w.timestamp)}</span>
                     {w.contextSessionId && (
                       <Link href={buildChatSessionHref(w.contextSessionId, w.ragMode)} className="text-blue-700 underline">
                         関連セッション
                       </Link>
                     )}
-                    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${TRIAGE_CLS[t.status]}`}>
+                    <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[0.6875rem] font-semibold ${TRIAGE_CLS[t.status]}`}>
                       {t.status === 'open' ? '未読' : t.status === 'in_progress' ? '既読' : TRIAGE_STATUS_LABELS[t.status]}
                     </span>
                     {w.sessionId && t.status === 'open' && (
