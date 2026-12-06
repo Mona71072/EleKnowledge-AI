@@ -29,6 +29,8 @@ export interface RagStreamOptions {
   fetchSessionMessages: (sessionId: string, mode?: ChatMode) => Promise<void>;
   /** 質問から読み取った機種が届いたとき（未選択なら「機種」に入れる処理は画面側が持つ） */
   onModelFromQuestion: (model: unknown) => void;
+  /** 回答が最後まで届いたとき、回答の種類を伝える（待ちの案内が「前に検索した回答が返った時刻」を覚えるのに使う） */
+  onAnswered?: (responseType: string | undefined) => void;
 }
 
 /**
@@ -186,6 +188,8 @@ export function useRagStream(options: RagStreamOptions) {
           }
           return m;
         }));
+        // 止めた・途切れた時は伝えない（次の質問では、待ちの案内を出す側に倒す）
+        options.onAnswered?.(patch.responseType);
         if (!currentSession && data.sessionId) {
           options.setCurrentSession(data.sessionId);
           await options.fetchSessions(options.ragMode);

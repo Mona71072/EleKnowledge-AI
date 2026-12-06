@@ -17,7 +17,9 @@ class KbProfile:
     )
     model_type_key: str = "model_type"
     category_key: str = "category"
-    model_type_filter_operator: str = "listContains"
+    # `in` は機種の値をリスト 1 個で渡す。listContains / equals は値ごとの orAll になる
+    # （app.py の build_kb_filter）。
+    model_type_filter_operator: str = "in"
     search_type: str = "HYBRID"
 
     def __post_init__(self):
