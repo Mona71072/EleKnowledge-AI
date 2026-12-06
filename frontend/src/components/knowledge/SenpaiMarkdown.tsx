@@ -5,7 +5,7 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { linkResearchRefs, researchRefAnchor } from '@/lib/knowledge-senpai-research-view.mjs';
 import { openAncestorDetails } from '@/lib/knowledge-senpai-dom.mjs';
-import { linkCitedNames } from '@/lib/citation-links.mjs';
+import { citationLinkHrefs, linkCitedNames } from '@/lib/citation-links.mjs';
 
 // SECURITY: 回答本文はモデルの出力。生の HTML は react-markdown が描画せず、画像は出さず、
 // リンクは同じ画面内の出典アンカーだけを許す（外部へ送る追跡リンクを作らない）。
@@ -67,7 +67,7 @@ function mutePhrases(nodes: ReactNode[]): ReactNode[] {
 export type SenpaiMarkdownVariant = 'default' | 'plain' | 'lead' | 'card';
 
 /** 本文の資料名・カード名を、この回答で返した資料・カードへのリンクにする一覧（呼び出し側が作る）。 */
-export type SenpaiLinkTarget = { names: ReadonlyArray<string | undefined | null>; href: string | undefined | null };
+export type SenpaiLinkTarget = { names: ReadonlyArray<string | undefined | null>; href: string | undefined | null; provision?: string | null };
 
 // ノウハウカード本文用の見出し。`##` を節の見出しとしてはっきり、`###` を小見出しにする（他の variant は変えない）。
 const CARD_HEADINGS: Partial<Components> = {
@@ -131,7 +131,7 @@ export function SenpaiMarkdown({ markdown, knownRefs, anchorPrefix, refTitles = 
   return (
     <div className={`min-w-0 break-words [overflow-wrap:anywhere] ${variant === 'plain' ? 'text-sm leading-6 text-gray-700' : variant === 'lead' ? 'text-[17px] font-medium leading-8 text-gray-900' : variant === 'card' ? 'text-[13px] leading-6 text-gray-800' : 'text-[15px] leading-7 text-gray-900'} ${className}`}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={makeComponents(refTitles, knownRefs, anchorPrefix,
-        new Set(linkTargets.map((target) => target.href).filter((href): href is string => typeof href === 'string' && href.length > 0)), variant)}>
+        citationLinkHrefs(linkTargets), variant)}>
         {linkResearchRefs(linkCitedNames(markdown, linkTargets), knownRefs, anchorPrefix)}
       </ReactMarkdown>
     </div>
