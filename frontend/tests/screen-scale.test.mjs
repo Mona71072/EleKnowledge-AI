@@ -40,12 +40,18 @@ const SIZE_KEYS =
   '(?:fontSize|lineHeight|width|height|minWidth|maxWidth|minHeight|maxHeight|padding\\w*|margin\\w*|gap|rowGap|columnGap|top|left|right|bottom|inset\\w*)';
 // 文字列で書いた px（`minHeight: '42px'`・`maxHeight: 'calc(100vh - 150px)'`）
 const PX_STRING = new RegExp('\\b' + SIZE_KEYS + '\\s*:\\s*([\'"`])[^\'"`]*\\d(?:\\.\\d+)?px[^\'"`]*\\1', 'g');
-// 数だけの指定（`maxHeight: 200`）。React が px として出す。0 は単位が要らないので通す
-const PX_NUMBER = new RegExp('\\b' + SIZE_KEYS + '\\s*:\\s*(?!0\\s*[,}\\n])\\d+(?:\\.\\d+)?\\s*(?=[,}\\n])', 'g');
+// 数だけの指定（`maxHeight: 200`・`top: -8`）。React が px として出す。0 は単位が要らないので通す。
+// lineHeight は、数だけなら倍率（単位なし）なので、ここでは見ない
+const NUMBER_KEYS = SIZE_KEYS.replace('lineHeight|', '');
+const PX_NUMBER = new RegExp('\\b' + NUMBER_KEYS + '\\s*:\\s*(?!-?0\\s*[,}\\n])-?\\d+(?:\\.\\d+)?\\s*(?=[,}\\n])', 'g');
+// 要素の style に直に入れる指定（`el.style.height = '42px'`）
+const PX_ASSIGNED = /\.style\.[A-Za-z]+\s*=\s*(['"`])[^'"`]*\d(?:\.\d+)?px[^'"`]*\1/g;
 
 /** style などに直に書いた大きさで、px になるもの */
 export function pxInlineSizes(source) {
-  return [...source.matchAll(PX_STRING), ...source.matchAll(PX_NUMBER)].map((match) => match[0].trim());
+  return [...source.matchAll(PX_STRING), ...source.matchAll(PX_NUMBER), ...source.matchAll(PX_ASSIGNED)].map((match) =>
+    match[0].trim(),
+  );
 }
 
 test('文字の基準は、幅 1536px を超えたら幅に合わせて大きくなる（上限は利用者の設定の 2.5 倍）', () => {
@@ -92,4 +98,9 @@ test('検査そのものが、px の直書きを見つけられる', () => {
   assert.deepEqual(pxInlineSizes("style={{ minHeight: '2.625rem', border: '1px solid' }}"), []);
   // 数だけの指定も、React が px として出すので止める（0 は通す）
   assert.deepEqual(pxInlineSizes('style={{ maxHeight: 200, top: 0, opacity: 0.5 }}'), ['maxHeight: 200']);
+  // 負の数も px になる。lineHeight の数だけの指定は倍率なので通す
+  assert.deepEqual(pxInlineSizes('style={{ lineHeight: 1.5, top: -8 }}'), ['top: -8']);
+  // 要素の style に直に入れる px も止める。計算した値を入れるもの（テンプレート文字列の式）は通す
+  assert.deepEqual(pxInlineSizes("el.style.height = '42px'; el.style.height = 'auto';"), [".style.height = '42px'"]);
+  assert.deepEqual(pxInlineSizes('el.style.height = `${Math.min(el.scrollHeight, limit)}px`;'), []);
 });

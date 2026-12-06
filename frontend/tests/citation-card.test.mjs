@@ -22,6 +22,9 @@ test('カードは、回答の端に近い印では端にそろえる', () => {
   assert.equal(citationCardAlign(400, 100, 3000), 'center');
   assert.equal(citationCardAlign(400, 100, 3000, 2.5), 'left');
   assert.equal(citationCardAlign(2700, 100, 3000, 2.5), 'right');
+  // 枠が狭くて両方の端に近い時は、近いほうの端にそろえる
+  assert.equal(citationCardAlign(240, 52, 323, 1.5), 'right');
+  assert.equal(citationCardAlign(100, 52, 323, 1.5), 'left');
   // 幅が狭い（スマートフォン）ときは左にそろえる
   assert.equal(citationCardAlign(150, 40, 350), 'left');
   assert.equal(citationCardAlign(Number.NaN, 0, 100), 'center');

@@ -572,7 +572,7 @@ export default function ChatPage() {
     // textareaの高さをリセット
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = '42px';
+      textareaRef.current.style.height = '2.625rem';
     }
     setLoading(true);
     setError('');
