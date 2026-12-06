@@ -107,10 +107,10 @@ def test_queued_failure_compensates_quota_and_owns_lock_conditionally():
         error_code="DispatchFailed",
     )
 
-    assert len(items) == 3
+    # ロックはトランザクションの外で、自分のジョブのものだけを消す（指摘 3。test_failure_and_refund_... を参照）
+    assert len(items) == 2
     assert "#status = :queued AND #refunded = :false" in items[0]["Update"]["ConditionExpression"]
     assert items[1]["Update"]["UpdateExpression"] == "ADD #count :minus"
-    assert items[2]["Delete"]["ConditionExpression"] == "jobId = :job"
 
 
 def test_worker_claim_is_guarded_by_queued_state_dispatch_time_and_active_lock():
@@ -621,3 +621,44 @@ def test_clarify_save_failure_releases_the_request_id():
                 _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
 
     assert jobs_table.items == {}
+
+
+class _LockedByAnotherJobClient:
+    """ACTIVE のロックを後続のジョブ B が持っている状態の DynamoDB クライアント。"""
+
+    def __init__(self):
+        self.transactions = []
+        self.deletes = []
+
+    def transact_write_items(self, TransactItems):
+        for item in TransactItems:
+            operation = next(iter(item.values()))
+            if operation["Key"]["pk"]["S"].startswith("ACTIVE#"):
+                raise ClientError({"Error": {"Code": "TransactionCanceledException"}}, "TransactWriteItems")
+        self.transactions.append(TransactItems)
+
+    def delete_item(self, **kwargs):
+        self.deletes.append(kwargs)
+        raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "DeleteItem")
+
+
+@pytest.mark.parametrize("fail, extra", [
+    ("fail_running_research_job", {"lease_token": "lease-a", "quota_day": "2026-11-03"}),
+    ("fail_queued_research_job", {"quota_day": "2026-11-03"}),
+])
+def test_failure_and_refund_do_not_depend_on_the_next_jobs_lock(fail, extra):
+    """指摘 3: 時間切れのジョブ A の失敗と返金は、後続のジョブ B のロックがあっても成り立つ（B のロックは消さない）。"""
+    client = _LockedByAnotherJobClient()
+    getattr(research_job_store, fail)(
+        client, table_name="research-jobs", user_id="user-1", job_id="job-a",
+        now=datetime(2026, 11, 4, 1, 0, tzinfo=timezone.utc), error_code="Timeout", **extra,
+    )
+
+    assert len(client.transactions) == 1
+    keys = [next(iter(item.values()))["Key"]["pk"]["S"] for item in client.transactions[0]]
+    assert keys == ["JOB#job-a", "QUOTA#user-1#2026-11-03"]
+    assert len(client.deletes) == 1
+    delete = client.deletes[0]
+    assert delete["Key"] == {"pk": {"S": "ACTIVE#user-1"}}
+    assert delete["ConditionExpression"] == "jobId = :job"
+    assert delete["ExpressionAttributeValues"] == {":job": {"S": "job-a"}}

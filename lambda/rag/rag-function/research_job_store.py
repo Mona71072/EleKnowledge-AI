@@ -6,6 +6,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from boto3.dynamodb.types import TypeSerializer
+from botocore.exceptions import ClientError
 
 
 SUCCESS_QUOTA_LIMIT = 10
@@ -146,7 +147,7 @@ def build_queued_failure_transaction(
     *, table_name: str, user_id: str, job_id: str, now: datetime,
     error_code: str, quota_day: str = None
 ) -> list[dict[str, Any]]:
-    """Fail a queued job, refund its daily quota once, and release its lock."""
+    """Fail a queued job and refund its daily quota once (the lock is released by release_active_lock)."""
     now_epoch = int(now.timestamp())
     date_key = quota_day or day_key(now)
     return [
@@ -178,14 +179,6 @@ def build_queued_failure_transaction(
                     ":minus": _serializer.serialize(-1),
                     ":zero": _serializer.serialize(0),
                 },
-            }
-        },
-        {
-            "Delete": {
-                "TableName": table_name,
-                "Key": _serialize_item({"pk": f"ACTIVE#{user_id}"}),
-                "ConditionExpression": "jobId = :job",
-                "ExpressionAttributeValues": {":job": _serializer.serialize(job_id)},
             }
         },
     ]
@@ -352,14 +345,6 @@ def build_running_failure_transaction(
                 },
             }
         },
-        {
-            "Delete": {
-                "TableName": table_name,
-                "Key": _serialize_item({"pk": f"ACTIVE#{user_id}"}),
-                "ConditionExpression": "jobId = :job",
-                "ExpressionAttributeValues": {":job": _serializer.serialize(job_id)},
-            }
-        },
     ]
 
 
@@ -369,10 +354,30 @@ def reserve_research_job(client, **reservation: Any) -> None:
     )
 
 
+def release_active_lock(client, *, table_name: str, user_id: str, job_id: str) -> None:
+    """このジョブが持つ ACTIVE のロックだけを消す。後続のジョブのロックなら何もしない。
+
+    失敗の確定と返金は、ロックの持ち主に依存させない（時間切れの後に次のジョブがロックを取っていても成り立つ）。
+    ここで消せなくても、ロックは expiresAt を過ぎれば次の予約で上書きされる。
+    """
+    try:
+        client.delete_item(
+            TableName=table_name,
+            Key=_serialize_item({"pk": f"ACTIVE#{user_id}"}),
+            ConditionExpression="jobId = :job",
+            ExpressionAttributeValues={":job": _serializer.serialize(job_id)},
+        )
+    except ClientError as error:
+        if error.response.get("Error", {}).get("Code") != "ConditionalCheckFailedException":
+            raise
+
+
 def fail_queued_research_job(client, **failure: Any) -> None:
     client.transact_write_items(
         TransactItems=build_queued_failure_transaction(**failure)
     )
+    release_active_lock(client, table_name=failure["table_name"], user_id=failure["user_id"],
+                        job_id=failure["job_id"])
 
 
 def claim_research_job(client, **claim: Any) -> None:
@@ -393,3 +398,5 @@ def fail_running_research_job(client, **failure: Any) -> None:
     client.transact_write_items(
         TransactItems=build_running_failure_transaction(**failure)
     )
+    release_active_lock(client, table_name=failure["table_name"], user_id=failure["user_id"],
+                        job_id=failure["job_id"])
