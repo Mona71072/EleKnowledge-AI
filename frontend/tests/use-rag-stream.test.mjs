@@ -30,7 +30,7 @@ async function settle(rounds = 400) {
  * timingFetch に差し替えて calls.timing に記録する。
  */
 function loadHook({
-  get, reloadResults = ['ok'], currentSession = 'session-A', readRagStream, clientTiming,
+  get, reloadResults = ['ok'], currentSession = 'session-A', readRagStream, clientTiming, ragMode = 'normal',
   timingFetch = async () => ({ ok: true, status: 200 }),
 } = {}) {
   const slots = [];
@@ -42,7 +42,7 @@ function loadHook({
     },
     useRef: (value) => ({ current: value }),
   };
-  const calls = { get: [], configs: [], reloads: [], reloadArgs: [], sessions: 0, errors: [], timing: [] };
+  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], errors: [], timing: [] };
   const axios = {
     __esModule: true,
     default: { get: async (url, config) => { calls.get.push(url); calls.configs.push(config); return get(url, config); } },
@@ -69,16 +69,17 @@ function loadHook({
   let messages = [{ id: 'u1', role: 'user', content: '質問 A' }];
   let hook;
   const options = {
-    apiUrl: 'https://rag.invalid', chatApiUrl: 'https://chat.invalid', ragMode: 'normal',
+    apiUrl: 'https://rag.invalid', chatApiUrl: 'https://chat.invalid', ragMode,
     messages, currentSession,
     setMessages: (update) => { messages = typeof update === 'function' ? update(messages) : update; },
     setCurrentSession() {}, setError: (message) => calls.errors.push(message), setLoading() {},
     getAuthToken: async () => 'synthetic-token',
     handleAuthenticationError: (err) => err?.status === 401,
-    fetchSessions: async () => { calls.sessions += 1; },
-    fetchSessionMessages: (sessionId, _mode, stillWanted) => {
+    fetchSessions: async (mode) => { calls.sessions += 1; calls.sessionModes.push(mode); },
+    fetchSessionMessages: (sessionId, mode, stillWanted) => {
       hook.detachStream(); // 画面の fetchSessionMessages と同じく、最初の await より前に呼ぶ
       calls.reloads.push(sessionId);
+      calls.reloadModes.push(mode);
       calls.reloadArgs.push(stillWanted);
       const planned = reloadResults[Math.min(calls.reloads.length - 1, reloadResults.length - 1)];
       return Promise.resolve(typeof planned === 'function' ? planned(hook) : planned).then((result) => {
@@ -183,6 +184,53 @@ test('② ストリーミングの途切れ・受付未確認の読み直しで�
     assert.equal(recovering.value, false, outcome);
     assert.deepEqual(calls.reloads, ['session-A'], outcome);
   }
+});
+
+test('法令モード: 途切れた・受付未確認の読み直しは、送ったときのモード（law）で履歴を読み、質問を送り直さない', async () => {
+  for (const outcome of ['interrupted', 'unconfirmed']) {
+    const id = globalThis.crypto.randomUUID();
+    let streamCalls = 0;
+    let searchingLabel;
+    const loaded = loadHook({
+      ragMode: 'law',
+      get: async () => answerFor(id),
+      readRagStream: async ({ onEvent }) => {
+        streamCalls += 1;
+        onEvent({ event: 'stage', data: { key: 'search', state: 'start' } });
+        await settle(3); // 描画の 1 コマを待つ
+        searchingLabel = loaded.messages().at(-1).stream?.label;
+        return { outcome };
+      },
+    });
+    const { hook, calls } = loaded;
+    assert.equal(await hook.runStream({ clientRequestId: id, mode: 'law' }, 'synthetic-token', 'u1'), 'handled', outcome);
+    // 進み具合の 1 行は法令の文言（設計 10.4 L5）
+    assert.equal(searchingLabel, '法令を探しています', outcome);
+    // 履歴の GET も、画面に出すための読み込み直しも mode=law（通常モードの履歴を読まない）
+    assert.ok(calls.configs.length >= 1, outcome);
+    assert.deepEqual(calls.configs.map((config) => config.params.mode), calls.configs.map(() => 'law'), outcome);
+    assert.deepEqual(calls.reloads, ['session-A'], outcome);
+    assert.deepEqual(calls.reloadModes, ['law'], outcome);
+    assert.equal(streamCalls, 1, outcome); // 同じ質問を送り直していない
+  }
+});
+
+test('法令モード: 新しい会話で受付まで届いて途切れたら、会話の一覧を law で読み込み直し、その会話の履歴を law で読む', async () => {
+  const id = globalThis.crypto.randomUUID();
+  const { hook, calls } = loadHook({
+    ragMode: 'law', currentSession: null,
+    get: async () => answerFor(id),
+    readRagStream: async ({ onEvent }) => {
+      onEvent({ event: 'stage', data: { key: 'accepted', sessionId: 'session-new' } });
+      return { outcome: 'interrupted' };
+    },
+  });
+  assert.equal(await hook.runStream({ clientRequestId: id, mode: 'law' }, 'synthetic-token', 'u1'), 'handled');
+  assert.ok(calls.sessionModes.length >= 1);
+  assert.deepEqual(calls.sessionModes, calls.sessionModes.map(() => 'law'));
+  assert.ok(calls.get.every((url) => url.includes('/chat/sessions/session-new/messages')));
+  assert.deepEqual(calls.configs.map((config) => config.params.mode), calls.configs.map(() => 'law'));
+  assert.deepEqual(calls.reloadModes, ['law']);
 });
 
 test('③ 回答を見つけた直後の読み込み直しが失敗したら、確認中のまま終わらず次の回でやり直す', async () => {
