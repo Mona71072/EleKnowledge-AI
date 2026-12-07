@@ -16,7 +16,7 @@ import pytest
 MARKER_RE = re.compile(r'（[^（）]+?(?: p\.\d+)?(?:、[^（）]+?(?: p\.\d+)?)*）')
 PAGED_MARKER_RE = re.compile(r'（[^（）]+ p\.\d+(?:、[^（）]+ p\.\d+)*）')
 # develop の通常モードの指示文の版（tests/unit/test_knowhow_prompt_version.py と同じ値）
-LEGACY_NORMAL_PROMPT_VERSION = '41073f0d80bc'
+LEGACY_NORMAL_PROMPT_VERSION = '1e9bd75a8491'
 
 SOURCES = [
     {'documentName': 'AAA-01.pdf', 'pageNumber': 2, 'sourceUri': 's3://kb/docs/AAA-01.pdf'},

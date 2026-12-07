@@ -144,7 +144,7 @@ export function KnowledgeSenpaiChat() {
   const [question, setQuestion] = useState('');
   const [modelType, setModelType] = useState('');
   const [sendError, setSendError] = useState('');
-  const [canOpenGap, setCanOpenGap] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const controllerRef = useRef<SenpaiChatController | null>(null);
@@ -155,12 +155,11 @@ export function KnowledgeSenpaiChat() {
   const scrollAfterSendRef = useRef(false);
   useController(setSnapshot, controllerRef, mountedRef);
   useEffect(() => {
-    if (process.env.NEXT_PUBLIC_ENABLE_KNOWLEDGE_WORKBENCH !== 'true') return undefined;
     let active = true;
     getUserInfo().then((info) => {
-      if (active) setCanOpenGap(Boolean(info?.isAdmin));
+      if (active) setIsAdmin(Boolean(info?.isAdmin));
     }).catch(() => {
-      if (active) setCanOpenGap(false);
+      if (active) setIsAdmin(false);
     });
     return () => { active = false; };
   }, []);
@@ -276,7 +275,8 @@ export function KnowledgeSenpaiChat() {
       onSynthesize={requestSynthesis}
       onResend={resend}
       flags={{ research: RESEARCH_ENABLED && !KNOWHOW_ONLY, fieldReports: FIELD_REPORTS_ENABLED, synthesis: SYNTHESIS_ENABLED && !KNOWHOW_ONLY, knowhowOnly: KNOWHOW_ONLY }}
-      canOpenGap={canOpenGap}
+      canOpenGap={isAdmin && process.env.NEXT_PUBLIC_ENABLE_KNOWLEDGE_WORKBENCH === 'true'}
+      canResearch={isAdmin}
       developerView={developerView.enabled}
       onToggleDeveloperView={developerView.toggle}
       menuOpen={menuOpen}

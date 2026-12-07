@@ -9,7 +9,7 @@ app.py 側のコピーで動作している。app.py の該当ロジックを変
 本モジュールと tests/unit/test_rag_answer_policy.py のパリティテストも同時に
 更新すること。
 """
-from retrieval_policy import RAG_CHUNK_MAX_CHARS, chunk_image_b64, chunk_text
+from retrieval_policy import RAG_CHUNK_MAX_CHARS, chunk_image_b64, chunk_text, extract_page_number
 
 
 MAX_IMAGE_BLOCKS = 3
@@ -83,6 +83,10 @@ def build_references_block(selected_results: list) -> str:
             header_parts.append(f"category={category}")
         if model_type:
             header_parts.append(f"model_type={model_type}")
+        # 本文で「資料名 p.N」と書けるように、ページが分かるときだけ渡す（無いページを作らせない）。
+        page_number = extract_page_number(metadata)
+        if page_number is not None:
+            header_parts.append(f"page={page_number}")
 
         lines.append(" ".join(header_parts))
         lines.append(

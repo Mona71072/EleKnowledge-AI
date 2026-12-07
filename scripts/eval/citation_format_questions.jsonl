@@ -1,0 +1,24 @@
+{"id": "list-01", "kind": "一覧", "question": "現場代理人が着工時に用意する書類は？"}
+{"id": "list-02", "kind": "一覧", "question": "現場に掲示する看板と標識は何が必要？"}
+{"id": "list-03", "kind": "一覧", "question": "引渡し前に確認する項目を挙げて"}
+{"id": "where-01", "kind": "どこに書いてあるか", "question": "据付基準で溶接脚長の基準はどこに書いてある？"}
+{"id": "where-02", "kind": "どこに書いてあるか", "question": "ガイドレールの据付要領が載っている資料はどれ？"}
+{"id": "where-03", "kind": "どこに書いてあるか", "question": "安全パトロールの実施について書かれている資料を教えて"}
+{"id": "model-01", "kind": "機種の注意点", "question": "AXIEZ-LINKsの据付で注意すべきポイントは？"}
+{"id": "model-02", "kind": "機種の注意点", "question": "NEXCUBEの据付で変更になった点はある？"}
+{"id": "std-01", "kind": "基準", "question": "地震感知器の取付位置の基準を教えて"}
+{"id": "std-02", "kind": "基準", "question": "ブラケットの溶接で守る基準は？"}
+{"id": "num-01", "kind": "数値", "question": "ガイドレールの据付許容差はいくつ？"}
+{"id": "num-02", "kind": "数値", "question": "乗場ドアの隙間の基準値は？"}
+{"id": "proc-01", "kind": "手順", "question": "乗場ドアの調整手順を順番に教えて"}
+{"id": "proc-02", "kind": "手順", "question": "巻上機の据付の手順を教えて"}
+{"id": "case-01", "kind": "事例", "question": "墜落に関する災害事例にはどんなものがある？"}
+{"id": "case-02", "kind": "事例", "question": "挟まれ・巻き込まれの災害事例を教えて"}
+{"id": "cmp-01", "kind": "比較", "question": "NEXCUBEとAXIEZ-LINKsで巻上機の据付の違いは？"}
+{"id": "cmp-02", "kind": "比較", "question": "機械室ありと機械室レスで据付の進め方はどう違う？"}
+{"id": "short-01", "kind": "短い質問", "question": "ピット深さ"}
+{"id": "short-02", "kind": "短い質問", "question": "非常止めの調整"}
+{"id": "none-01", "kind": "資料に無いはずの質問", "question": "社員食堂の営業時間を教えて"}
+{"id": "none-02", "kind": "資料に無いはずの質問", "question": "来月の全社行事の日程は？"}
+{"id": "filter-01", "kind": "絞り込みあり", "question": "据付で注意する点を教えて", "filters": {"modelType": "AXIEZ-LINKs"}}
+{"id": "filter-02", "kind": "絞り込みあり", "question": "溶接の基準を教えて", "filters": {"category": ["std"]}}
