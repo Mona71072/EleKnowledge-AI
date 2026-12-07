@@ -82,6 +82,8 @@ export default function ChatPage() {
   const [currentSession, setCurrentSession] = useState<string | null>(null);
   // 会話を開く・新規チャットのたびに進める番号。送信の応答を待つ間に切り替えたかを、失敗の時に確かめる（古い送信の質問を別の会話の入力欄へ戻さない）
   const viewEpochRef = useRef(0);
+  const [openingSession, setOpeningSession] = useState(false); // 会話を開いている間は送らせない（開く先が決まらず、質問が前の会話に届くため。#291 の 2）
+  const openSessionRef = useRef(0); // 利用者が最後に開いた読み込みの通し番号。後から開いた会話の読み込みを、先の読み込みの終わりで解かない
   // admin が失敗一覧から他ユーザーのセッションを開いたとき true（閲覧のみ・送信不可）
   const [readOnlySession, setReadOnlySession] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -144,7 +146,6 @@ export default function ChatPage() {
   const API_URL = process.env.NEXT_PUBLIC_RAG_API_URL || '';
   const RESEARCH_API_URL = process.env.NEXT_PUBLIC_RESEARCH_API_URL || API_URL;
   const CHAT_API_URL = process.env.NEXT_PUBLIC_CHAT_API_URL || '';
-
 
   const handleAuthenticationError = (err: unknown): boolean => {
     const status = axios.isAxiosError(err)
@@ -495,7 +496,7 @@ export default function ChatPage() {
 
   const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode, stillWanted?: () => boolean): Promise<SessionLoadResult> => {
     const call = (sessionLoadRef.current += 1);
-    if (!stillWanted) { viewEpochRef.current += 1; setLoading(false); } // 読み直しからは開いたのではない。待っていた回答は前の会話のもの（表示を残さない）
+    if (!stillWanted) { viewEpochRef.current += 1; setLoading(false); openSessionRef.current = call; setOpeningSession(true); } // 読み直しからは開いたのではない。待っていた回答は前の会話のもの（表示を残さない）
     try {
       detachStream();
       researchPollerRef.current?.stopAll();
@@ -528,13 +529,13 @@ export default function ChatPage() {
       console.error('Error fetching messages');
       if (!stillWanted) setError(chatLoadErrorMessage('open', err)); // 読み直しの途中の失敗は、回数を使い切った時の案内に任せる
       return 'failed';
-    }
+    } finally { if (!stillWanted && openSessionRef.current === call) setOpeningSession(false); }
   };
 
   const handleSendMessage = async () => {
     // 開いた時の確認に失敗した後（利用者が分からないまま）は送れない。黙って何もしないのではなく、再読み込みを案内する
     if (!userId && !isLoadingSessions && input.trim()) { setError(PAGE_LOAD_FAILED_MESSAGE); return; }
-    if (!input.trim() || loading || recovering || researchIsRunning || !userId || readOnlySession) return;
+    if (!input.trim() || loading || recovering || openingSession || researchIsRunning || !userId || readOnlySession) return;
 
     const trimmedQuery = input.trim();
     const viewEpoch = viewEpochRef.current;
@@ -1082,7 +1083,7 @@ export default function ChatPage() {
               modelPickedFromQuestion, setModelPickedFromQuestion,
             }}
             readOnlySession={readOnlySession}
-            loading={loading || recovering}
+            loading={loading || recovering || openingSession}
             researchIsRunning={researchIsRunning}
             textareaRef={textareaRef}
             input={input}

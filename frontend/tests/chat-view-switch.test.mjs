@@ -50,7 +50,7 @@ const handleNewSession = findVariable(chatAst, 'handleNewSession');
 function room({ post, get = async () => ({ data: { messages: [], readOnly: false } }) }) {
   const screen = {
     messages: [],
-    loading: true, error: '', input: '', currentSession: null, selectedModel: '', modelPickedFromQuestion: '',
+    loading: true, openingSession: false, error: '', input: '', currentSession: null, selectedModel: '', modelPickedFromQuestion: '',
     streamingMessageId: null, streamingMessages: {}, researchJob: null, researchQuota: null,
     pendingResearchRequest: { query: 'q' }, sessionsFetched: [], sessionMessagesFetched: [], recorded: [],
   };
@@ -75,7 +75,8 @@ function room({ post, get = async () => ({ data: { messages: [], readOnly: false
     setStreamingMessageId: setter('streamingMessageId'), setStreamingMessages: setter('streamingMessages'),
     setResearchJob: setter('researchJob'), setResearchRateLimited() {}, setResearchQuota: setter('researchQuota'),
     setReadOnlySession() {}, setIsLoadingSessions() {},
-    viewEpochRef, sessionLoadRef: { current: 0 },
+    viewEpochRef, sessionLoadRef: { current: 0 }, openSessionRef: { current: 0 },
+    openingSession: false, setOpeningSession: setter('openingSession'),
     fetchSessions: (mode) => { screen.sessionsFetched.push(mode); return Promise.resolve(); },
     fetchSessionMessages: (id, mode) => { screen.sessionMessagesFetched.push(id); return Promise.resolve('ok'); },
     searchWait: { recordAnswer: (type) => screen.recorded.push(type) },
@@ -245,6 +246,80 @@ test('新しい会話を開いたら loading を false にする', () => {
   context.handleNewSessionFn();
   assert.equal(screen.loading, false);
   assert.equal(screen.currentSession, null);
+  assert.equal(screen.messages.length, 0);
+});
+
+// --- 会話を開いている途中・読み直しの途中：送らせない（#291 の 2、#295 の 1）---
+
+// 取得を利用者が決めた順に返す。gates[i] を解決するまで、i 回目の取得は返らない
+function gatedGet(gates) {
+  let call = 0;
+  return () => {
+    const gate = gates[call];
+    call += 1;
+    return gate.then(() => ({ data: { messages: [], readOnly: false } }));
+  };
+}
+
+test('会話を開いている途中（openingSession）は、前の会話に質問を送らず、入力欄の質問も消さない', async () => {
+  let posted = false;
+  const { context, screen } = room({ post: async () => { posted = true; return syncAnswer(); } });
+  context.openingSession = true;
+  await context.handleSendMessageFn();
+  assert.equal(posted, false, '開いている会話（B）が決まる前に、A の会話へ送らない');
+  assert.equal(screen.messages.length, 0);
+  assert.equal(screen.input, '', '送っていないので、入力欄の質問を書き換えない・空にしない');
+});
+
+test('利用者が会話を開いている間は openingSession を true にし、読み込みが終わったら false に戻す', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { context, screen } = room({ post: async () => syncAnswer(), get: gatedGet([gate]) });
+  const pending = context.fetchSessionMessagesFn('session-B', 'normal');
+  assert.equal(screen.openingSession, true, '読み込みの間は送らせない');
+  release();
+  assert.equal(await pending, 'ok');
+  assert.equal(screen.openingSession, false);
+});
+
+test('会話を開くのが失敗したら、openingSession を false に戻して送れるようにする', async () => {
+  const { context, screen } = room({
+    post: async () => syncAnswer(),
+    get: async () => { throw httpError(500, {}); },
+  });
+  assert.equal(await context.fetchSessionMessagesFn('session-B', 'normal'), 'failed');
+  assert.equal(screen.openingSession, false);
+});
+
+test('読み直しからの読み込み（stillWanted あり）は、openingSession に触らない', async () => {
+  const { context, screen } = room({ post: async () => syncAnswer() });
+  await context.fetchSessionMessagesFn('session-A', 'normal', () => true);
+  assert.equal(screen.openingSession, false);
+});
+
+test('二つの会話を続けて開いたら、先の読み込みが終わっても、後の読み込みが終わるまで送らせない', async () => {
+  let releaseFirst;
+  let releaseSecond;
+  const first = new Promise((resolve) => { releaseFirst = resolve; });
+  const second = new Promise((resolve) => { releaseSecond = resolve; });
+  const { context, screen } = room({ post: async () => syncAnswer(), get: gatedGet([first, second]) });
+  const pendingFirst = context.fetchSessionMessagesFn('session-B', 'normal');
+  const pendingSecond = context.fetchSessionMessagesFn('session-C', 'normal');
+  releaseFirst();
+  assert.equal(await pendingFirst, 'failed', '追い越された読み込みは画面に出さない');
+  assert.equal(screen.openingSession, true, '後の会話を開いている間は、まだ送らせない');
+  releaseSecond();
+  assert.equal(await pendingSecond, 'ok');
+  assert.equal(screen.openingSession, false);
+});
+
+test('保存された回答を読み直している間（recovering）は、同じ会話でも次の質問を送らない', async () => {
+  let posted = false;
+  const { context, screen } = room({ post: async () => { posted = true; return syncAnswer(); } });
+  context.recovering = true;
+  context.loading = false;
+  await context.handleSendMessageFn();
+  assert.equal(posted, false);
   assert.equal(screen.messages.length, 0);
 });
 

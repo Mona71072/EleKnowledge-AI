@@ -158,7 +158,7 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       pendingResearchRequestRef: { current: null },
       setError: (value) => { if (value) errors.push(value); },
       setLoading() {}, setIsLoadingSessions() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {},
-      setMessages() {}, setInput() {}, textareaRef: { current: null }, viewEpochRef: { current: 0 },
+      setMessages() {}, setInput() {}, textareaRef: { current: null }, viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
       ragMode: 'normal', answerMode, researchModeAvailable: true,
       RESEARCH_MODE_SETTING: 'beta', loading: false, researchIsRunning: false,
       userId: 'synthetic-user', readOnlySession: false, input: answerMode === 'normal' && expected === CHAT_SEND_ERROR_MESSAGES.tooLong ? 'あ'.repeat(2001) : '質問',
@@ -190,7 +190,7 @@ test('チャットを開いた時の確認に失敗した後に送信すると�
       axios: { post: async () => { posts += 1; return { data: {} }; } },
       setError: (value) => { if (value) errors.push(value); },
       // 利用者が分からない（確認に失敗した後。読み込み中は isLoadingSessions が true）
-      userId: '', isLoadingSessions, input: '質問', loading: false, recovering: false, researchIsRunning: false, readOnlySession: false,
+      userId: '', isLoadingSessions, input: '質問', loading: false, recovering: false, openingSession: false, researchIsRunning: false, readOnlySession: false,
       PAGE_LOAD_FAILED_MESSAGE,
     };
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
@@ -214,7 +214,7 @@ test('送信の前: 字数の上限を超えた質問は送らずに案内し、
     const context = {
       Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { posts += 1; return { data: { jobId: 'synthetic-job', sessionId: 's' } }; }, get: async () => ({ data: {} }) },
       crypto: { randomUUID: () => 'synthetic-request' }, console: { error() {} }, document: { visibilityState: 'visible' },
-      researchPollerRef: { current: { start() {}, stopAll() {} } }, pendingResearchRequestRef: { current: null }, viewEpochRef: { current: 0 },
+      researchPollerRef: { current: { start() {}, stopAll() {} } }, pendingResearchRequestRef: { current: null }, viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
       setError: (value) => { if (value) errors.push(value); }, setInput: (value) => inputs.push(value),
       setLoading() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {}, setMessages() {}, setCurrentSession() {},
       setSelectedModel() {}, setModelPickedFromQuestion() {}, modelFromQuestionToSelect: () => '', fetchSessions: async () => {},
@@ -262,7 +262,7 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
-      viewEpochRef,
+      viewEpochRef, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong, effectiveChatFilters, initialResearchJob,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
       streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
@@ -331,7 +331,7 @@ test('ストリーミングが受け付けられずに終わったら質問を�
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
-      viewEpochRef, detachStream() {},
+      viewEpochRef, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {}, detachStream() {},
       // 届いた順に出す処理（#250）が有効で、応答を待つ間に会話を切り替えることがある
       streamingAllowed: true, runStream: async () => { if (switched) viewEpochRef.current += 1; return result; },
       recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
@@ -365,7 +365,7 @@ test('29 秒の上限で切れて保存された回答を読み直す時は、�
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
-      viewEpochRef: { current: 0 }, detachStream() {},
+      viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {}, detachStream() {},
       streamingAllowed: false, runStream: async () => 'fallback',
       // 読み直し（#255）: 504 の時に、保存された回答を履歴から読み直す処理が始まったかを返す
       recovering: false, issueRequestId: () => 'synthetic-request-id',

@@ -74,7 +74,7 @@ function setup() {
   context.issueRequestId = () => context.crypto.randomUUID();
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);
-  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {}, viewEpochRef: { current: 0 }, effectiveChatFilters, initialResearchJob });
+  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {}, viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {}, effectiveChatFilters, initialResearchJob });
   // 失敗の文は決まった日本語の文にする（#278）
   Object.assign(context, { RESEARCH_SEND_ERROR_MESSAGES, chatSendErrorMessage, CHAT_PAGE_MESSAGES, chatLoadErrorMessage });
   return { context, events };
@@ -257,8 +257,8 @@ test('② 保存された回答を読み直している間（recovering）は、
   }
 });
 
-test('② 送信欄は、読み直している間も送信中と同じく止まる（ChatComposer に loading || recovering を渡す）', () => {
-  assert.match(source, /<ChatComposer[\s\S]*?loading=\{loading \|\| recovering\}/u);
+test('② 送信欄は、読み直している間も送信中と同じく止まる（ChatComposer に loading || recovering || openingSession を渡す）', () => {
+  assert.match(source, /<ChatComposer[\s\S]*?loading=\{loading \|\| recovering \|\| openingSession\}/u);
 });
 
 test('③ fetchSessionMessages は、画面へ反映できたら ok、取得に失敗したら failed、認証切れなら auth を返す。detachStream は最初の await より前に呼ぶ', async () => {
