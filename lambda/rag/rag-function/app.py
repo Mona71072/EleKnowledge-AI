@@ -2230,11 +2230,14 @@ def is_api_citation_eligible(selected_results: list) -> bool:
 
 
 def build_cited_claude_messages(query: str, selected_results: list, chat_history: list = None,
-                                search_query: str = None, glossary_entries: list = None) -> tuple:
+                                search_query: str = None, glossary_entries: list = None,
+                                premise: str = None) -> tuple:
     """API の引用つきの Messages と、result_index 順の資料の一覧を返す。
 
     テキストのチャンクは 1 件 1 つの search_result ブロック、画像のチャンクは従来どおり画像ブロック
     （所在を示す短いテキストを添える。画像には引用が付かない）。履歴・質問文の渡し方は従来と同じ。
+    premise（機種で絞り込んだときの「この回答の前提」）も、従来の経路と同じ文面を同じ位置
+    （質問の直前）に置く。指示文の規則 8 がこの前提を読むため、渡さないと規則だけが残る。
     """
     search_blocks = []
     sources = []
@@ -2270,6 +2273,8 @@ def build_cited_claude_messages(query: str, selected_results: list, chat_history
     glossary_text = glossary.prompt_block(glossary_entries or [])
     if glossary_text:
         final_content.append({"type": "text", "text": glossary_text})
+    if premise:
+        final_content.append({"type": "text", "text": premise})
     final_content.append({"type": "text", "text": build_question_text_for_claude(query, search_query)})
     append_claude_message(messages, 'user', final_content)
     return messages, sources
@@ -2818,6 +2823,7 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
                     glossary_entries=kb_results.get('_glossary'),
                     law=use_law_citations,
                     generation_deadline=generation_deadline, request_id=request_id,
+                    premise=premise,
                 )
             except GenerationTimeoutError:
                 # 時間切れは従来の経路でもやり直さない（#277。やり直しても間に合わない）
@@ -2905,7 +2911,7 @@ def _generate_with_api_citations(query: str, selected_results: list, chat_histor
                                  search_query: str, system_prompt: str, started: float,
                                  return_meta: bool, glossary_entries: list = None,
                                  law: bool = False, generation_deadline: float = None,
-                                 request_id: str = None):
+                                 request_id: str = None, premise: str = None):
     """API の引用の経路で生成し、出典表記つきの本文を返す（例外は呼び出し側で従来の経路へ）。
 
     law=True は法令モード（法令の指示・法令の search_result・「（法令名 条文）」の表記）。
@@ -2922,7 +2928,7 @@ def _generate_with_api_citations(query: str, selected_results: list, chat_histor
         cited_prompt = api_citation_system_prompt(system_prompt)
         messages, sources = build_cited_claude_messages(
             query, selected_results, chat_history, search_query=search_query,
-            glossary_entries=glossary_entries,
+            glossary_entries=glossary_entries, premise=premise,
         )
     blocks, usage, stop_reason = invoke_generation_within_deadline(
         generation_deadline, BEDROCK_MODEL_ID, cited_prompt, messages, call_name='answer',

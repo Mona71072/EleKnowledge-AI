@@ -457,6 +457,30 @@ def test_on_builds_cited_text_and_references(rag_app, monkeypatch, invoke_profil
     assert '原文の秘匿テキスト' not in json.dumps(meta, ensure_ascii=False)
 
 
+def test_on_passes_the_answer_premise_to_the_cited_request(rag_app, monkeypatch, invoke_profile):
+    # 機種で絞り込んだ回答（#256 の「この回答の前提」）でも、API の引用の経路に前提の本文が渡る。
+    # 指示文には規則 8 が入るので、本文が無いと規則だけが残る。位置は従来の経路と同じ（質問の直前）
+    premise = '【この回答の前提】機種: AXIEZ-LINKs'
+    selected = [_kb(page=2, text='着工前に書類を確認する。')]
+    client = _InvokeClient(CITED_INVOKE_RESPONSE)
+    monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
+    rag_app.generate_response_with_claude(
+        'q', {'retrievalResults': selected, '_premise': premise}, None, 'normal',
+        return_meta=True, api_citations=True)
+    assert len(client.calls) == 1
+    system, content = client.calls[0]['system'], client.calls[0]['messages'][-1]['content']
+    assert content[0]['type'] == 'search_result'
+    assert '8. 【この回答の前提】' in system and '本文に書かない' in system
+    assert [block.get('text') for block in content[-2:]] == [
+        premise, rag_app.build_question_text_for_claude('q', None)]
+    # 前提が無い時は、前提のブロックも規則 8 も入らない
+    client.calls.clear()
+    rag_app.generate_response_with_claude(
+        'q', {'retrievalResults': selected}, None, 'normal', return_meta=True, api_citations=True)
+    assert '8. 【この回答の前提】' not in client.calls[0]['system']
+    assert premise not in [block.get('text') for block in client.calls[0]['messages'][-1]['content']]
+
+
 def test_on_falls_back_to_legacy_when_new_path_fails(rag_app, monkeypatch, invoke_profile, capsys):
     client = _InvokeClient(fail_cited=True)
     monkeypatch.setattr(rag_app, 'bedrock_runtime', client)
