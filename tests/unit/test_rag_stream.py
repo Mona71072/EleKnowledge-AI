@@ -36,15 +36,18 @@ class Collector:
         self.events = []
         self.first_event_ms = None
         self.first_delta_ms = None
+        self.first_answer_delta_ms = None
 
     def emit(self, name, data):
         self.first_event_ms = self.first_event_ms or 1
         self.events.append((name, data))
 
-    def delta(self, text):
+    def delta(self, text, kind=None):
         if text:
             self.first_delta_ms = self.first_delta_ms or 2
-            self.events.append(('delta', {'text': text}))
+            if kind is None:
+                self.first_answer_delta_ms = self.first_answer_delta_ms or 3
+            self.events.append(('delta', {'text': text} if kind is None else {'text': text, 'kind': kind}))
 
     def names(self):
         return [name for name, _ in self.events]
@@ -165,17 +168,16 @@ def test_sink_closes_quietly_when_the_client_is_gone(events_module):
 
 def test_pages_events_in_order_and_deltas_equal_content(rag_app, monkeypatch, handler_env):
     _pages(monkeypatch, rag_app)
-    sink, response, body = _stream(rag_app)
+    sink, response, body = _stream(rag_app, omitNotices=True)
     assert response['statusCode'] == 200
-    # 最初の delta は冒頭の注記（機種未指定）。続けて本文の 3 つ
     assert sink.names() == ['stage', 'context', 'stage', 'stage', 'sources', 'stage',
-                            'delta', 'delta', 'delta', 'delta']
+                            'delta', 'delta', 'delta']
     stages = [data for name, data in sink.events if name == 'stage']
     assert stages[0]['key'] == 'accepted' and stages[0]['sessionId'] == body['sessionId']
     assert stages[1] == {'key': 'search', 'state': 'start'}
     assert stages[2] == {'key': 'search', 'state': 'done', 'count': 1}
     assert stages[3] == {'key': 'answer', 'state': 'start'}
-    assert sink.text() == body['content'] == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n' + ''.join(PARTS)
+    assert sink.text() == body['content'] == ''.join(PARTS)
     # 保存される本文も同じ
     assert handler_env[-1]['content'] == body['content']
 
@@ -188,27 +190,29 @@ def test_sources_event_matches_the_final_response(rag_app, monkeypatch, handler_
     assert sources['citations'] == body['citations']
     assert json.loads(json.dumps(sources['sourceDocuments'], default=float)) == body['sourceDocuments']
     assert len(body['sourceDocuments']) == 1
+    assert sources['assumptions'] == body['assumptions']
     # 資料の一覧は、回答の続きより前
     assert sink.names().index('sources') < sink.names().index('delta')
 
 
 def test_notice_is_sent_as_the_first_delta(rag_app, monkeypatch, handler_env):
     _pages(monkeypatch, rag_app)
-    sink, _, body = _stream(rag_app)  # 機種未指定
-    first_delta = next(data['text'] for name, data in sink.events if name == 'delta')
-    assert first_delta == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n'
+    sink, _, body = _stream(rag_app)  # 機種未指定・omitNotices なし
+    deltas = [data for name, data in sink.events if name == 'delta']
+    # 注記（kind 付き）→ 生成本文（kind 無し）の順
+    assert deltas[0] == {'text': rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n', 'kind': 'notice'}
+    assert deltas[1:] == [{'text': part} for part in PARTS]
     assert sink.text() == body['content']
     assert body['content'] == rag_app.MODEL_UNSPECIFIED_NOTICE + '\n\n' + ''.join(PARTS)
 
 
-def test_context_has_no_model_because_reading_it_is_for_senpai_chat_only(rag_app, monkeypatch, handler_env):
-    # develop では、質問から機種を読むのは先輩チャットだけ（ストリーミングは先輩チャットを断る）。
-    # context の形は先に決めておき、通常チャットで読むようになったらここへ値が入る。
+def test_context_carries_the_model_read_from_the_question(rag_app, monkeypatch, handler_env):
     monkeypatch.setattr(rag_app.question_model, 'model_from_question', lambda query: 'AXIEZ-LINKs')
     _pages(monkeypatch, rag_app)
     sink, _, body = _stream(rag_app)
-    assert dict(sink.events)['context'] == {'modelFromQuestion': None}
+    assert dict(sink.events)['context'] == {'modelFromQuestion': 'AXIEZ-LINKs'}
     assert sink.text() == body['content']
+    assert body['content'].startswith(rag_app.question_model.notice('AXIEZ-LINKs'))
 
 
 def test_only_the_stream_passes_on_text(rag_app, monkeypatch, handler_env):
@@ -336,6 +340,7 @@ def test_stream_request_logs_one_line_without_text(rag_app, monkeypatch, handler
     assert len(lines) == 1
     assert lines[0]['streamed'] is True
     assert lines[0]['firstEventMs'] == 1 and lines[0]['firstDeltaMs'] == 2
+    assert lines[0]['firstAnswerDeltaMs'] == 3
     assert QUESTION not in json.dumps(lines[0], ensure_ascii=False)
     assert PARTS[0] not in json.dumps(lines[0], ensure_ascii=False)
 
@@ -630,13 +635,19 @@ def test_monitoring_stream_alarms_exist_only_where_the_function_name_is_given():
     assert template['Conditions']['HasRagStream'] == [['RagStreamFunctionName', '']]
     resources = template['Resources']
     stream_resources = {name for name in resources if name.startswith('RagStream')}
-    assert stream_resources == set(STREAM_ALARMS) | {'RagStreamFirstTextFilter', 'RagStreamAnswerLostFilter'}
+    assert stream_resources == set(STREAM_ALARMS) | {'RagStreamFirstTextFilter', 'RagStreamAnswerLostFilter',
+                                                     'RagStreamLatencyFilter', 'RagStreamLawLatencyFilter'}
     for name in stream_resources:
         assert resources[name]['Condition'] == 'HasRagStream', name
     for name, suffix in STREAM_ALARMS.items():
         props = resources[name]['Properties']
         assert props['AlarmName'] == '${ProjectName}-${Environment}-' + suffix
-        assert props['AlarmActions'] == ['AlertTopic'] and props['OKActions'] == ['AlertTopic']
+        assert props['AlarmActions'] == ['AlertTopic']
+        # 復旧（OK）の通知は P1 だけ。P2 は ALARM だけを通知する（2026-12-03）
+        if suffix.startswith('P1-'):
+            assert props['OKActions'] == ['AlertTopic']
+        else:
+            assert 'OKActions' not in props
         assert props['TreatMissingData'] == 'notBreaching'
         assert '§5.9' in props['AlarmDescription']
 
@@ -657,8 +668,13 @@ def test_monitoring_stream_alarm_thresholds_follow_the_design():
         'AWS/Lambda', 'Duration', 'Maximum', 300)
     assert longest['Dimensions'] == dimensions and longest['Threshold'] == 'RagStreamDurationMaxThresholdMs'
     p90 = resources['RagStreamDurationP90Alarm']['Properties']
-    assert (p90['MetricName'], p90['ExtendedStatistic'], p90['Period']) == ('Duration', 'p90', 900)
-    assert p90['Dimensions'] == dimensions and p90['Threshold'] == 'RagStreamDurationP90ThresholdMs'
+    # 1 件の遅い回答では鳴らさない: 5 分ごとの p90 が超えた 5 分が、直近 1 時間に 3 つ以上（2026-12-03）
+    # 関数の Duration ではなく、通常モードの rag_request 行から作る数字を見る（設計 10 章 L10。法令の時間を混ぜない）
+    assert (p90['Namespace'], p90['MetricName'], p90['ExtendedStatistic'], p90['Period']) == (
+        '${ProjectName}/${Environment}/Rag', 'StreamLatencyMs', 'p90', 300)
+    assert (p90['EvaluationPeriods'], p90['DatapointsToAlarm']) == (12, 3)
+    assert p90['EvaluationWindow'] == {'WallClockWindow': {'Timezone': 'UTC'}}
+    assert 'Dimensions' not in p90 and p90['Threshold'] == 'RagStreamDurationP90ThresholdMs'
     errors = resources['RagStreamErrorsAlarm']['Properties']
     assert (errors['Namespace'], errors['MetricName'], errors['Statistic'], errors['Period'], errors['Threshold']) == (
         'AWS/Lambda', 'Errors', 'Sum', 300, 1)
@@ -675,7 +691,8 @@ def test_monitoring_stream_log_metrics_read_the_rag_request_line_of_the_stream_f
     assert metric['MetricValue'] == '$.firstDeltaMs' and 'DefaultValue' not in metric
     first_alarm = resources['RagStreamFirstTextP90Alarm']['Properties']
     assert (first_alarm['Namespace'], first_alarm['MetricName']) == (metric['MetricNamespace'], metric['MetricName'])
-    assert (first_alarm['ExtendedStatistic'], first_alarm['Period']) == ('p90', 900)
+    assert (first_alarm['ExtendedStatistic'], first_alarm['Period']) == ('p90', 300)
+    assert (first_alarm['EvaluationPeriods'], first_alarm['DatapointsToAlarm']) == (12, 3)
     assert first_alarm['Threshold'] == 'RagStreamFirstTextP90ThresholdMs'
 
     lost = resources['RagStreamAnswerLostFilter']['Properties']
@@ -698,6 +715,8 @@ def test_stream_request_line_has_the_fields_the_log_metrics_read(rag_app, monkey
     line = next(item for item in lines if item.get('event') == 'rag_request')
     assert line['streamed'] is True and line['statusCode'] == 200
     assert isinstance(line['firstDeltaMs'], int) and 'latencyMs' in line
+    # 時間の数字は mode で分ける。通常モードの行は必ず "normal"（無い行はどちらにも入らない）
+    assert line['mode'] == 'normal' and isinstance(line['latencyMs'], int)
 
 
 def test_amplify_turns_streaming_on_for_admins_only():
@@ -707,3 +726,79 @@ def test_amplify_turns_streaming_on_for_admins_only():
     assert 'NEXT_PUBLIC_RAG_STREAMING: "admin"' in text
     # 全員に開くのは、サーバー側（RagStreamingAudience=all）と合わせて決めてから
     assert 'NEXT_PUBLIC_RAG_STREAMING: "on"' not in text
+
+
+# --- 注記と生成本文の区別（画面の「生成本文の初文字」計測。設計 §6.5） ---
+
+def test_notice_delta_has_kind_and_answer_delta_keeps_its_shape(events_module):
+    """kind='notice' は data に kind が付く。種別なし（生成本文）の形は今までどおり {"text": ...}。"""
+    written = []
+    sink = events_module.ProgressSink(written.append)
+    sink.delta('注意書き\n\n', kind='notice')
+    sink.delta('生成本文')
+    assert written == [
+        'event: delta\ndata: {"text":"注意書き\\n\\n","kind":"notice"}\n\n'.encode('utf-8'),
+        'event: delta\ndata: {"text":"生成本文"}\n\n'.encode('utf-8'),
+    ]
+
+
+def test_first_answer_delta_ms_ignores_notices(events_module):
+    """first_answer_delta_ms は注記では立たず、生成本文で立つ。first_delta_ms は注記で立つ（意味は変えない）。"""
+    now = [0.0]
+    sink = events_module.ProgressSink(lambda _data: None, clock=lambda: now[0])
+    now[0] = 0.5
+    sink.delta('注意書き', kind='notice')
+    assert sink.first_delta_ms == 500 and sink.first_answer_delta_ms is None
+    now[0] = 1.2
+    sink.delta('', kind=None)  # 空文字は数えない
+    assert sink.first_answer_delta_ms is None
+    sink.delta('本文')
+    now[0] = 2.0
+    sink.delta('続き')
+    assert sink.first_delta_ms == 500 and sink.first_answer_delta_ms == 1200
+    assert sink.delta_chars == len('注意書き本文続き')
+
+
+def test_unknown_kind_is_sent_as_answer_text_without_raising(events_module):
+    """受け付ける種別は None と notice だけ。ほかは種別なし（生成本文）として扱い、例外は出さない。"""
+    written = []
+    sink = events_module.ProgressSink(written.append)
+    sink.delta('本文', kind='other')
+    assert written == ['event: delta\ndata: {"text":"本文"}\n\n'.encode('utf-8')]
+    assert sink.first_answer_delta_ms is not None
+
+
+def test_answer_without_notice_sends_only_untyped_deltas(rag_app, monkeypatch, handler_env):
+    """機種を指定した回答は注記が無く、delta はすべて種別なし（今までどおり）。"""
+    _pages(monkeypatch, rag_app)
+    sink, _, body = _stream(rag_app, filters={'modelType': 'AXIEZ-LINKs'})
+    deltas = [data for name, data in sink.events if name == 'delta']
+    assert deltas == [{'text': part} for part in PARTS]
+    assert body['content'] == ''.join(PARTS)
+    assert sink.first_answer_delta_ms == 3
+
+
+def test_app_delta_calls_use_only_known_kinds(rag_app):
+    """app.py の progress.delta の呼び出しは、注記 1 か所（kind='notice'）と生成本文（on_text）だけ。"""
+    import inspect
+    import re
+
+    source = inspect.getsource(rag_app)
+    calls = re.findall(r'progress\.delta\(([^)]*)\)', source)
+    assert calls == ["notice_prefix, kind='notice'"]
+    assert source.count("'on_text': progress.delta") == 1
+
+
+def test_stream_request_line_has_first_answer_delta_ms_after_first_delta(
+        rag_app, monkeypatch, handler_env, capsys, events_module):
+    """本物の ProgressSink で、注記のある回答は firstAnswerDeltaMs >= firstDeltaMs。本文は出さない。"""
+    _pages(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', 'all')
+    sink = events_module.ProgressSink(lambda _data: None)
+    rag_app.handle_stream_request(_event(), None, sink)
+    line = next(json.loads(item) for item in capsys.readouterr().out.splitlines()
+                if item.startswith('{') and '"rag_request"' in item)
+    assert isinstance(line['firstDeltaMs'], int) and isinstance(line['firstAnswerDeltaMs'], int)
+    assert line['firstAnswerDeltaMs'] >= line['firstDeltaMs']
+    assert rag_app.MODEL_UNSPECIFIED_NOTICE not in json.dumps(line, ensure_ascii=False)
+    assert PARTS[0] not in json.dumps(line, ensure_ascii=False)

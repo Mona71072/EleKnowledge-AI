@@ -84,6 +84,7 @@ function chatContext(overrides) {
     setCopiedMessageId() {}, setTimeout,
     CHAT_PAGE_MESSAGES, chatLoadErrorMessage, viewEpochRef: { current: 0 },
     detachStream() {}, // 届いた順に出す処理の切り離し（#250）
+    sessionLoadRef: { current: 0 }, // 会話の読み込みの通し番号（#255）
     ...overrides,
   };
   return { context, events };

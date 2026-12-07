@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   availableResearchSources, normalizeResearchSources, toggleResearchSource, listedSourceDocuments,
+  canUseResearch, researchModeSetting,
 } from '../src/lib/research-sources.mjs';
 
 test('C1: quota の sources.available を順序どおりに使い、無ければ技術資料だけ', () => {
@@ -25,4 +26,16 @@ test('E6: 前の回の資料は参考資料の一覧に出さない', () => {
   const docs = [{ documentName: 'a.pdf' }, { documentName: 'old.pdf', round: 'previous' }];
   assert.deepEqual(listedSourceDocuments(docs), [{ documentName: 'a.pdf' }]);
   assert.deepEqual(listedSourceDocuments(undefined), []);
+});
+
+test('じっくり調べるの選択肢は、設定がオンで、管理者と分かった利用者にだけ出す', () => {
+  assert.equal(researchModeSetting('beta'), 'beta');
+  assert.equal(researchModeSetting('on'), 'on');
+  for (const value of ['off', '', undefined, null, 'true', 'ON', 'admin']) assert.equal(researchModeSetting(value), 'off');
+  for (const setting of ['beta', 'on']) {
+    assert.equal(canUseResearch(setting, true), true);
+    // 管理者かどうかが分かる前（false）と、真偽値でない値では出さない
+    for (const isAdmin of [false, undefined, null, 'true', 1]) assert.equal(canUseResearch(setting, isAdmin), false);
+  }
+  assert.equal(canUseResearch('off', true), false);
 });

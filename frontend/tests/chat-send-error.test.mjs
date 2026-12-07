@@ -170,6 +170,8 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
       streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
+      // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
+      recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await import('../src/lib/chat-message-order.mjs').then((m) => Object.assign(context, m));
@@ -187,7 +189,7 @@ test('チャットを開いた時の確認に失敗した後に送信すると�
       axios: { post: async () => { posts += 1; return { data: {} }; } },
       setError: (value) => { if (value) errors.push(value); },
       // 利用者が分からない（確認に失敗した後。読み込み中は isLoadingSessions が true）
-      userId: '', isLoadingSessions, input: '質問', loading: false, researchIsRunning: false, readOnlySession: false,
+      userId: '', isLoadingSessions, input: '質問', loading: false, recovering: false, researchIsRunning: false, readOnlySession: false,
       PAGE_LOAD_FAILED_MESSAGE,
     };
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
@@ -224,6 +226,8 @@ test('送信の前: 字数の上限を超えた質問は送らずに案内し、
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
       streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
+      // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
+      recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
@@ -261,6 +265,8 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
       streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
+      // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
+      recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
@@ -269,7 +275,7 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
   }
   }
   // 戻す処理は、入力欄が空の時だけ質問を入れる
-  const restore = /if \(viewEpochRef\.current === viewEpoch\) setInput\(\(current\) => current \|\| input\)/u;
+  const restore = /if \(!recoveringAnswer && viewEpochRef\.current === viewEpoch\) setInput\(\(current\) => current \|\| input\)/u;
   assert.match(chatAst.getFullText(), restore);
 });
 
@@ -327,6 +333,7 @@ test('ストリーミングが受け付けられずに終わったら質問を�
       viewEpochRef, detachStream() {},
       // 届いた順に出す処理（#250）が有効で、応答を待つ間に会話を切り替えることがある
       streamingAllowed: true, runStream: async () => { if (switched) viewEpochRef.current += 1; return result; },
+      recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
@@ -334,5 +341,41 @@ test('ストリーミングが受け付けられずに終わったら質問を�
     // 送信した時点で入力欄は空になる。戻すのは、受け付けられなかった時で、会話を切り替えていない時だけ
     assert.equal(input, expectedInput, `${result} switched=${switched}`);
     assert.equal(posts, expectedPosts, '同期ではやり直さない');
+  }
+});
+
+test('29 秒の上限で切れて保存された回答を読み直す時は、エラーの文を出さず、質問も入力欄に戻さない', async () => {
+  for (const [recovers, expectedInput, expectedErrors] of [
+    [true, '', []],
+    [false, '盤の据付の基準は？', [CHAT_SEND_ERROR_MESSAGES.timeout]],
+  ]) {
+    let input = '';
+    const errors = [];
+    const asked = [];
+    const context = {
+      Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { throw httpError(504, { message: 'Endpoint request timed out' }); }, get: async () => ({ data: {} }) },
+      crypto: { randomUUID: () => 'synthetic-request' }, console: { error() {} }, document: { visibilityState: 'visible' },
+      researchPollerRef: { current: { stopAll() {} } }, pendingResearchRequestRef: { current: null },
+      setError: (value) => { if (value) errors.push(value); }, setInput: (value) => { input = typeof value === 'function' ? value(input) : value; },
+      setLoading() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {}, setMessages() {},
+      textareaRef: { current: null }, ragMode: 'normal', answerMode: 'normal', researchModeAvailable: true,
+      loading: false, researchIsRunning: false, userId: 'synthetic-user', readOnlySession: false, isLoadingSessions: false,
+      input: '盤の据付の基準は？', currentSession: 'synthetic-session', isLawMode: false,
+      selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
+      RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
+      getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
+      viewEpochRef: { current: 0 }, detachStream() {},
+      streamingAllowed: false, runStream: async () => 'fallback',
+      // 読み直し（#255）: 504 の時に、保存された回答を履歴から読み直す処理が始まったかを返す
+      recovering: false, issueRequestId: () => 'synthetic-request-id',
+      recoverTimedOut: (status, requestId) => { asked.push([status, requestId]); return recovers; },
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+    };
+    await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
+    await compile(findVariable(chatAst, 'handleSendMessage'), context)();
+    assert.deepEqual(asked, [[504, 'synthetic-request-id']]);
+    assert.deepEqual(errors, expectedErrors, `recovers=${recovers}`);
+    // 読み直している時は質問が届いているので戻さない（送り直すと回答と履歴が二重になる）
+    assert.equal(input, expectedInput, `recovers=${recovers}`);
   }
 });
