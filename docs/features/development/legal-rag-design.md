@@ -439,7 +439,7 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 ### 8.8 条文の出典を API の引用で付ける（既定オフ）
 
-> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）、cfn-lint、検索トレースの保存経路のコード照合（app.py `_trace_reference_text`・retrieval_trace.py `model_input_text` / `enforce_trace_size`）と、実モデル（`global.anthropic.claude-sonnet-5`・`invoke_model`・考える設定なし・effort low。合成の条文 4 件・3 問を手元から呼び出し、サーバーが作った本文を画面側の `citation-links.mjs` に通した）で確認。AWS への配備・実画面は未確認。2026-12-05 に、`develop`（ストリーミング・生成の期限）を取り込んだ後の「失敗時」「対象外」の記述を、単体テスト（test_rag_api_citations.py・test_law_api_citations.py・test_rag_generation_timeout.py・test_rag_stream.py）とコードの照合で確認（実モデル・配備は未確認）。
+> 最終検証: 2026-12-07 — 画面側の変更（#269）が `develop` に入っていること（`git merge-base --is-ancestor 8dd413a3 origin/develop`）を確かめ、「オンにする前の条件」と下の実モデルの記録の書き方を合わせた。それ以外は 2026-12-01 のまま: 単体テスト（tests/unit/test_law_api_citations.py・test_rag_api_citations.py）、cfn-lint、検索トレースの保存経路のコード照合（app.py `_trace_reference_text`・retrieval_trace.py `model_input_text` / `enforce_trace_size`）と、実モデル（`global.anthropic.claude-sonnet-5`・`invoke_model`・考える設定なし・effort low。合成の条文 4 件・3 問を手元から呼び出し、サーバーが作った本文を画面側の `citation-links.mjs` に通した）で確認。AWS への配備・実画面は未確認。2026-12-05 に、`develop`（ストリーミング・生成の期限）を取り込んだ後の「失敗時」「対象外」の記述を、単体テスト（test_rag_api_citations.py・test_law_api_citations.py・test_rag_generation_timeout.py・test_rag_stream.py）とコードの照合で確認（実モデル・配備は未確認）。
 
 **ねらい:** 現在の画面は、AI が自由に書いた本文の法令名を後から読んで条文に当てるため、書き方しだいで別の条文に当たる。モデルの書き方に頼らず、「どの文がどの条文に基づくか」を Claude の API の引用（`search_result` ブロックの citations）で受け取り、サーバーがデータどおりの正式な表記で出典を足す。
 
@@ -463,14 +463,14 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 **オンにする前の条件:**
 
-- 画面側の「法令名のリンクを条文で当てる」変更が先に入っていること。入っていないと、足した表記「（法令名 条文）」が法令名だけで当たり、別の条文を開く。
+- 画面側の「法令名のリンクを条文で当てる」変更（#269、`8dd413a3`。2026-12-06 に `develop` にマージ済み）が、オンにする環境の画面に配信されていること。この変更が無い古い画面では、足した表記「（法令名 条文）」が法令名だけで当たり、別の条文を開く。配信の確認は、オンにする時に環境ごとに行う（共有 dev の実画面では未確認）。
 - `docs/api/rag.md`（production）の応答項目 `references` の記載を共同確認のうえ更新すること。
 - 次の 3 つは、通常モードの切り替え（`GENERATION_CITATIONS`）と法令の切り替えのどちらをオンにする前にも満たす（mona 2026-12-05、#270）。満たすまで、どちらも既定のオフのままにする。
   - 引用の正しさに関わる 2 点を、別の PR で直してあること。同じ表示名の別の資料（例: `a/manual.pdf` と `b/manual.pdf`）があると本文のリンクが先の資料を開く点と、表の最後の行やコードブロックの中を引用すると出典の表記が画面で消える点。どのモードで起きるかを切り分けてから直す。
   - 共有 dev の実モデルで、長い条文、時間切れの時の応答（503 `GenerationTimeout`）と生成が二重に走らないこと、同名の資料と表の引用を確かめてあること。
   - ストリーミングの経路は従来の出典のまま流すので、ストリーミングを配備しただけでは、この条件を満たしたと数えない。
 
-**実モデルで確かめたこと（2026-12-01、合成の条文 4 件・3 問）:** 法令の `search_result` は受け付けられ、3 問とも引用が返った（引用の区間 2〜4、捨てた引用 0、やり直しなし）。条文を言い換えた文の後ろに「（法令名 条文）」が付き、モデルは文末に出典の括弧書きを重ねて書かなかった。足した表記 10 か所は、画面側の変更（ブランチ `feature/法令名のリンクを条文で当てる` の `8dd413a3`。出典の一覧は応答の `sourceDocuments` から `lawCitationNames` で作った）の `linkCitedNames`・`numberCitedNames` で、すべてその条文に当たった。この画面側の変更が無い画面（このブランチの `frontend/`）では、同じ表記が法令名だけで当たり、先に並んだ条文を開く（下の「オンにする前の条件」）。従来の経路と比べて、入力トークンは約 1,130 → 約 2,410（約 1,280 増。条文が短い合成データでの値で、大半は引用の仕組みの固定分とみられる）、時間は 1〜3 秒増（8〜11 秒 → 9〜12 秒）。
+**実モデルで確かめたこと（2026-12-01、合成の条文 4 件・3 問）:** 法令の `search_result` は受け付けられ、3 問とも引用が返った（引用の区間 2〜4、捨てた引用 0、やり直しなし）。条文を言い換えた文の後ろに「（法令名 条文）」が付き、モデルは文末に出典の括弧書きを重ねて書かなかった。足した表記 10 か所は、画面側の変更（ブランチ `feature/法令名のリンクを条文で当てる` の `8dd413a3`。出典の一覧は応答の `sourceDocuments` から `lawCitationNames` で作った）の `linkCitedNames`・`numberCitedNames` で、すべてその条文に当たった。この画面側の変更が無い画面（確かめた 2026-12-01 の時点の、このブランチの `frontend/`。今は #269 が `develop` に入り、このブランチにも取り込んである）では、同じ表記が法令名だけで当たり、先に並んだ条文を開く（上の「オンにする前の条件」）。従来の経路と比べて、入力トークンは約 1,130 → 約 2,410（約 1,280 増。条文が短い合成データでの値で、大半は引用の仕組みの固定分とみられる）、時間は 1〜3 秒増（8〜11 秒 → 9〜12 秒）。
 
 **未確認のこと:** 実際の長さの条文・件数での入力トークンと応答時間（29 秒の上限への影響）、coverage=partial の参照での回答、やり直しの残り時間のしきい値（10 秒）の妥当性、AWS への配備、実画面での表示とリンク。
 
