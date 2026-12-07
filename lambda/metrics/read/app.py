@@ -57,7 +57,7 @@ THRESHOLDS = {
 # ---- v2 の閾値（設計 §2.8。アラームと同じ値） ------------------------------------
 STATUS_ORDER = ['good', 'warning', 'serious', 'critical']
 SLO_P90_MS = 20000       # Q1 決定: p90 20 s
-P1_MAX_MS = 25000        # P1-rag-duration-max
+P1_MAX_MS = 25000        # rag-duration-max（2026-11-24 にアラームは P2 へ。画面のしきい値は同じ）
 TIMEOUT_MS = 29000       # API Gateway 統合タイムアウト
 MIN_SAMPLES_FOR_P90 = 10
 COST_SPIKE_FACTOR = 3.0
@@ -433,15 +433,36 @@ def events_from(rows: list, live: list, today: date) -> list:
     return events
 
 
+# p90 のアラーム（監視テンプレート）は、5 分に揃えた直近 12 区切り（1 時間）のうち 3 区切りが超えた時に鳴る。
+# 区切りが終わってから評価に入るので、ALARM の時刻より最大 5 分ほど前で窓が終わる。窓の全体と、
+# 余裕を見て 75 分前から開く（2026-12-03。前後 15 分だと、最初の方の遅い質問が範囲に入らない）
+P90_WINDOW_BEFORE_MIN = 75
+DEFAULT_WINDOW_MIN = 15
+
+
 def log_hint(alarm: str, at_iso: str) -> dict:
-    """アラーム名から、最初に見るロググループと保存クエリ、時間範囲（前後 15 分）を決める（設計 §4.4）。"""
+    """アラーム名から、最初に見るロググループと保存クエリ、時間範囲を決める（設計 §4.4）。
+
+    時間範囲は前後 15 分。p90 のアラームだけは、評価の窓（1 時間）を含むよう 75 分前から 15 分後まで。
+    """
     name = alarm.split('-', 1)[1] if '-' in alarm else alarm   # P1-xxx → xxx
     env = LOG_GROUP_ENV
-    if name.startswith('rag-api-4xx') or name.startswith('chat-api-4xx') or name.startswith('auth-api-4xx'):
+    if name.startswith('rag-stream-duration-p90'):
+        # 通常モードのストリームの時間のアラーム。数えた行（rag_request の latencyMs、mode=normal）を遅い順に出す
+        group, query = f'/aws/lambda/rag-stream-{env}', f'EleKnowledge/{env}/rag-stream-latency'
+    elif name.startswith('rag-stream-'):
+        # ストリーミングの回答は別の関数（rag-stream-<env>）のログ。ほかのアラームに保存クエリは無い
+        group, query = f'/aws/lambda/rag-stream-{env}', None
+    elif name.startswith('rag-api-4xx') or name.startswith('chat-api-4xx') or name.startswith('auth-api-4xx'):
         api = name.split('-api')[0]
         group, query = f'/aws/apigateway/{api}-api-{env}', f'EleKnowledge/{env}/api-4xx-breakdown'
     elif name.startswith('rag-duration'):
-        group, query = f'/aws/lambda/rag-{env}', f'EleKnowledge/{env}/slow-requests'
+        # アラームが数えた行（rag_request の latencyMs）を遅い順に出す保存クエリ。slow-requests は
+        # API Gateway のログ用で、このロググループでは使えない（2026-11-26）。
+        # P1 だった頃の rag-duration-max は Lambda の実行時間（見出し生成の実行も含む）を見ていたので、
+        # その履歴は REPORT を出す rag-slow-requests へ案内する
+        saved = 'rag-slow-requests' if alarm.startswith('P1-') else 'rag-request-latency'
+        group, query = f'/aws/lambda/rag-{env}', f'EleKnowledge/{env}/{saved}'
     elif name.startswith('rag-'):
         group, query = f'/aws/lambda/rag-{env}', f'EleKnowledge/{env}/rag-error-lines'
     elif name.startswith('chat-archive'):
@@ -458,7 +479,8 @@ def log_hint(alarm: str, at_iso: str) -> dict:
         group, query = None, None
     try:
         at = datetime.fromisoformat(at_iso.replace('Z', '+00:00'))
-        window = {'from': _iso(at - timedelta(minutes=15)), 'to': _iso(at + timedelta(minutes=15))}
+        before = P90_WINDOW_BEFORE_MIN if name.endswith('-p90') else DEFAULT_WINDOW_MIN
+        window = {'from': _iso(at - timedelta(minutes=before)), 'to': _iso(at + timedelta(minutes=DEFAULT_WINDOW_MIN))}
     except (ValueError, AttributeError):
         window = {'from': None, 'to': None}
     return {'logGroup': group, 'queryName': query, **window}

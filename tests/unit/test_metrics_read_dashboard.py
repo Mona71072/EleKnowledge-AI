@@ -151,7 +151,7 @@ def test_build_dashboard_incident_morning():
     assert [e["title"] for e in events] == ["P1-rag-api-5xx", "P1-rag-duration-max"]
     assert events[0]["durationSec"] is None and events[0]["resolvedAt"] is None
     assert events[1]["durationSec"] == 900 and events[1]["resolvedAt"] == "2026-09-23T14:25:00Z"
-    assert events[1]["logGroup"] == "/aws/lambda/rag-dev" and events[1]["queryName"] == "EleKnowledge/dev/slow-requests"
+    assert events[1]["logGroup"] == "/aws/lambda/rag-dev" and events[1]["queryName"] == "EleKnowledge/dev/rag-slow-requests"
     assert events[1]["from"] == "2026-09-23T13:55:00Z" and events[1]["to"] == "2026-09-23T14:25:00Z"
 
 
@@ -184,7 +184,37 @@ def test_log_hint_maps_alarm_names():
     assert read.log_hint("P2-rag-api-4xx-spike", "2026-09-20T05:11:00Z")["queryName"] == "EleKnowledge/dev/api-4xx-breakdown"
     assert read.log_hint("P2-rag-api-4xx-spike", "2026-09-20T05:11:00Z")["logGroup"] == "/aws/apigateway/rag-api-dev"
     assert read.log_hint("P1-chat-api-5xx", "x")["queryName"] == "EleKnowledge/dev/chat-error-lines"
+    # 同期の回答の時間のアラームは、アラームと同じ行を出す保存クエリへ
+    for alarm in ("P2-rag-duration-p90", "P2-rag-duration-max"):
+        hint = read.log_hint(alarm, "2026-11-26T02:00:00Z")
+        assert (hint["logGroup"], hint["queryName"]) == ("/aws/lambda/rag-dev", "EleKnowledge/dev/rag-request-latency")
+    # P1 だった頃の履歴は Lambda の実行時間を見ていたので、REPORT を出す保存クエリへ
+    old = read.log_hint("P1-rag-duration-max", "2026-11-20T02:00:00Z")
+    assert (old["logGroup"], old["queryName"]) == ("/aws/lambda/rag-dev", "EleKnowledge/dev/rag-slow-requests")
     assert read.log_hint("P1-cognito-email-errors", "x")["logGroup"] is None
+
+
+def test_log_hint_opens_the_whole_evaluation_window_of_p90_alarms():
+    """p90 のアラームは直近 1 時間のうち 3 区切りで鳴る。最初の方の遅い質問も範囲に入る（2026-12-03 Codex の指摘）。"""
+    def inside(hint, at):
+        return hint["from"] <= at <= hint["to"]
+
+    # 10:02・10:22・10:42 の遅い質問で、10:47 に ALARM になった
+    slow = ["2026-12-03T01:02:00Z", "2026-12-03T01:22:00Z", "2026-12-03T01:42:00Z"]
+    for alarm in ("P2-rag-duration-p90", "P2-rag-stream-duration-p90", "P2-rag-stream-first-text-p90"):
+        hint = read.log_hint(alarm, "2026-12-03T01:47:00Z")
+        assert all(inside(hint, at) for at in slow), (alarm, hint)
+        assert (hint["from"], hint["to"]) == ("2026-12-03T00:32:00Z", "2026-12-03T02:02:00Z")
+    # ストリーミングのアラームは rag-stream のログを開く
+    stream = read.log_hint("P2-rag-stream-duration-p90", "2026-12-03T01:47:00Z")
+    assert stream["logGroup"] == "/aws/lambda/rag-stream-dev"
+    # 通常モードの時間のアラームは、数えた行を出す保存クエリへ案内する（ほかのストリームのアラームには無い）
+    assert stream["queryName"] == "EleKnowledge/dev/rag-stream-latency"
+    assert read.log_hint("P2-rag-stream-first-text-p90", "2026-12-03T01:47:00Z")["queryName"] is None
+    assert read.log_hint("P1-rag-stream-answer-lost", "2026-12-03T01:47:00Z")["queryName"] is None
+    # p90 でないアラームは、今までどおり前後 15 分
+    other = read.log_hint("P1-rag-api-5xx", "2026-12-03T01:47:00Z")
+    assert (other["from"], other["to"]) == ("2026-12-03T01:32:00Z", "2026-12-03T02:02:00Z")
 
 
 # ------------------------------------------------------------------ live helpers
