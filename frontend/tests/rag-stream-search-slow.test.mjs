@@ -23,7 +23,7 @@ function mountStream() {
     ...streamLib,
     readRagStream: ({ onEvent }) => new Promise((resolve) => {
       stream.onEvent = onEvent;
-      stream.finish = (outcome) => resolve({ outcome });
+      stream.finish = (outcome, extra = {}) => resolve({ outcome, ...extra });
     }),
   };
   const react = {
@@ -42,6 +42,7 @@ function mountStream() {
     cancelAnimationFrame: () => {},
     performance: { now: () => 0 },
     crypto: { randomUUID: () => 'u1' }, AbortController,
+    process: { env: {} }, // 画面側の計測（#255）は環境変数で切る。ここでは測らない
   });
   const hook = moduleObject.exports.useRagStream({
     apiUrl: 'https://api', chatApiUrl: 'https://chat', ragMode: 'normal', messages: [],
@@ -55,7 +56,8 @@ function mountStream() {
     timers, running,
     label: () => messages.find((m) => m.clientKey === 'stream-u1')?.stream?.label,
     send: (event, data) => stream.onEvent({ event, data }),
-    finish: (outcome) => stream.finish(outcome),
+    finish: (outcome, extra) => stream.finish(outcome, extra),
+    hasAnswerRow: () => messages.some((m) => m.clientKey === 'stream-u1'),
     fire: () => { for (const [id, timer] of [...timers]) { timers.delete(id); timer.fn(); } },
   };
 }
@@ -98,4 +100,49 @@ test('ストリームが終わったら、数えていた時間を捨てる', as
   s.finish('aborted');
   await s.running;
   assert.equal(s.timers.size, 0);
+});
+
+test('案内が出た後に「止める」を押したら、案内は残らない', async () => {
+  const s = mountStream();
+  await Promise.resolve();
+  s.send('stage', { key: 'accepted', sessionId: 's1' });
+  s.send('stage', { key: 'search', state: 'start' });
+  s.fire();
+  assert.equal(s.label(), SLOW_LABEL);
+  s.finish('aborted');
+  assert.equal(await s.running, 'handled');
+  assert.equal(s.hasAnswerRow(), true, '届いた分の行は残る');
+  assert.equal(s.label(), '', '止めた後の行に、検索の待ちの案内は出ない');
+  assert.equal(s.timers.size, 0);
+});
+
+test('案内は検索の段階だけのもの。止めた・途切れた・届いたか分からない・時間切れの状態には出ない', () => {
+  const searching = streamLib.reduceStreamEvent(
+    streamLib.initialStreamState(), { event: 'stage', data: { key: 'search', state: 'start' } });
+  const slow = streamLib.markSearchSlow(searching);
+  assert.equal(streamLib.streamStatusLabel(slow), SLOW_LABEL);
+  for (const finished of [
+    streamLib.markStopped(slow), streamLib.markInterrupted(slow), streamLib.markUnconfirmed(slow),
+    streamLib.markTimedOut(slow, 's1'),
+  ]) {
+    assert.equal(streamLib.streamStatusLabel(finished).includes('20 秒'), false, finished.phase);
+    assert.equal(String(streamLib.streamNotice(finished) ?? '').includes('最初の検索'), false, finished.phase);
+    // 終わった後に 5 秒の時点が来ても、状態は変わらない
+    assert.equal(streamLib.markSearchSlow(finished), finished, finished.phase);
+  }
+});
+
+test('同期へ切り替える時（対象の外・経路が無い）は、ストリームの行ごと消え、数えている時間も無い', async () => {
+  for (const extra of [
+    { status: 403, body: { code: 'StreamingNotAllowed' } },
+    { status: 403, body: { message: 'Missing Authentication Token' } },
+  ]) {
+    const s = mountStream();
+    await Promise.resolve();
+    assert.equal(s.label(), '質問を受け付けました');
+    s.finish('http_error', extra);
+    assert.equal(await s.running, 'fallback');
+    assert.equal(s.hasAnswerRow(), false, '同期の送信に任せるので、ストリームの行は残さない');
+    assert.equal(s.timers.size, 0);
+  }
 });
