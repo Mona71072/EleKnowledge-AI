@@ -150,6 +150,22 @@ def _candidate(source: dict, rank: int) -> dict:
     }
 
 
+def _generation_citations(source: dict) -> dict:
+    """API の引用の件数（付いた区間・捨てた引用・資料の数・出典なし）とやり直しの有無だけ。
+
+    引用の一覧・資料名・引用された原文は持たない。
+    """
+    mode = source.get("mode")
+    return {
+        "mode": mode if mode in ("api", "fallback") else "unknown",
+        "citedSpans": int(source.get("citedSpans", 0) or 0),
+        "droppedCitations": int(source.get("droppedCitations", 0) or 0),
+        "referenceCount": int(source.get("referenceCount", 0) or 0),
+        "uncited": bool(source.get("uncited", False)),
+        "fallbackErrorType": str(source["errorType"])[:64] if source.get("errorType") else None,
+    }
+
+
 def build_retrieval_trace(*, logic_version=None, prompt_version_value=None,
                           request_id=None, kb_id=None, profile_hash=None,
                           data_source_sync_at=None, message_id=None,
@@ -174,6 +190,9 @@ def build_retrieval_trace(*, logic_version=None, prompt_version_value=None,
             "stopReason": generation.get("stopReason"),
             "latencyMs": generation.get("latencyMs"),
         }
+        if generation.get("citations"):
+            # API の引用（GENERATION_CITATIONS=on の回答だけ）。足した項目なので schemaVersion は 1 のまま
+            generation_value["citations"] = _generation_citations(generation["citations"])
     excluded = gate.get("excludedCounts") or {}
     candidate_rows = list(candidates or [])
     candidates_truncated = len(candidate_rows) > MAX_CANDIDATES

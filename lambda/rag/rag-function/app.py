@@ -128,6 +128,18 @@ except ModuleNotFoundError as exc:
     _knowhow_answer_spec.loader.exec_module(knowhow_answer)
 
 try:
+    import citation_rendering
+except ModuleNotFoundError as exc:
+    if exc.name != 'citation_rendering':
+        raise
+    _citation_rendering_spec = importlib.util.spec_from_file_location(
+        'rag_citation_rendering', os.path.join(os.path.dirname(__file__), 'citation_rendering.py')
+    )
+    citation_rendering = importlib.util.module_from_spec(_citation_rendering_spec)
+    sys.modules[_citation_rendering_spec.name] = citation_rendering
+    _citation_rendering_spec.loader.exec_module(citation_rendering)
+
+try:
     import response_assumptions
 except ModuleNotFoundError as exc:
     if exc.name != 'response_assumptions':
@@ -252,6 +264,12 @@ GENERATION_EFFORT = os.environ.get('GENERATION_EFFORT', 'low').lower()
 if GENERATION_EFFORT not in ('low', 'medium', 'high'):
     raise ValueError('GENERATION_EFFORT must be low, medium, or high')
 RERANK_RANK_KEY = 'rerankScore' if RERANK_MODEL_ARN else None
+# 通常モードの回答で、出典を API の引用（search_result ブロック）で付ける（itai で試行。2026-11-19）。
+# 'on' のときだけ有効。未設定・ほかの値は従来どおり（モデルに「資料名 p.N」を書かせる）。
+GENERATION_CITATIONS = os.environ.get('GENERATION_CITATIONS', '').strip().lower() == 'on'
+# 法令モードの回答で、出典（法令名 条文）を API の引用で付ける（2026-12-01）。GENERATION_CITATIONS とは独立。
+# 'on' のときだけ有効。未設定・ほかの値は従来どおり（モデルが本文に法令名・条文を書き、画面が当てる）。
+LAW_GENERATION_CITATIONS = os.environ.get('LAW_GENERATION_CITATIONS', '').strip().lower() == 'on'
 
 # Claude に渡す画像チャンクの上限。IMAGE チャンクは 1 件あたり最大 1.3MB あるため、
 # 無制限に積むと Lambda/API Gateway の 6MB 応答上限とトークン上限を破る。
@@ -905,7 +923,8 @@ def save_message_to_dynamodb(session_id: str, user_id: str, role: str, content: 
                              session_title: str = None, rag_mode: str = 'normal',
                              senpai_conversation_id: str = None, senpai_turn_id: str = None,
                              knowhow: dict = None, retrieval_trace: dict = None,
-                             knowhow_card_ids: list = None, assumptions: dict = None,
+                             knowhow_card_ids: list = None, references: list = None,
+                             assumptions: dict = None,
                              client_request_id: str = None):
     """Save message to DynamoDB with TTL.
 
@@ -964,6 +983,10 @@ def save_message_to_dynamodb(session_id: str, user_id: str, role: str, content: 
     if query_filters is not None:
         # 失敗一覧・ゴールデン候補用（空 filters も「未指定」として残す）
         item['queryFilters'] = query_filters
+    if references is not None and role == 'assistant':
+        # API の引用の一覧（資料名・ページ・URI・引かれた回数だけ。引用された原文は持たない）。
+        # 本文の出典表記と同じものを、履歴を開き直したときにも画面が使えるように残す
+        item['references'] = _dynamodb_compatible(references)
     if assumptions is not None and role == 'assistant':
         # いまの前提（機種の出どころ・注記の種類）。omitNotices で本文に注記が無い回答でも、
         # 履歴から前提を復元できるように残す。文面・質問文は持たない小さな値だけ
@@ -1943,6 +1966,32 @@ def build_page_candidates(selected_results: list, max_items: int = 5,
     return candidates
 
 
+def api_reference_list(references: list) -> list:
+    """API の引用の一覧を応答・保存の形にする（sourceUri は候補頁と同じ規則で渡す）。
+
+    CITATION_URI_MODE='presigned' では署名付き URL、's3' では s3:// URI のまま。
+    ページが無い資料は pageNumber を省く（候補頁と同じく、無いページを作らない）。
+    """
+    s3_client = boto3.client('s3', region_name=AWS_REGION) if CITATION_URI_MODE == 'presigned' else None
+    rows = []
+    for reference in references or []:
+        source_uri = reference.get('sourceUri') or ''
+        if s3_client is not None and source_uri:
+            try:
+                source_uri = presign_source_uri(s3_client, source_uri)
+            except Exception as e:
+                print(f"[rag] stage=reference_presign {telemetry._exception_label(e)}")
+        row = {
+            'documentName': reference.get('documentName'),
+            'sourceUri': source_uri,
+            'citedCount': int(reference.get('citedCount') or 0),
+        }
+        if reference.get('pageNumber') is not None:
+            row['pageNumber'] = reference['pageNumber']
+        rows.append(row)
+    return rows
+
+
 
 def _merge_claude_content(prev, new):
     """Merge two Claude message content values (str or multimodal list)."""
@@ -1974,6 +2023,37 @@ def build_question_text_for_claude(query: str, search_query: str = None) -> str:
     return sq or q
 
 
+def build_history_messages(chat_history: list = None) -> list:
+    """会話の履歴を、役割が交互になる Messages に直す（最後の user の手前まで）。
+
+    最後に user のターンを足せるよう、履歴が user で終わるときは短い assistant を挟む。
+    """
+    messages = []
+    if chat_history:
+        for msg in chat_history:
+            role = msg.get('role', 'user')
+            content = msg.get('content', '')
+            if not content:
+                continue
+            if role not in ('user', 'assistant'):
+                role = 'user'
+            append_claude_message(messages, role, content)
+
+    # Messages must start with user: history fetched with an odd limit can
+    # begin with an assistant turn (Bedrock rejects assistant-first messages)
+    if messages and messages[0]['role'] == 'assistant':
+        messages.pop(0)
+
+    # Final user turn must follow an assistant (or be the only turn)
+    if messages and messages[-1]['role'] == 'user':
+        append_claude_message(
+            messages,
+            'assistant',
+            '追記を受け取りました。参照資料に基づき短い整理をします。',
+        )
+    return messages
+
+
 def build_claude_messages(query: str, selected_results: list, chat_history: list = None,
                           search_query: str = None, glossary_entries: list = None,
                           knowhow_results: dict = None, premise: str = None) -> list:
@@ -2002,30 +2082,7 @@ def build_claude_messages(query: str, selected_results: list, chat_history: list
                 "source": {"type": "base64", "media_type": "image/png", "data": b64},
             })
 
-    messages = []
-    if chat_history:
-        for msg in chat_history:
-            role = msg.get('role', 'user')
-            content = msg.get('content', '')
-            if not content:
-                continue
-            if role not in ('user', 'assistant'):
-                role = 'user'
-            append_claude_message(messages, role, content)
-
-    # Messages must start with user: history fetched with an odd limit can
-    # begin with an assistant turn (Bedrock rejects assistant-first messages)
-    if messages and messages[0]['role'] == 'assistant':
-        messages.pop(0)
-
-    # Final user turn must follow an assistant (or be the only turn)
-    if messages and messages[-1]['role'] == 'user':
-        append_claude_message(
-            messages,
-            'assistant',
-            '追記を受け取りました。参照資料に基づき短い整理をします。',
-        )
-
+    messages = build_history_messages(chat_history)
     question_text = build_question_text_for_claude(query, search_query)
     final_content = list(reference_content)
     glossary_text = glossary.prompt_block(glossary_entries or [])
@@ -2052,6 +2109,293 @@ def build_claude_messages(query: str, selected_results: list, chat_history: list
     append_claude_message(messages, 'user', final_content)
     return messages
 
+
+# --- API の引用（GENERATION_CITATIONS=on の通常モードだけ） ---
+# 新しい経路の失敗がこの秒数より遅かったら、従来の経路でのやり直しをしない。
+# 通常の生成は 10〜20 秒かかるので、遅い失敗のあとにやり直すと API Gateway の上限（29 秒）を超える。
+CITATION_FALLBACK_MAX_ELAPSED_SECONDS = 8
+# 新しい経路が失敗した時点で、要求全体の期限（handler の request_deadline。API Gateway の 29 秒より
+# 手前の RESPONSE_TIME_BUDGET_SECONDS）までの残りがこの秒数より少なければ、やり直さない。
+# 通常の生成は 10〜20 秒かかる。検索・リランク・法令の全文補完で時間を使った後に従来の生成を
+# やり直すと 29 秒を超えるため、その短い側の 10 秒を、やり直しに最低限必要な見込みとする
+# （これより残りが少ないと、やり直してもまず間に合わない。長い側に合わせると、検索に時間を使った後の
+# すぐの失敗でもやり直さずエラーになり、厳しすぎる）。
+CITATION_FALLBACK_MIN_REMAINING_SECONDS = 10
+# 1 つのテキストブロックの目安の字数。本文を段落・文で分けると、引用の区間が細かくなる。
+CITATION_TEXT_BLOCK_TARGET_CHARS = 300
+_CITATION_PARAGRAPH_BREAK = re.compile(r'\n[ \t　]*\n\s*')
+_CITATION_SENTENCE_BREAK = re.compile(r'。[ \t　]*\n?|\n')
+
+
+def split_text_for_citations(text: str,
+                             target_chars: int = CITATION_TEXT_BLOCK_TARGET_CHARS) -> list:
+    """チャンク本文を引用用のテキストに分ける（つなげると元の本文と同じになる）。
+
+    空行（段落の切れ目）では必ず分け、それ以外は句点・改行の位置で、目安の字数を超えたら分ける。
+    空白だけの断片は作らない（前の断片に付ける）。
+    """
+    if not text:
+        return []
+    strong = {match.end() for match in _CITATION_PARAGRAPH_BREAK.finditer(text)}
+    weak = {match.end() for match in _CITATION_SENTENCE_BREAK.finditer(text)}
+    pieces = []
+    current_start = 0
+    for position in sorted(strong | weak):
+        if position >= len(text):
+            continue
+        current = text[current_start:position]
+        if not current.strip():
+            continue
+        if position in strong or len(current) >= target_chars:
+            pieces.append(current)
+            current_start = position
+    rest = text[current_start:]
+    if rest.strip() or not pieces:
+        pieces.append(rest)
+    else:
+        pieces[-1] += rest
+    return pieces
+
+
+def citation_reference_text(result: dict) -> str:
+    """build_references_block と同じ本文（reference_model_text と同じ上限・同じ切り詰め）。
+
+    通常モードの合計上限で切り詰めた 1 件（`_modelTextLimit`）もそのまま従う。
+    本文を持たない画像チャンクは空文字（search_result にせず、画像ブロックで渡す）。
+    """
+    if '_lawReferenceText' not in result and not chunk_text(result).strip():
+        return ''
+    text = reference_model_text(result)
+    return '' if text == IMAGE_REFERENCE_PLACEHOLDER else text
+
+
+def citation_document_of(result: dict) -> dict:
+    """参照 1 件の資料名・ページ・URI（build_references_block と同じ取り方）。"""
+    metadata = result.get('metadata', {}) or {}
+    doc_uri = metadata.get(KB_PROFILE.source_uri_key, "") or ""
+    return {
+        'documentName': doc_uri.split("/")[-1] if doc_uri else "Unknown",
+        'pageNumber': extract_page_number(metadata),
+        'sourceUri': doc_uri,
+    }
+
+
+def citation_attributes_line(result: dict) -> str:
+    """category・model_type を 1 行にする（機種の違いの判断材料。どちらも無ければ空文字）。"""
+    metadata = result.get('metadata', {}) or {}
+    parts = []
+    category = _trace_metadata_text(metadata.get(KB_PROFILE.category_key, "") or "")
+    model_type = _trace_metadata_text(metadata.get(KB_PROFILE.model_type_key, "") or "")
+    if category:
+        parts.append(f"category={category}")
+    if model_type:
+        parts.append(f"model_type={model_type}")
+    return f"[資料の属性] {' '.join(parts)}\n" if parts else ""
+
+
+def build_search_result_block(result: dict):
+    """テキストのチャンク 1 件を (search_result ブロック, 資料) にする。本文が無ければ None。
+
+    title は「ファイル名 p.ページ」。source はチャンクの出どころの URI（ページがあれば #page=N）。
+    本文の先頭に category・model_type の 1 行を添える（モデルが機種の違いを判断できるように）。
+    """
+    text = citation_reference_text(result)
+    if not text:
+        return None
+    document = citation_document_of(result)
+    source = document['sourceUri'] or document['documentName']
+    if document['pageNumber'] is not None:
+        source = f"{source}#page={document['pageNumber']}"
+    attributes = citation_attributes_line(result)
+    pieces = ([attributes] if attributes else []) + split_text_for_citations(text)
+    return {
+        'type': 'search_result',
+        'source': source,
+        'title': citation_rendering.format_reference_label(document),
+        'content': [{'type': 'text', 'text': piece} for piece in pieces],
+        'citations': {'enabled': True},
+    }, document
+
+
+def is_api_citation_eligible(selected_results: list) -> bool:
+    """API の引用で答えられる参照か（テキストの参照が 1 件以上あり、法令の参照を含まない）。"""
+    has_text = False
+    for result in selected_results or []:
+        metadata = result.get('metadata', {}) or {}
+        if _law_metadata_value(metadata, 'source_type') == 'law' or '_lawReferenceText' in result:
+            return False
+        if chunk_text(result).strip():
+            has_text = True
+    return has_text
+
+
+def build_cited_claude_messages(query: str, selected_results: list, chat_history: list = None,
+                                search_query: str = None, glossary_entries: list = None,
+                                premise: str = None) -> tuple:
+    """API の引用つきの Messages と、result_index 順の資料の一覧を返す。
+
+    テキストのチャンクは 1 件 1 つの search_result ブロック、画像のチャンクは従来どおり画像ブロック
+    （所在を示す短いテキストを添える。画像には引用が付かない）。履歴・質問文の渡し方は従来と同じ。
+    premise（機種で絞り込んだときの「この回答の前提」）も、従来の経路と同じ文面を同じ位置
+    （質問の直前）に置く。指示文の規則 8 がこの前提を読むため、渡さないと規則だけが残る。
+    """
+    search_blocks = []
+    sources = []
+    image_content = []
+    image_count = 0
+    for result in selected_results or []:
+        built = build_search_result_block(result)
+        if built is not None:
+            block, document = built
+            search_blocks.append(block)
+            # 従来の出典にしない資料（.md など）はモデルには見せるが、出典は None（その引用は捨てて数える）。
+            # 位置は残すので、ほかの資料の index はずれない
+            metadata = result.get('metadata', {}) or {}
+            sources.append(document if citable_document_name(metadata) is not None else None)
+            continue
+        b64 = chunk_image_b64(result)
+        if not b64:
+            continue
+        label = citation_rendering.format_reference_label(citation_document_of(result))
+        image_content.append({
+            'type': 'text',
+            'text': f"[図表] {label} の該当箇所は画像です。添付画像を参照してください。",
+        })
+        if image_count < MAX_IMAGE_BLOCKS:
+            image_content.append({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": b64},
+            })
+            image_count += 1
+    messages = build_history_messages(chat_history)
+    final_content = search_blocks + image_content
+    # 用語集の対応（従来の経路と同じ文面・同じ位置＝質問の直前）
+    glossary_text = glossary.prompt_block(glossary_entries or [])
+    if glossary_text:
+        final_content.append({"type": "text", "text": glossary_text})
+    if premise:
+        final_content.append({"type": "text", "text": premise})
+    final_content.append({"type": "text", "text": build_question_text_for_claude(query, search_query)})
+    append_claude_message(messages, 'user', final_content)
+    return messages, sources
+
+
+# --- 法令モードの API の引用（LAW_GENERATION_CITATIONS=on の法令モードだけ） ---
+
+def law_citation_source_of(result: dict):
+    """法令の参照 1 件の出典。extract_law_citations と同じ採否・同じ documentName・sourceUri。
+
+    label は本文に足す表記「法令名 条文」（law_title と provision_reference を半角空白 1 つで
+    つなぐ）。データの表記をそのまま使う（画面が完全一致で条文に当てるため、数字を変換しない）。
+    法令名・条文のどちらかが無ければ documentName。出典にならない参照（e-Gov の URL でない等）は None。
+    """
+    _citations, documents = extract_law_citations([result])
+    if not documents:
+        return None
+    document = documents[0]
+    law_title = document.get('title') or ''
+    provision_reference = (document.get('lawCitation') or {}).get('provisionReference') or ''
+    label = (f"{law_title} {provision_reference}" if law_title and provision_reference
+             else document['documentName'])
+    return {
+        'documentName': document['documentName'],
+        'pageNumber': None,
+        'sourceUri': document['sourceUri'],
+        'label': label,
+    }
+
+
+def law_citation_attributes_line(result: dict) -> str:
+    """従来の参照の見出しでモデルに見せていた法令の情報を 1 行にする（無ければ空文字）。
+
+    法令番号・施行日・coverage・coverage_reason・provision_type。coverage=partial などを
+    モデルが従来どおり判断できるように（指示文の回答ルール 7 が参照する）。
+    """
+    metadata = result.get('metadata', {}) or {}
+    parts = []
+    law_number = _law_metadata_value(metadata, 'law_number')
+    effective_date = _law_metadata_value(metadata, 'effective_date')
+    provision_type = _law_metadata_value(metadata, 'provision_type')
+    if law_number:
+        parts.append(f"law_number={law_number}")
+    if effective_date:
+        parts.append(f"effective_date={effective_date}")
+    if result.get('_lawReferenceCoverage'):
+        parts.append(f"coverage={result['_lawReferenceCoverage']}")
+        parts.append(f"coverage_reason={result.get('_lawReferenceReason')}")
+    if provision_type:
+        parts.append(f"provision_type={provision_type}")
+    return f"[法令の属性] {' '.join(parts)}\n" if parts else ""
+
+
+def build_law_search_result_block(result: dict) -> tuple:
+    """法令の参照 1 件を (search_result ブロック, 出典 or None) にする。
+
+    title は「法令名 条文」（出典の label と同じ）、source は e-Gov の URL。本文は reference_model_text と
+    同じ（上限・切り詰めも従来と同じ）で、先頭に法令の属性の 1 行を添える。
+    出典にならない参照も、従来どおりモデルには見せる（出典は None。その引用は描画で捨てる）。
+    こうすると search_result の並びが参照の並びと同じになり、index がずれない。
+    """
+    source = law_citation_source_of(result)
+    if source is not None:
+        title = source['label']
+        source_text = source['sourceUri']
+    else:
+        metadata = result.get('metadata', {}) or {}
+        # build_references_block の file= と同じ名前（出典にはしない）
+        title = ' '.join(
+            value for value in (_law_metadata_value(metadata, 'law_number'),
+                                _law_metadata_value(metadata, 'provision_reference')) if value
+        ) or _law_metadata_value(metadata, 'law_id') or '法令'
+        source_text = title
+    attributes = law_citation_attributes_line(result)
+    pieces = ([attributes] if attributes else []) + [reference_model_text(result)]
+    return {
+        'type': 'search_result',
+        'source': source_text,
+        'title': title,
+        'content': [{'type': 'text', 'text': piece} for piece in pieces],
+        'citations': {'enabled': True},
+    }, source
+
+
+def is_law_api_citation_eligible(selected_results: list) -> bool:
+    """法令の参照を API の引用で答えられるか。
+
+    すべてが法令の参照で、出典になる（e-Gov の URL を持つ）本文つきの参照が 1 件以上あるときだけ True。
+    """
+    has_source = False
+    for result in selected_results or []:
+        metadata = result.get('metadata', {}) or {}
+        if _law_metadata_value(metadata, 'source_type') != 'law' and '_lawReferenceText' not in result:
+            return False
+        if (law_citation_source_of(result) is not None
+                and reference_model_text(result) != IMAGE_REFERENCE_PLACEHOLDER):
+            has_source = True
+    return has_source
+
+
+def build_cited_law_messages(query: str, selected_results: list, chat_history: list = None,
+                             search_query: str = None, glossary_entries: list = None) -> tuple:
+    """法令の参照を search_result ブロックで渡す Messages と、result_index 順の出典の一覧を返す。
+
+    参照 1 件が 1 つの search_result（順は参照の順のまま）。出典にならない参照の位置は None。
+    履歴・用語集・質問文の渡し方は従来（build_claude_messages）と同じ。
+    """
+    search_blocks = []
+    sources = []
+    for result in selected_results or []:
+        block, source = build_law_search_result_block(result)
+        search_blocks.append(block)
+        sources.append(source)
+    messages = build_history_messages(chat_history)
+    final_content = list(search_blocks)
+    glossary_text = glossary.prompt_block(glossary_entries or [])
+    if glossary_text:
+        final_content.append({"type": "text", "text": glossary_text})
+    final_content.append({"type": "text", "text": build_question_text_for_claude(query, search_query)})
+    append_claude_message(messages, 'user', final_content)
+    return messages, sources
 
 
 GENERATION_MAX_TOKENS = 4096
@@ -2103,6 +2447,15 @@ def build_converse_messages(messages: list, system_prompt: str = None,
                 continue
             if block.get('type') == 'text' and block.get('text'):
                 converted.append({'text': str(block['text'])})
+            elif block.get('type') == 'search_result':
+                # API の引用（GENERATION_CITATIONS=on）。Converse では searchResult ブロック
+                converted.append({'searchResult': {
+                    'source': str(block.get('source') or ''),
+                    'title': str(block.get('title') or ''),
+                    'content': [{'text': str(part.get('text') or '')}
+                                for part in block.get('content') or []],
+                    'citations': {'enabled': bool((block.get('citations') or {}).get('enabled'))},
+                }})
             elif block.get('type') == 'image':
                 if not supports_images:
                     omitted_images += 1
@@ -2142,6 +2495,50 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
     invoke_model_with_response_stream）で呼び、本文の続きが届くたびに on_text(文字列) を呼ぶ。
     返す本文は、on_text に渡した文字列を順につないだものと同じ。
     """
+    api, content, usage, stop_reason = _call_generation_api(
+        client, model_id, system_prompt, messages, max_tokens=max_tokens,
+        temperature=temperature, apply_generation_settings=apply_generation_settings,
+        ensure_ascii=ensure_ascii, call_name=call_name, on_text=on_text,
+    )
+    if api == 'stream':
+        # ストリーミングの経路は、つないだ本文をそのまま返す
+        return content, usage, stop_reason
+    if api == 'converse':
+        text = ''.join(
+            block.get('text', '') for block in content
+            if isinstance(block, dict) and isinstance(block.get('text'), str)
+        )
+        return text, usage, stop_reason
+    return extract_response_text({'content': content}), usage, stop_reason
+
+
+def invoke_generation_with_citations(client, model_id: str, system_prompt: str, messages: list,
+                                     call_name: str = 'answer') -> tuple:
+    """search_result ブロックつきの要求で生成し、共通の形のブロック列・usage・停止理由を返す。
+
+    生成の設定（max_tokens・thinking・effort）は invoke_generation と同じ。応答の形が想定と違えば
+    citation_rendering.CitationResponseError を投げる（呼び出し側が従来の経路でやり直す）。
+    ストリーミング（on_text）は受けない。本文を出しながら出典を足す処理が無いため
+    （docs/design-2026-11-20-rag-streaming.md S8・L6）。
+    """
+    api, content, usage, stop_reason = _call_generation_api(
+        client, model_id, system_prompt, messages, call_name=call_name,
+    )
+    if api == 'converse':
+        return citation_rendering.blocks_from_converse(content), usage, stop_reason
+    return citation_rendering.blocks_from_invoke(content), usage, stop_reason
+
+
+def _call_generation_api(client, model_id: str, system_prompt: str, messages: list,
+                         max_tokens: int = None, temperature: float = None,
+                         apply_generation_settings: bool = True,
+                         ensure_ascii: bool = True,
+                         call_name: str = 'answer',
+                         on_text=None) -> tuple:
+    """モデルの種類で converse / invoke_model を呼び、(api, 応答の content, usage, 停止理由) を返す。
+
+    on_text を渡すとストリーミングの API で呼び、('stream', つないだ本文, usage, 停止理由) を返す。
+    """
     profile = get_model_profile(model_id)
     request_body = build_generation_request(
         system_prompt, messages, model_id, max_tokens=max_tokens,
@@ -2156,8 +2553,8 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
         if profile.sampling and 'temperature' in request_body:
             inference_config['temperature'] = request_body['temperature']
         if on_text is not None:
-            return _converse_stream(
-                client, model_id, converse_messages, system, inference_config, call_name, on_text)
+            return ('stream', *_converse_stream(
+                client, model_id, converse_messages, system, inference_config, call_name, on_text))
         response = client.converse(
             modelId=model_id,
             messages=converse_messages,
@@ -2165,17 +2562,13 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
             inferenceConfig=inference_config,
         )
         content = ((response.get('output') or {}).get('message') or {}).get('content') or []
-        text = ''.join(
-            block.get('text', '') for block in content
-            if isinstance(block, dict) and isinstance(block.get('text'), str)
-        )
         usage = response.get('usage') or {}
         stop_reason = response.get('stopReason')
         if stop_reason == 'max_tokens':
             print(json.dumps({
                 'event': 'generation_truncated', 'api': 'converse', 'call': call_name,
             }, separators=(',', ':')))
-        return text, {
+        return 'converse', content, {
             'inputTokens': usage.get('inputTokens'),
             'outputTokens': usage.get('outputTokens'),
             'cacheReadInputTokens': usage.get('cacheReadInputTokens', 0),
@@ -2183,8 +2576,8 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
         }, stop_reason
 
     if on_text is not None:
-        return _invoke_model_stream(
-            client, model_id, json.dumps(request_body, ensure_ascii=ensure_ascii), call_name, on_text)
+        return ('stream', *_invoke_model_stream(
+            client, model_id, json.dumps(request_body, ensure_ascii=ensure_ascii), call_name, on_text))
     response = client.invoke_model(
         modelId=model_id,
         body=json.dumps(request_body, ensure_ascii=ensure_ascii),
@@ -2196,7 +2589,7 @@ def invoke_generation(client, model_id: str, system_prompt: str, messages: list,
         print(json.dumps({
             'event': 'generation_truncated', 'api': 'invoke', 'call': call_name,
         }, separators=(',', ':')))
-    return extract_response_text(response_body), {
+    return 'invoke', response_body.get('content') or [], {
         'inputTokens': usage.get('input_tokens'),
         'outputTokens': usage.get('output_tokens'),
         'cacheReadInputTokens': usage.get('cache_read_input_tokens', 0),
@@ -2359,6 +2752,8 @@ def has_knowhow_candidates(knowhow_results) -> bool:
 def generate_response_with_claude(query: str, kb_results: dict, chat_history: list = None,
                                   mode: str = "normal", search_query: str = None,
                                   rank_key: str = None, return_meta: bool = False,
+                                  api_citations: bool = False, law_api_citations: bool = False,
+                                  request_deadline: float = None,
                                   on_text=None, generation_deadline: float = None,
                                   request_id: str = None):
     """
@@ -2370,6 +2765,18 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
 
     return_meta=True のときは (本文, 生成メタ) を返す（検索トレース用）。生成メタは
     promptVersion・modelId・requestStyle・thinking・トークン数・停止理由・時間を持つ。
+
+    api_citations=True（通常モード・ノウハウなし・テキストの参照ありのときだけ効く）のときは、
+    参照を search_result ブロックで渡し、応答の引用から本文に出典表記を組み立てる。生成メタの
+    'apiCitations' に引用の一覧（references）と件数を入れる。新しい経路が例外を出したら、
+    同じ要求を従来の経路（テキストの <references>）でやり直す。
+
+    law_api_citations=True（法令モード・ノウハウなし・出典になる法令の参照ありのときだけ効く）は、
+    同じ仕組みで法令の参照を渡し、本文に「（法令名 条文）」を足す。api_citations とは独立。
+
+    on_text を渡した時（ストリーミング）は、api_citations・law_api_citations が True でも従来の経路で生成する。
+    request_deadline は新しい経路の失敗後に従来の経路でやり直すかの判定だけに使い、生成そのものの期限は
+    generation_deadline（両方の経路に効く。時間切れは従来の経路でもやり直さない）。
 
     Args:
         query: Raw user turn (saved to history as-is)
@@ -2397,6 +2804,46 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
         system_prompt = build_system_prompt(
             mode, has_knowhow_candidates(kb_results.get('_knowhow')), with_premise=bool(premise))
 
+        citation_fallback = None
+        # ストリーミング（on_text あり）では API の引用を使わず、従来の出典の経路で流す。本文を出しながら
+        # 出典を足す処理が無いため（docs/design-2026-11-20-rag-streaming.md S8・L6）。ハンドラも渡さないが、
+        # 直接呼ばれた時のためにここでも外す
+        use_law_citations = (law_api_citations and on_text is None and mode == 'law'
+                             and not kb_results.get('_knowhow')
+                             and is_law_api_citation_eligible(selected_results))
+        use_normal_citations = (api_citations and on_text is None and mode != 'law'
+                                and not kb_results.get('_knowhow')
+                                and is_api_citation_eligible(selected_results))
+        if use_normal_citations or use_law_citations:
+            generation_started = time.perf_counter()
+            try:
+                return _generate_with_api_citations(
+                    query, selected_results, chat_history, search_query,
+                    system_prompt, generation_started, return_meta,
+                    glossary_entries=kb_results.get('_glossary'),
+                    law=use_law_citations,
+                    generation_deadline=generation_deadline, request_id=request_id,
+                    premise=premise,
+                )
+            except GenerationTimeoutError:
+                # 時間切れは従来の経路でもやり直さない（#277。やり直しても間に合わない）
+                raise
+            except Exception as exc:  # noqa: BLE001
+                # 失敗までに時間がかかっていたら、やり直さない（やり直すと API Gateway の 29 秒を超える）
+                # 要求全体の期限・生成の期限のうち早い方までの残りが、従来の生成に必要な見込みより少なくても、
+                # やり直さない（生成の期限のほうが早い時にやり直すと、短い読み取り時間で 1 回呼んで時間切れになるだけ）
+                deadlines = [d for d in (request_deadline, generation_deadline) if d is not None]
+                if (time.perf_counter() - generation_started > CITATION_FALLBACK_MAX_ELAPSED_SECONDS
+                        or (deadlines and min(deadlines) - time.monotonic()
+                            < CITATION_FALLBACK_MIN_REMAINING_SECONDS)):
+                    print(json.dumps({'event': 'generation_citations_fallback_skipped',
+                                      'errorType': type(exc).__name__}, separators=(',', ':')))
+                    raise
+                # 利用者にはエラーを返さず、従来の経路でやり直す（種類だけを残す）
+                citation_fallback = {'mode': 'fallback', 'errorType': type(exc).__name__}
+                print(json.dumps({'event': 'generation_citations_fallback',
+                                  'errorType': type(exc).__name__}, separators=(',', ':')))
+
         messages = build_claude_messages(
             query, selected_results, chat_history, search_query=search_query,
             glossary_entries=kb_results.get('_glossary'),
@@ -2414,26 +2861,117 @@ def generate_response_with_claude(query: str, kb_results: dict, chat_history: li
             raise EmptyGenerationError('empty generation')
         if not return_meta:
             return assistant_message
-        usage = usage or {}
-        request_body = build_generation_request(system_prompt, [], BEDROCK_MODEL_ID)
-        thinking = request_body.get('thinking') or {}
-        return assistant_message, {
-            'promptVersion': retrieval_trace_module.prompt_version(system_prompt),
-            'modelId': BEDROCK_MODEL_ID,
-            'requestStyle': get_model_profile(BEDROCK_MODEL_ID).api,
-            'thinking': {
-                'type': thinking.get('type'),
-                'effort': (request_body.get('output_config') or {}).get('effort'),
-            },
-            'inputTokens': usage.get('inputTokens'),
-            'outputTokens': usage.get('outputTokens'),
-            'stopReason': stop_reason,
-            'latencyMs': int((time.perf_counter() - generation_started) * 1000),
-        }
-        
+        meta = generation_trace_meta(
+            system_prompt, usage, stop_reason, generation_started,
+        )
+        if citation_fallback is not None:
+            meta['apiCitations'] = citation_fallback
+        return assistant_message, meta
+
     except ClientError as e:
         print(f"[rag] stage=generation {telemetry._exception_label(e)}")
         raise
+
+
+# 回答ルール 2 の差し替え（API の引用のとき）。出典はコードが付けるので、本文に資料名・ページを書かせない。
+_ANSWER_RULE_2 = re.compile(r'^2\. .*$', re.MULTILINE)
+API_CITATION_ANSWER_RULE_2 = (
+    '2. 参照資料に書かれていることだけを述べる。資料のファイル名やページを本文に書かない'
+    '（出典は自動で付く）。資料そのものを話題にするとき（どの資料に書いてあるかを答えるとき）は、'
+    '資料の題やファイル名に触れてよい'
+)
+
+
+def api_citation_system_prompt(system_prompt: str) -> str:
+    """通常モードの指示の回答ルール 2 だけを差し替える（ほかのルールと出力構造は変えない）。"""
+    replaced, count = _ANSWER_RULE_2.subn(API_CITATION_ANSWER_RULE_2, system_prompt, count=1)
+    if count != 1:
+        raise ValueError('answer rule 2 not found')
+    return replaced
+
+
+# 法令の指示の回答ルール 6 の差し替え（API の引用のとき）。出典の括弧書きはコードが付けるので、
+# 文末に書かせない。文中で法令名・条文に触れるのはよい（回答ルール 1・出力の「特定できる法令名・条文」は残す）。
+_LAW_ANSWER_RULE_6 = re.compile(r'^6\. .*$', re.MULTILINE)
+LAW_API_CITATION_ANSWER_RULE_6 = (
+    '6. e-Govリンクと出典の括弧書き（法令名・条文）は画面側が出典metadataから付ける。URLを回答本文に作らず、'
+    '文末に出典の括弧書きを書かない。文中で法令名・条文に触れるのはよい'
+)
+
+
+def api_citation_law_system_prompt(system_prompt: str) -> str:
+    """法令の指示の回答ルール 6 だけを差し替える（ほかのルールと出力構造は変えない）。"""
+    replaced, count = _LAW_ANSWER_RULE_6.subn(LAW_API_CITATION_ANSWER_RULE_6, system_prompt, count=1)
+    if count != 1:
+        raise ValueError('law answer rule 6 not found')
+    return replaced
+
+
+def _generate_with_api_citations(query: str, selected_results: list, chat_history: list,
+                                 search_query: str, system_prompt: str, started: float,
+                                 return_meta: bool, glossary_entries: list = None,
+                                 law: bool = False, generation_deadline: float = None,
+                                 request_id: str = None, premise: str = None):
+    """API の引用の経路で生成し、出典表記つきの本文を返す（例外は呼び出し側で従来の経路へ）。
+
+    law=True は法令モード（法令の指示・法令の search_result・「（法令名 条文）」の表記）。
+    生成は従来の経路と同じ invoke_generation_within_deadline で呼ぶ（同じクライアント・同じ期限
+    generation_deadline・時間切れでやり直さない規則。時間切れは GenerationTimeoutError）。
+    """
+    if law:
+        cited_prompt = api_citation_law_system_prompt(system_prompt)
+        messages, sources = build_cited_law_messages(
+            query, selected_results, chat_history, search_query=search_query,
+            glossary_entries=glossary_entries,
+        )
+    else:
+        cited_prompt = api_citation_system_prompt(system_prompt)
+        messages, sources = build_cited_claude_messages(
+            query, selected_results, chat_history, search_query=search_query,
+            glossary_entries=glossary_entries, premise=premise,
+        )
+    blocks, usage, stop_reason = invoke_generation_within_deadline(
+        generation_deadline, BEDROCK_MODEL_ID, cited_prompt, messages, call_name='answer',
+        invoke=invoke_generation_with_citations, request_id=request_id,
+    )
+    rendered = citation_rendering.render_cited_answer(blocks, sources)
+    if not rendered['text'].strip():
+        # 従来の経路と同じく、空の本文は成功として扱わない（呼び出し側で従来の経路へ）
+        raise EmptyGenerationError('empty generation')
+    summary = {
+        'mode': 'api',
+        'citedSpans': rendered['citedSpans'],
+        'droppedCitations': rendered['droppedCitations'],
+        'referenceCount': len(rendered['references']),
+        'uncited': rendered['citedSpans'] == 0,
+    }
+    # 件数だけを残す（本文・引用の原文・資料名は出さない）
+    print(json.dumps({'event': 'generation_citations', **summary}, separators=(',', ':')))
+    if not return_meta:
+        return rendered['text']
+    meta = generation_trace_meta(cited_prompt, usage, stop_reason, started)
+    meta['apiCitations'] = {**summary, 'references': rendered['references']}
+    return rendered['text'], meta
+
+
+def generation_trace_meta(system_prompt: str, usage: dict, stop_reason, started: float) -> dict:
+    """検索トレースの generation 項目の元（プロンプトの版・モデル・トークン数・時間）。"""
+    usage = usage or {}
+    request_body = build_generation_request(system_prompt, [], BEDROCK_MODEL_ID)
+    thinking = request_body.get('thinking') or {}
+    return {
+        'promptVersion': retrieval_trace_module.prompt_version(system_prompt),
+        'modelId': BEDROCK_MODEL_ID,
+        'requestStyle': get_model_profile(BEDROCK_MODEL_ID).api,
+        'thinking': {
+            'type': thinking.get('type'),
+            'effort': (request_body.get('output_config') or {}).get('effort'),
+        },
+        'inputTokens': usage.get('inputTokens'),
+        'outputTokens': usage.get('outputTokens'),
+        'stopReason': stop_reason,
+        'latencyMs': int((time.perf_counter() - started) * 1000),
+    }
 
 
 def select_retrieval_results(retrieval_results: list, mode: str = "normal",
@@ -2835,6 +3373,9 @@ def _build_request_trace(*, event, mode, response_type, query, composed_query,
     if generation_meta is not None:
         generation = {key: generation_meta.get(key) for key in
                       ('inputTokens', 'outputTokens', 'stopReason', 'latencyMs')}
+        if generation_meta.get('apiCitations'):
+            # API の引用の件数だけ（引用の一覧・原文は入れない）
+            generation['citations'] = generation_meta['apiCitations']
         generation_config = {key: generation_meta.get(key) for key in
                              ('modelId', 'requestStyle', 'thinking')}
     return retrieval_trace_module.build_retrieval_trace(
@@ -3042,6 +3583,22 @@ def presign_source_uri(s3_client, doc_uri: str) -> str:
     )
 
 
+def citable_document_name(metadata: dict):
+    """通常モードの出典にする資料の名前。出典にしない資料は None。
+
+    extract_citations_from_selected（sourceDocuments・citations）と API の引用（references・
+    本文の出典表記）の共通の採否。URI の無い資料と .md ファイルは出典にしない
+    （.md は参考資料として読むが、利用者には表示しない）。
+    """
+    doc_uri = (metadata or {}).get(KB_PROFILE.source_uri_key, '') or ''
+    if not doc_uri:
+        return None
+    doc_name = doc_uri.split('/')[-1]
+    if doc_name.lower().endswith('.md'):
+        return None
+    return doc_name
+
+
 def extract_citations_from_selected(selected_results: list) -> tuple:
     citations = []
     source_documents = []
@@ -3050,14 +3607,8 @@ def extract_citations_from_selected(selected_results: list) -> tuple:
     for result in selected_results or []:
         metadata = result.get('metadata', {}) or {}
         doc_uri = metadata.get(KB_PROFILE.source_uri_key, '') or ''
-
-        if not doc_uri:
-            continue
-
-        doc_name = doc_uri.split('/')[-1]
-        
-        # .mdファイルは参考資料として表示しない（読み取りは行うが、ユーザーには表示しない）
-        if doc_name.lower().endswith('.md'):
+        doc_name = citable_document_name(metadata)
+        if doc_name is None:
             continue
 
         citations.append(doc_name)
@@ -4070,6 +4621,16 @@ def handle_rag_request(event, context, started_at, progress=None):
             search_query=search_query,
             rank_key=RERANK_RANK_KEY,
             return_meta=True,
+            # 出典を API の引用で付ける（通常モードと法令モードは別の切り替え。先輩チャットは従来どおり）
+            # 期限は、新しい経路が失敗した後に従来の経路でやり直すかの判定に使う（オンのときだけ渡す）
+            # ストリーミング（progress あり）では API の引用を使わない（設計 S8・L6。本文を出しながら出典を
+            # 足す処理が無い）。切り替えがオンでも従来の出典の経路で流す
+            **({'api_citations': True, 'request_deadline': request_deadline}
+               if GENERATION_CITATIONS and mode != 'law' and not include_knowhow
+               and progress is None else {}),
+            **({'law_api_citations': True, 'request_deadline': request_deadline}
+               if LAW_GENERATION_CITATIONS and mode == 'law' and not include_knowhow
+               and progress is None else {}),
             **({'on_text': progress.delta} if progress is not None else {}),
         )
         # 生成メタはトレース用の任意情報。本文だけが返る実装（テストの差し替え等）でも応答は続ける
@@ -4077,6 +4638,13 @@ def handle_rag_request(event, context, started_at, progress=None):
             ai_response, generation_meta = generated
         else:
             ai_response, generation_meta = generated, None
+        api_citation_meta = (generation_meta or {}).get('apiCitations') or {}
+        references = (
+            api_reference_list(api_citation_meta.get('references') or [])
+            if api_citation_meta.get('mode') == 'api' else None
+        )
+        # 機種の読み取りの案内・機種未指定の注意は answer_notices で作った notice_prefix に寄せる
+        # （ストリーミングでは生成の前に送っている。API の引用の経路でも同じ前置きを付ける）
         ai_response = notice_prefix + ai_response
 
         citations, source_documents = early_citations or extract_citations(
@@ -4113,6 +4681,7 @@ def handle_rag_request(event, context, started_at, progress=None):
             senpai_turn_id=senpai_turn_id if senpai_tagged else None,
             knowhow=knowhow_payload,
             knowhow_card_ids=knowhow_card_ids_of(knowhow_payload),
+            **({'references': references} if references is not None else {}),
             client_request_id=client_request_id,
             retrieval_trace=build_request_trace(
                 event=event, mode=mode, response_type=response_type, query=query,
@@ -4147,10 +4716,11 @@ def handle_rag_request(event, context, started_at, progress=None):
                 'priorityExpanded': priority_expanded,
                 **({'assumptions': assumptions} if with_assumptions else {}),
                 **({'knowhow': knowhow_payload} if knowhow_payload is not None else {}),
+                **({'references': references} if references is not None else {}),
                 'timestamp': _utc_now_iso()
             }, ensure_ascii=False)
         }
-        
+
     except ClientError as e:
         # 段階（retrieve / generate / save）とエラーコードを構造化行に残し、利用者には一般化した本文だけを返す
         return telemetry.error_response(headers, e, started_at, event)
