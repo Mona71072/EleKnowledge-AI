@@ -1,0 +1,265 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import axios from 'axios';
+import { modelFromQuestionToSelect } from '../src/lib/chat-model-from-question.mjs';
+import { CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, chatSendErrorMessage, isChatQueryTooLong } from '../src/lib/chat-send-error.mjs';
+import { CHAT_PAGE_MESSAGES, chatLoadErrorMessage } from '../src/lib/chat-page-messages.mjs';
+import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
+import { completedAnswerTexts, historyToMessages } from '../src/lib/chat-history.mjs';
+import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
+import { effectiveChatFilters, initialResearchJob } from '../src/lib/chat-send-helpers.mjs';
+
+// 回答を待つ間に会話を切り替えた時の画面の振る舞い（#CHAT-VIEW-SWITCH）。
+// 画面のコード（app/chat/page.tsx）から関数を取り出し、画面の状態を記録する部屋で動かす（chat-send-error.test.mjs と同じやり方）。
+
+const httpError = (status, data) => Object.assign(new axios.AxiosError('failed'), { response: { status, data } });
+const KNOWN_MODEL = 'AXIEZ-LINKs';
+
+function sourceOf(path) {
+  const source = readFileSync(new URL(path, import.meta.url), 'utf8');
+  return ts.createSourceFile('page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+}
+
+function findVariable(ast, name) {
+  let found;
+  function visit(node) {
+    if (ts.isVariableDeclaration(node) && node.name.getText(ast) === name) found = node.initializer.getText(ast);
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  assert.ok(found, `${name} must exist`);
+  return found;
+}
+
+function compile(expression, context) {
+  const { outputText } = ts.transpileModule(`const actual = ${expression};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  });
+  return vm.runInNewContext(`(() => { ${outputText}\nreturn actual; })()`, context);
+}
+
+const chatAst = sourceOf('../src/app/chat/page.tsx');
+const handleSendMessage = findVariable(chatAst, 'handleSendMessage');
+const fetchSessionMessages = findVariable(chatAst, 'fetchSessionMessages');
+const handleNewSession = findVariable(chatAst, 'handleNewSession');
+
+// 画面の状態。set* は関数の更新（prev => next）も受け付ける
+function room({ post, get = async () => ({ data: { messages: [], readOnly: false } }) }) {
+  const screen = {
+    messages: [],
+    loading: true, error: '', input: '', currentSession: null, selectedModel: '', modelPickedFromQuestion: '',
+    streamingMessageId: null, streamingMessages: {}, researchJob: null, researchQuota: null,
+    pendingResearchRequest: { query: 'q' }, sessionsFetched: [], sessionMessagesFetched: [], recorded: [],
+  };
+  const setter = (key) => (value) => { screen[key] = typeof value === 'function' ? value(screen[key]) : value; };
+  const viewEpochRef = { current: 0 };
+  // 利用者が会話Bを開いた（読み直しの一覧の初期化まで含めて、画面と同じ順に起こす）
+  const switchView = () => {
+    viewEpochRef.current += 1;
+    screen.messages = [{ id: 'user-B', role: 'user', content: '会話Bの質問', timestamp: '2026-12-07T00:00:01.000Z' }];
+  };
+  const context = {
+    Error, console: { error() {} }, crypto: { randomUUID: () => 'synthetic-request' },
+    document: { visibilityState: 'visible' }, textareaRef: { current: null },
+    axios: {
+      isAxiosError: axios.isAxiosError,
+      post: (url, body) => post({ url, body, switchView, screen }),
+      get: (url, options) => get({ url, options, screen }),
+    },
+    setMessages: setter('messages'), setLoading: setter('loading'), setError: setter('error'), setInput: setter('input'),
+    setCurrentSession: setter('currentSession'), setSelectedModel: setter('selectedModel'),
+    setModelPickedFromQuestion: setter('modelPickedFromQuestion'),
+    setStreamingMessageId: setter('streamingMessageId'), setStreamingMessages: setter('streamingMessages'),
+    setResearchJob: setter('researchJob'), setResearchRateLimited() {}, setResearchQuota: setter('researchQuota'),
+    setReadOnlySession() {}, setIsLoadingSessions() {},
+    viewEpochRef, sessionLoadRef: { current: 0 },
+    fetchSessions: (mode) => { screen.sessionsFetched.push(mode); return Promise.resolve(); },
+    fetchSessionMessages: (id, mode) => { screen.sessionMessagesFetched.push(id); return Promise.resolve('ok'); },
+    searchWait: { recordAnswer: (type) => screen.recorded.push(type) },
+    pendingResearchRequestRef: { current: screen.pendingResearchRequest },
+    researchPollerRef: { current: { start() {}, stopAll() {} } },
+    resumeResearchJob: async () => {}, handleAuthenticationError: () => false,
+    getAuthToken: async () => 'synthetic-token', detachStream() {},
+    streamingAllowed: false, runStream: async () => 'fallback', recovering: false,
+    recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
+    ragMode: 'normal', answerMode: 'normal', researchModeAvailable: true, researchIsRunning: false, loading: false,
+    userId: 'synthetic-user', readOnlySession: false, isLoadingSessions: false, input: '会話Aの質問',
+    currentSession: null, isLawMode: false, selectedCategories: [], selectedModel: '', modelPickedFromQuestion: '',
+    researchSources: ['document'], researchQuota: null,
+    availableResearchSources, normalizeResearchSources, modelFromQuestionToSelect, historyToMessages, completedAnswerTexts,
+    sortMessagesByTime, effectiveChatFilters, initialResearchJob, isChatQueryTooLong, chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES,
+    CHAT_PAGE_MESSAGES, chatLoadErrorMessage,
+    CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
+    setSessionsLoadFailed() {},
+  };
+  context.handleSendMessageFn = compile(handleSendMessage, context);
+  context.fetchSessionMessagesFn = compile(fetchSessionMessages, context);
+  context.handleNewSessionFn = compile(handleNewSession, context);
+  return { context, screen, viewEpochRef, switchView };
+}
+
+const syncAnswer = (overrides = {}) => ({
+  data: {
+    aiMessageId: 'ai-A', content: '会話Aの回答', timestamp: '2026-12-07T00:00:02.000Z',
+    responseType: 'answer', sessionId: 'session-A', modelFromQuestion: KNOWN_MODEL, ...overrides,
+  },
+});
+
+// --- 同期の回答（/rag/query）---
+
+test('同期の回答が、会話を切り替えた後に届いたら、会話Bの画面に出さず、選択中の機種も会話Aの新規扱いも変えない', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView }) => { switchView(); return syncAnswer(); },
+  });
+  await context.handleSendMessageFn();
+  assert.deepEqual(screen.messages.map((m) => m.id), ['user-B'], 'A の回答を B の一覧に足さない');
+  assert.equal(screen.selectedModel, '', '機種を A の質問から B に当てない');
+  assert.equal(screen.currentSession, null, 'A の新規会話として B を上書きしない');
+  assert.deepEqual(screen.sessionMessagesFetched, [], 'A の会話を開き直さない（利用者を A に戻さない）');
+  assert.deepEqual(screen.sessionsFetched, ['normal'], '一覧は更新して A の会話を出す');
+  assert.deepEqual(screen.recorded, ['answer'], '次の質問の待ちの案内は、回答の種類で決めつづける');
+  assert.equal(screen.streamingMessageId, null, 'タイプライターを B に当てない');
+  assert.equal(screen.error, '');
+});
+
+test('同期の回答が、会話を切り替えずに届いたら、これまでどおり画面に足し、新規会話なら会話Aを開く', async () => {
+  const { context, screen } = room({ post: async () => syncAnswer() });
+  await context.handleSendMessageFn();
+  assert.equal(screen.messages.length, 2, '質問と回答の二つ');
+  assert.equal(screen.messages[1].id, 'ai-A');
+  assert.equal(screen.messages[1].content, '会話Aの回答');
+  assert.equal(screen.selectedModel, KNOWN_MODEL, '未選択なら質問から読んだ機種を入れる');
+  assert.equal(screen.modelPickedFromQuestion, KNOWN_MODEL);
+  assert.equal(screen.currentSession, 'session-A');
+  assert.deepEqual(screen.sessionsFetched, ['normal']);
+  assert.deepEqual(screen.sessionMessagesFetched, ['session-A']);
+  assert.deepEqual(screen.recorded, ['answer']);
+  assert.equal(screen.loading, false, '終わったら考え中の表示を消す');
+});
+
+test('同期の回答の待ちの間に会話を切り替えたら、終わっても loading を false にしない（会話Bが自分の質問を待っているかもしれない）', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView, screen: s }) => { switchView(); s.loading = true; return syncAnswer(); },
+  });
+  await context.handleSendMessageFn();
+  assert.equal(screen.loading, true);
+});
+
+test('同期の回答の待ちの間に会話を切り替えなければ、終わったら loading を false にする', async () => {
+  const { context, screen } = room({ post: async () => syncAnswer() });
+  await context.handleSendMessageFn();
+  assert.equal(screen.loading, false);
+});
+
+test('同期の送信が失敗し、会話を切り替えた後なら、エラーを出さず、質問も入力欄に戻さない', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView }) => { switchView(); throw httpError(504, { message: 'Endpoint request timed out' }); },
+  });
+  await context.handleSendMessageFn();
+  assert.equal(screen.error, '', '会話Bにエラーを出さない');
+  assert.equal(screen.input, '', 'Aの質問を会話Bの入力欄に戻さない');
+  assert.equal(screen.loading, true, 'Bの読み込み表示は、Bの読み込みに任せる');
+});
+
+test('同期の送信が失敗し、会話を切り替えていなければ、これまでどおりエラーを出し、質問を入力欄に戻す', async () => {
+  const { context, screen } = room({ post: async () => { throw httpError(504, { message: 'Endpoint request timed out' }); } });
+  await context.handleSendMessageFn();
+  assert.equal(screen.error, CHAT_SEND_ERROR_MESSAGES.timeout);
+  assert.equal(screen.input, '会話Aの質問');
+  assert.equal(screen.loading, false);
+});
+
+// --- じっくり調べる（/rag/research）---
+
+const researchResponse = (overrides = {}) => ({
+  data: {
+    userMessageId: 'research-user-A', aiMessageId: 'ai-A', sessionId: 'session-A', responseType: 'answer',
+    jobId: 'job-A', status: 'queued', pollAfterMs: 1000, modelFromQuestion: KNOWN_MODEL,
+    quota: { remaining: 2, limit: 3 }, ...overrides,
+  },
+});
+
+test('じっくり調べるの受付が、会話を切り替えた後に届いたら、B の画面・機種・調べる状態を変えず、一覧だけ更新する', async () => {
+  const { context, screen } = room({
+    post: async ({ url, switchView }) => {
+      assert.match(url, /\/rag\/research$/u);
+      switchView();
+      return researchResponse();
+    },
+  });
+  context.answerMode = 'research';
+  await context.handleSendMessageFn();
+  assert.deepEqual(screen.messages.map((m) => m.id), ['user-B']);
+  assert.equal(screen.selectedModel, '');
+  assert.equal(screen.currentSession, null);
+  assert.equal(screen.researchJob, null, 'B に A の調べる状態を出さない');
+  assert.equal(context.pendingResearchRequestRef.current, null, '保留の送信は、ここで終える');
+  assert.deepEqual(screen.researchQuota, { remaining: 2, limit: 3 }, '回数の表示は利用者全体のものなので更新する');
+  assert.deepEqual(screen.sessionsFetched, ['normal']);
+  assert.deepEqual(screen.sessionMessagesFetched, []);
+  assert.equal(screen.loading, true, 'B の読み込み表示は変えない');
+});
+
+test('じっくり調べるの受付が、会話を切り替えずに届いたら、これまでどおり調べる状態を出す', async () => {
+  const { context, screen } = room({ post: async () => researchResponse() });
+  context.answerMode = 'research';
+  await context.handleSendMessageFn();
+  assert.equal(screen.researchJob.jobId, 'job-A');
+  assert.equal(screen.selectedModel, KNOWN_MODEL);
+  assert.equal(screen.currentSession, 'session-A');
+  assert.equal(screen.loading, false);
+});
+
+test('じっくり調べるの送信が失敗し、会話を切り替えた後なら、エラーを出さない', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView }) => { switchView(); throw httpError(429, { error: 'DailyLimitExceeded' }); },
+  });
+  context.answerMode = 'research';
+  await context.handleSendMessageFn();
+  assert.equal(screen.error, '');
+  assert.equal(screen.input, '');
+});
+
+// --- 会話の読み込みと新しい会話：読み込み表示を、切り替えた時点で消す ---
+
+test('会話を利用者が開いたら（stillWanted が無い）、取得を待たずに loading を false にする', async () => {
+  const { context, screen } = room({ post: async () => syncAnswer() });
+  const pending = context.fetchSessionMessagesFn('session-B', 'normal');
+  assert.equal(screen.loading, false, '取得の前に、A の考え中の表示を消す');
+  await pending;
+});
+
+test('読み直しからの読み込み（stillWanted あり）は、loading に触らない', async () => {
+  const { context, screen } = room({ post: async () => syncAnswer() });
+  const pending = context.fetchSessionMessagesFn('session-A', 'normal', () => true);
+  assert.equal(screen.loading, true);
+  await pending;
+  assert.equal(screen.loading, true);
+});
+
+test('新しい会話を開いたら loading を false にする', () => {
+  const { context, screen } = room({ post: async () => syncAnswer() });
+  context.handleNewSessionFn();
+  assert.equal(screen.loading, false);
+  assert.equal(screen.currentSession, null);
+  assert.equal(screen.messages.length, 0);
+});
+
+// --- 送信の画面から切り出した小さな関数（画面の state に触らない）---
+
+test('送る絞り込み: 法令モードは絞り込まず、通常は選んだ分類と機種だけを送る', () => {
+  assert.deepEqual(effectiveChatFilters(true, ['x'], KNOWN_MODEL), {});
+  assert.deepEqual(effectiveChatFilters(false, [], ''), { category: undefined, modelType: undefined });
+  assert.deepEqual(effectiveChatFilters(false, ['a'], KNOWN_MODEL), { category: ['a'], modelType: KNOWN_MODEL });
+});
+
+test('最初の調べる状態は、受付の応答から作り、進み具合は 0 から始める', () => {
+  assert.deepEqual(initialResearchJob({ jobId: 'job-A', sessionId: 's', status: 'running' }), {
+    jobId: 'job-A', sessionId: 's', status: 'running', stage: 'queued',
+    progress: { step: 0, totalSteps: 6, searchesDone: 0, searchesTotal: 0 },
+  });
+  assert.equal(initialResearchJob({ jobId: 'job-B' }).status, 'queued');
+});

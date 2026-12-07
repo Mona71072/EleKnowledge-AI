@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { effectiveChatFilters, initialResearchJob } from '../src/lib/chat-send-helpers.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -73,7 +74,7 @@ function setup() {
   context.issueRequestId = () => context.crypto.randomUUID();
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);
-  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {}, viewEpochRef: { current: 0 } });
+  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {}, viewEpochRef: { current: 0 }, effectiveChatFilters, initialResearchJob });
   // 失敗の文は決まった日本語の文にする（#278）
   Object.assign(context, { RESEARCH_SEND_ERROR_MESSAGES, chatSendErrorMessage, CHAT_PAGE_MESSAGES, chatLoadErrorMessage });
   return { context, events };

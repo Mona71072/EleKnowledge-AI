@@ -78,7 +78,7 @@ function chatContext(overrides) {
     setSessions: (value) => events.sessions.push(value),
     researchPollerRef: { current: { stopAll() {} } }, pendingResearchRequestRef: { current: null },
     setResearchJob() {}, setResearchRateLimited() {}, setMessages() {}, setStreamingMessages() {}, setStreamingMessageId() {},
-    setCurrentSession() {}, setReadOnlySession() {}, resumeResearchJob: async () => {}, sortMessagesByTime: (items) => items,
+    setCurrentSession() {}, setReadOnlySession() {}, resumeResearchJob: async () => {}, sortMessagesByTime: (items) => items, setLoading() {},
     ragMode: 'normal', CHAT_API_URL: 'https://chat.invalid', sessions: [], currentSession: null,
     navigator: { clipboard: { writeText: async () => { throw new Error('NotAllowedError'); } } },
     setCopiedMessageId() {}, setTimeout,

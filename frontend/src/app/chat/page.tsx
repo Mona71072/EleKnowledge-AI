@@ -27,6 +27,7 @@ import { NoticeBanner } from '@/components/announcements/NoticeBanner';
 import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
+import { effectiveChatFilters, initialResearchJob } from '@/lib/chat-send-helpers.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
 import { useSearchWaitNotice } from '@/hooks/useSearchWaitNotice';
 import { completedAnswerTexts, historyToMessages } from '@/lib/chat-history.mjs';
@@ -494,7 +495,7 @@ export default function ChatPage() {
 
   const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode, stillWanted?: () => boolean): Promise<SessionLoadResult> => {
     const call = (sessionLoadRef.current += 1);
-    if (!stillWanted) viewEpochRef.current += 1; // 読み直しからの読み込み直しは、利用者が会話を開いたのではない
+    if (!stillWanted) { viewEpochRef.current += 1; setLoading(false); } // 読み直しからは開いたのではない。待っていた回答は前の会話のもの（表示を残さない）
     try {
       detachStream();
       researchPollerRef.current?.stopAll();
@@ -578,10 +579,7 @@ export default function ChatPage() {
 
     try {
       const token = await getAuthToken();
-      const effectiveFilters = isLawMode ? {} : {
-        category: selectedCategories.length > 0 ? selectedCategories : undefined,
-        modelType: selectedModel || undefined,
-      };
+      const effectiveFilters = effectiveChatFilters(isLawMode, selectedCategories, selectedModel);
 
       if (answerMode === 'research' && researchModeAvailable) {
         const response = await axios.post(`${RESEARCH_API_URL}/rag/research`, {
@@ -597,6 +595,12 @@ export default function ChatPage() {
           },
         });
         const data = response.data;
+        if (viewEpochRef.current !== viewEpoch) { // 切り替えた後の受付は元の会話のもの。画面には出さず一覧だけ更新する
+          pendingResearchRequestRef.current = null;
+          if (data.quota) setResearchQuota(data.quota);
+          void fetchSessions('normal');
+          return;
+        }
         // じっくりでも、質問から読み取った機種を未選択のときだけ「機種」に入れる（2026-11-13 itai 決定）
         const researchModel = modelFromQuestionToSelect(data.modelFromQuestion, selectedModel, isLawMode);
         if (researchModel) {
@@ -625,13 +629,7 @@ export default function ChatPage() {
           if (!currentSession && data.sessionId) await fetchSessions('normal');
           return;
         }
-        const job: ResearchJobStatus = {
-          jobId: data.jobId,
-          sessionId: data.sessionId,
-          status: data.status || 'queued',
-          stage: 'queued',
-          progress: { step: 0, totalSteps: 6, searchesDone: 0, searchesTotal: 0 },
-        };
+        const job = initialResearchJob(data);
         setResearchJob(job);
         setResearchRateLimited(false);
         researchPollerRef.current?.start(job.jobId, {
@@ -664,6 +662,13 @@ export default function ChatPage() {
           'Content-Type': 'application/json'
         }
       });
+
+      // 切り替えた後の回答は元の会話のもの（保存は済み）。切り替え先の画面には出さず、一覧だけ更新する
+      if (viewEpochRef.current !== viewEpoch) {
+        searchWait.recordAnswer(response.data.responseType);
+        void fetchSessions(ragMode);
+        return;
+      }
 
       const aiId = response.data.aiMessageId || response.data.messageId || `msg-ai-${Date.now()}`;
       const aiMessage: Message = {
@@ -718,6 +723,7 @@ export default function ChatPage() {
         data: err.response?.data,
         url: err.config?.url
       });
+      if (viewEpochRef.current !== viewEpoch) return; // 切り替えた後の失敗は元の会話のもの。切り替え先にエラーを出さない
       const researchError = err.response?.data?.error;
       let recoveringAnswer = false;
       if (answerMode === 'research' && researchError === 'DailyLimitExceeded') {
@@ -738,13 +744,14 @@ export default function ChatPage() {
       // 保存された回答を読み直している時も戻さない（質問は届いている。送り直すと回答と履歴が二重になる）
       if (!recoveringAnswer && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
     } finally {
-      setLoading(false);
+      if (viewEpochRef.current === viewEpoch) setLoading(false); // 切り替えた後は、切り替え先の読み込み表示に触らない
     }
   };
 
   const handleNewSession = () => {
     detachStream();
     viewEpochRef.current += 1;
+    setLoading(false); // 待っていた回答は前の会話のもの（表示を残さない）
     researchPollerRef.current?.stopAll();
     setResearchJob(null);
     setResearchRateLimited(false);
