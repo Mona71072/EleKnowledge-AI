@@ -286,6 +286,22 @@ Parameters:
       - high
     Description: Adaptive thinking effort for normal responses on supported new API models
 
+  GenerationCitations:
+    Type: String
+    Default: 'off'
+    AllowedValues:
+      - 'on'
+      - 'off'
+    Description: When on, normal-mode answers cite references through API search_result citations
+
+  LawGenerationCitations:
+    Type: String
+    Default: 'off'
+    AllowedValues:
+      - 'on'
+      - 'off'
+    Description: When on, law-mode answers cite provisions through API search_result citations
+
   RagLambdaTimeout:
     Type: Number
     Default: 300
@@ -843,6 +859,8 @@ Resources:
           GLOSSARY_EXPAND_QUERY: !Ref GlossaryExpandQuery
           GENERATION_THINKING: !Ref GenerationThinking
           GENERATION_EFFORT: !Ref GenerationEffort
+          GENERATION_CITATIONS: !Ref GenerationCitations
+          LAW_GENERATION_CITATIONS: !Ref LawGenerationCitations
           KB_SOURCE_BUCKET: !Ref KnowledgeBaseDataSourceBucket
           KB_SOURCE_PREFIX: !Ref KnowledgeBaseSourcePrefix
           CHATLOGS_TABLE:
@@ -974,6 +992,10 @@ Resources:
           GLOSSARY_EXPAND_QUERY: !Ref GlossaryExpandQuery
           GENERATION_THINKING: !Ref GenerationThinking
           GENERATION_EFFORT: !Ref GenerationEffort
+          # 出典を API の引用で付ける切り替え。ストリーミングでは使わない（本文を出しながら出典を足す処理が
+          # 無い。設計 S8・L6）が、rag と同じコードを同じ設定で動かすためにそろえる
+          GENERATION_CITATIONS: !Ref GenerationCitations
+          LAW_GENERATION_CITATIONS: !Ref LawGenerationCitations
           KB_SOURCE_BUCKET: !Ref KnowledgeBaseDataSourceBucket
           KB_SOURCE_PREFIX: !Ref KnowledgeBaseSourcePrefix
           CHATLOGS_TABLE:

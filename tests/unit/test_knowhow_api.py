@@ -388,12 +388,31 @@ def test_model_named_in_the_question_is_applied_like_the_ui_filter(rag_app, monk
         assert seen["filters"].get("modelType") == expected, query
 
 
-def test_model_in_the_question_is_not_applied_outside_the_senpai_chat(rag_app, monkeypatch):
+def test_model_in_the_question_is_also_applied_in_the_normal_mode(rag_app, monkeypatch):
+    """2026-11-13 itai 決定（itai で試行）: 通常モードでも質問の 1 機種の呼び名で絞り込む。"""
     _configure_successful_pipeline(rag_app, monkeypatch)
     seen = {}
     monkeypatch.setattr(rag_app, "needs_clarify", lambda q, filters, history: (seen.update(filters=dict(filters)) or (False, [])))
-    rag_app.handle_rag_request(_event({"query": "アクシーズのかごの走行中振動"}), None, 0)
-    assert "modelType" not in seen["filters"]
+    for query, filters, expected in (
+        ("リンクスの防火区画貫通部措置の処理方法は？", {}, "AXIEZ-LINKs"),
+        ("アクシーズのかごの走行中振動", {"modelType": "NEXCUBE"}, "NEXCUBE"),
+        ("アクシーズとリンクスの違い", {}, None),
+        ("リンクスイッチの交換手順", {}, None),
+    ):
+        seen.clear()
+        body = json.loads(rag_app.handle_rag_request(_event({"query": query, "filters": filters}), None, 0)["body"])
+        assert seen["filters"].get("modelType") == expected, query
+        notice = "質問の文言から機種を AXIEZ-LINKs と判断して絞り込みました"
+        assert (notice in body.get("content", "")) == (expected == "AXIEZ-LINKs" and not filters), query
+        assert body["modelFromQuestion"] == (expected if not filters else None), query
+
+
+def test_model_in_the_question_is_not_applied_in_the_law_mode(rag_app, monkeypatch):
+    _configure_successful_pipeline(rag_app, monkeypatch)
+    seen = []
+    monkeypatch.setattr(rag_app.question_model, "model_from_question", lambda q: seen.append(q) or "AXIEZ")
+    rag_app.handle_rag_request(_event({"query": "アクシーズの建築基準法の扱い", "mode": "law"}), None, 0)
+    assert seen == []
 
 
 def _knowhow_only(rag_app, monkeypatch, index=None):
@@ -463,6 +482,19 @@ def test_knowhow_only_saves_the_card_ids_it_answered_from(rag_app, monkeypatch):
     user = next(item for item in items if item["role"] == "user")
     assert assistant["knowhowCardIds"] == ["KH-SYN-001"]
     assert "knowhowCardIds" not in user
+
+
+def test_normal_search_query_gets_the_formal_model_name_for_an_alias(rag_app, monkeypatch):
+    """用語の同義語展開（2026-11-13 itai 決定）: 「リンクス」だけなら検索語に AXIEZ-LINKs を足す。"""
+    _configure_successful_pipeline(rag_app, monkeypatch)
+    queries = []
+    monkeypatch.setattr(rag_app, "retrieve_for_normal_query",
+                        lambda q, *_a, **_k: queries.append(q) or {"retrievalResults": []})
+    rag_app.handle_rag_request(_event({"query": "リンクスの防火区画貫通部措置の処理方法は？"}), None, 0)
+    assert queries and queries[0].endswith(" AXIEZ-LINKs") and queries[0].startswith("リンクスの防火区画")
+    queries.clear()
+    rag_app.handle_rag_request(_event({"query": "AXIEZ-LINKs の防火区画"}), None, 0)
+    assert queries[0] == "AXIEZ-LINKs の防火区画"
 
 
 def test_knowhow_only_saves_the_client_request_id_on_the_answer_row(rag_app, monkeypatch):

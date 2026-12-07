@@ -447,8 +447,11 @@ def log_hint(alarm: str, at_iso: str) -> dict:
     """
     name = alarm.split('-', 1)[1] if '-' in alarm else alarm   # P1-xxx → xxx
     env = LOG_GROUP_ENV
-    if name.startswith('rag-stream-'):
-        # ストリーミングの回答は別の関数（rag-stream-<env>）のログ。保存クエリは無い
+    if name.startswith('rag-stream-duration-p90'):
+        # 通常モードのストリームの時間のアラーム。数えた行（rag_request の latencyMs、mode=normal）を遅い順に出す
+        group, query = f'/aws/lambda/rag-stream-{env}', f'EleKnowledge/{env}/rag-stream-latency'
+    elif name.startswith('rag-stream-'):
+        # ストリーミングの回答は別の関数（rag-stream-<env>）のログ。ほかのアラームに保存クエリは無い
         group, query = f'/aws/lambda/rag-stream-{env}', None
     elif name.startswith('rag-api-4xx') or name.startswith('chat-api-4xx') or name.startswith('auth-api-4xx'):
         api = name.split('-api')[0]

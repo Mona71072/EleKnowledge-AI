@@ -334,7 +334,7 @@ function chatPage({ flag = 'true', snapshot, storage = {} }) {
       },
     },
     'next/link': Link,
-    '@/lib/auth-helpers': { getIdToken: async () => 'test-token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'test-token', getUserInfo: async () => null },
     '@/lib/chat-session-link.mjs': { buildChatSessionHref: () => '/chat' },
     '@/lib/knowledge-senpai-chat.mjs': {
       createSenpaiChat: (options) => {
@@ -838,7 +838,7 @@ test('field report reactions are a compact segmented control with radio semantic
   let calls = 0;
   const { SenpaiFieldReportForm } = loadTsx('../src/components/knowledge/SenpaiFieldReportForm.tsx', {
     react: { ...React, useCallback: (fn) => fn, useState(initial) { calls += 1; return [calls === 1 ? true : typeof initial === 'function' ? initial() : initial, () => {}]; } },
-    '@/lib/auth-helpers': { getIdToken: async () => 'token' },
+    '@/lib/auth-helpers': { getIdToken: async () => 'token', getUserInfo: async () => null },
   });
   const turn = {
     id: 1, senpaiTurnId: '20000000-0000-4000-8000-000000000001', query: 'q', normal: laneStub, law: laneStub,

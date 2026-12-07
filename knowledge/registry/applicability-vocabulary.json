@@ -37,14 +37,34 @@
             "駅舎エレ"
           ],
           "extra_card_aliases": [
-            "アクシーズ"
+            "アクシーズ",
+            "KE-PF",
+            "KE-RF",
+            "KE-RFS",
+            "KE-BF",
+            "KE-WF",
+            "KE-HF",
+            "KE-SA",
+            "KE-SAT",
+            "KM-SA",
+            "KM-SAT"
           ]
         },
         "question_aliases": [
           "axiez",
-          "アクシーズ"
+          "アクシーズ",
+          "ke-pf",
+          "ke-rf",
+          "ke-rfs",
+          "ke-bf",
+          "ke-wf",
+          "ke-hf",
+          "ke-sa",
+          "ke-sat",
+          "km-sa",
+          "km-sat"
         ],
-        "note": "AXIEZ-LINKs とは別製品（制御方式・巻上機の位置が異なる）。駅舎用（KE-SA 等）は UI では AXIEZ に含める。",
+        "note": "AXIEZ-LINKs とは別製品（制御方式・巻上機の位置が異なる）。駅舎用（KE-SA 等）は UI では AXIEZ に含める。 機種略称（KE-PF・KE-RF・KE-RFS・KE-BF・KE-WF・KE-HF・KE-SA・KE-SAT・KM-SA・KM-SAT）を別名に追加（2026-11-13 itai 決定。分類表の関連と実 KB のメタデータで確認。メタデータに無く本文だけに出る資料は含めない）。",
         "relations": [
           {
             "type": "related",
@@ -128,7 +148,8 @@
           "extra_card_aliases": [
             "LINKs",
             "アクシーズリンクス",
-            "リンクス"
+            "リンクス",
+            "KE-LG"
           ]
         },
         "question_aliases": [
@@ -136,9 +157,10 @@
           "axiez links",
           "アクシーズリンクス",
           "links",
-          "リンクス"
+          "リンクス",
+          "ke-lg"
         ],
-        "note": "制御方式は Lists・Vault 上 VFGLF と書かれることが多い。",
+        "note": "制御方式は Lists・Vault 上 VFGLF と書かれることが多い。 機種略称 KE-LG を別名に追加（2026-11-20 itai 決定「KE-LG は AXIEZ-LINKs のこと」。分類表に KE-LG の関連は無い。共有 KB の目録では KE-LG の印が付く資料の機種は AXIEZ-LINKs 157・AXIEZ 73・NEXIEZ-MRL Version 2 44・ほか 4 と混在しており、KE-LG と書いた質問ではAXIEZ-LINKs 以外の 121 件が絞り込みの外になる。決定記録は docs/features/development/knowledge-markdown-retrieval.md）。",
         "relations": [
           {
             "type": "related",
@@ -169,14 +191,26 @@
             "特注機械室レスエレベーター"
           ],
           "extra_card_aliases": [
-            "ネクスキューブ"
+            "ネクスキューブ",
+            "KM-LD",
+            "CM-LB",
+            "CM-MA",
+            "ME-CH",
+            "ME-CM",
+            "ME-BL"
           ]
         },
         "question_aliases": [
           "nexcube",
-          "ネクスキューブ"
+          "ネクスキューブ",
+          "km-ld",
+          "cm-lb",
+          "cm-ma",
+          "me-ch",
+          "me-cm",
+          "me-bl"
         ],
-        "note": "NEXWAY は NEXCUBE の海外呼称（2026-10-20）。カードでは NEXCUBE を使う。",
+        "note": "NEXWAY は NEXCUBE の海外呼称（2026-10-20）。カードでは NEXCUBE を使う。 機種略称（KM-LD・CM-LB・CM-MA・ME-CH・ME-CM・ME-BL）を別名に追加（2026-11-13 itai 決定。分類表の関連と実 KB のメタデータで確認。メタデータに無く本文だけに出る資料は含めない）。",
         "relations": [
           {
             "type": "related",
@@ -331,15 +365,23 @@
             "エスカレーター"
           ],
           "extra_card_aliases": [
-            "escalator"
+            "escalator",
+            "S1UJ1",
+            "S6UJ1",
+            "ZJ2",
+            "ZJ2S"
           ]
         },
         "question_aliases": [
           "エスカレーター",
           "escalator",
-          "エスカ"
+          "エスカ",
+          "s1uj1",
+          "s6uj1",
+          "zj2",
+          "zj2s"
         ],
-        "note": "エスカのカードはエレの制御方式（VF で始まるもの）の軸に載せない。エスカの制御方式は SV で始まる（例: SVFC）。",
+        "note": "エスカのカードはエレの制御方式（VF で始まるもの）の軸に載せない。エスカの制御方式は SV で始まる（例: SVFC）。 機種略称（S1UJ1・S6UJ1・ZJ2・ZJ2S）を別名に追加（2026-11-13 itai 決定。分類表の関連と実 KB のメタデータで確認。メタデータに無く本文だけに出る資料は含めない）。",
         "relations": [
           {
             "type": "related",

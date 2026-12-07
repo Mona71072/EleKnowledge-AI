@@ -60,6 +60,8 @@ function setup() {
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
     // ストリーミング（useRagStream）は既定オフ。この検査は同期の経路を見る
     streamingAllowedFor: () => false, runStream: async () => 'fallback', detachStream() {},
+    // じっくり調べるは管理者だけ。既定は管理者として検査する
+    isResearchAllowedNow: async () => true,
     // 29 秒の上限で切れた時の読み直し（useRagStream）。既定は「504 ではない」
     recoverTimedOut: () => false,
     // 読み直し中（useRagStream の recovering）は送らせない。既定は読み直していない
@@ -127,6 +129,23 @@ for (const name of ['handleSendMessage', 'fetchSessions', 'fetchSessionMessages'
     }
   });
 }
+
+test('管理者でない利用者の画面は、じっくり調べるの API を呼ばず、選択肢も出さない', async () => {
+  const { context, events } = setup();
+  context.isResearchAllowedNow = async () => false;
+  context.axios = {
+    isAxiosError: axios.isAxiosError,
+    get: async () => { events.requests += 1; return { data: { job: null } }; },
+  };
+  await compile(findVariable('resumeResearchJob'), context)('synthetic-session');
+  assert.equal(events.requests, 0);
+  assert.deepEqual(events.redirects, []);
+  // 選択肢・残り回数の取得・送信の分岐は、すべて researchModeAvailable（管理者の判定つき）で決まる
+  assert.equal(findVariable('researchModeAvailable'), 'useResearchAllowed() && !isLawMode');
+  assert.ok(source.includes('if (userId && researchModeAvailable) void refreshQuota();'));
+  // URL の ?research=1 も、管理者と確かめてから「じっくり調べる」を選ぶ
+  assert.ok(source.includes("void isResearchAllowedNow().then((allowed) => { if (allowed) setAnswerMode('research'); });"));
+});
 
 test('29 秒の上限で切れた質問（504）は、エラーにせず読み直しに回す。じっくり調べるとほかの失敗は従来どおり', async () => {
   for (const [answerMode, status, recovers, expectError] of [

@@ -11,3 +11,6 @@ export declare function toggleResearchSource(
   available: ResearchSource[],
 ): ResearchSource[];
 export declare function listedSourceDocuments<T extends { round?: string }>(documents: T[] | undefined): T[];
+export type ResearchModeSetting = 'off' | 'beta' | 'on';
+export declare function researchModeSetting(value: unknown): ResearchModeSetting;
+export declare function canUseResearch(setting: ResearchModeSetting, isAdmin: boolean): boolean;

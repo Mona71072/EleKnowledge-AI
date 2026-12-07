@@ -74,6 +74,14 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 - チャット画面の参考資料の行（`SourceDocumentList`）は、`referenceCoverage` が `full` なら「全文を参照」、`partial` なら「一部を参照」と施行日の横に出し、一部のときは e-Gov で全文を確かめるよう補足（title）を添える。値が無い・それ以外の値・法令でない資料には何も出さず、`referenceCoverageReason` は画面に出さない。ストリームの `sources`・同期の応答・履歴は同じ `sourceDocuments` から同じ行を描く（2026-12-03。`frontend/tests/law-source-coverage.test.mjs` で照合。実画面は未確認）。
 - 施行日前後の版選択、対象外質問の案内、適用判断の品質はコード照合だけで確認済みにせず、受入確認で検証する。
 
+### API の引用による出典（既定オフ）
+
+> 最終検証: 2026-12-01 — 単体テスト（tests/unit/test_law_api_citations.py）と、検索トレースの保存経路のコード照合（app.py `_trace_reference_text`・retrieval_trace.py `model_input_text`）で確認。実モデル・配備・実画面は未確認。
+
+- RAG 関数の `LAW_GENERATION_CITATIONS=on` のときだけ、法令モードの回答の `content` に「（法令名 条文）」の出典表記が付き、応答に `references`（`documentName`・`sourceUri`（e-Gov URL）・`citedCount`。`pageNumber` は無い）が付く。chatlogs にも同じ値を保存する。`sourceDocuments` は変わらない。
+- 引用された原文（cited_text）は応答・保存・ログに入れない。検索トレース（`retrievalTrace.candidates[].text`）は、この変更の前から、モデルに渡した参照本文の先頭 1,200 字を保存している（この変更では変えていない）。
+- オフ、または新しい経路が失敗して従来の経路でやり直したときは `references` が付かない。設計は[法令RAG設計 §8.8](../features/development/legal-rag-design.md#88-条文の出典を-api-の引用で付ける既定オフ)を参照する。
+
 ## POST /rag/query/stream（法令モード）
 
 > 最終検証: 2026-12-03 — `feature/法令チャットのストリーミング`（#250 の `979a2d32` の上）のコードと単体テスト（`tests/unit/test_rag_stream.py`・`frontend/tests/rag-stream.test.mjs`）で照合。AWS への配備・実モデル・実画面での確認はしていない。設計は `docs/design-2026-11-20-rag-streaming.md` の 10 章（案。共同確認の PR #276 で足す。設計書そのものは #245 で入る）。
