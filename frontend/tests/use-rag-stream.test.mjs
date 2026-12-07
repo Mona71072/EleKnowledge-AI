@@ -196,6 +196,8 @@ test('法令モード: 途切れた・受付未確認の読み直しは、送っ
       get: async () => answerFor(id),
       readRagStream: async ({ onEvent }) => {
         streamCalls += 1;
+        // 受付未確認は、応答が返る前に通信が失敗した場合。イベントは 1 つも届かない
+        if (outcome === 'unconfirmed') return { outcome };
         onEvent({ event: 'stage', data: { key: 'search', state: 'start' } });
         await settle(3); // 描画の 1 コマを待つ
         searchingLabel = loaded.messages().at(-1).stream?.label;
@@ -204,8 +206,8 @@ test('法令モード: 途切れた・受付未確認の読み直しは、送っ
     });
     const { hook, calls } = loaded;
     assert.equal(await hook.runStream({ clientRequestId: id, mode: 'law' }, 'synthetic-token', 'u1'), 'handled', outcome);
-    // 進み具合の 1 行は法令の文言（設計 10.4 L5）
-    assert.equal(searchingLabel, '法令を探しています', outcome);
+    // 進み具合の 1 行は法令の文言（設計 10.4 L5）。検索を始めた所まで届いた時だけ見る
+    if (outcome === 'interrupted') assert.equal(searchingLabel, '法令を探しています');
     // 履歴の GET も、画面に出すための読み込み直しも mode=law（通常モードの履歴を読まない）
     assert.ok(calls.configs.length >= 1, outcome);
     assert.deepEqual(calls.configs.map((config) => config.params.mode), calls.configs.map(() => 'law'), outcome);
@@ -230,6 +232,7 @@ test('法令モード: 新しい会話で受付まで届いて途切れたら、
   assert.deepEqual(calls.sessionModes, calls.sessionModes.map(() => 'law'));
   assert.ok(calls.get.every((url) => url.includes('/chat/sessions/session-new/messages')));
   assert.deepEqual(calls.configs.map((config) => config.params.mode), calls.configs.map(() => 'law'));
+  assert.deepEqual(calls.reloads, ['session-new']); // 画面に出すための読み込み直しも、受付で分かった会話
   assert.deepEqual(calls.reloadModes, ['law']);
 });
 
