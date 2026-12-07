@@ -17,7 +17,10 @@ OUT = ROOT / "knowledge" / "registry" / "kb-ref-resolution.jsonl"
 REPORT = ROOT / "knowledge" / "validation" / "kb-ref-status-wave1-2.md"
 
 CATALOG_MD = "docs/kb-metadata-catalog-2026-08-26.md"
-VERSION_SUFFIX = re.compile(r"(?:-(?P<edition>[JBE])(?:-[A-Z])?|-(?P<unknown>_)|_(?P<under>B))$", re.I)
+VERSION_SUFFIX = re.compile(r"-(?P<edition>[JBE])(?:-[A-Z])?|-(?P<unknown>_)|_(?P<under>B)", re.I)
+# 業務番号が版記号（-J・-B・-E）で終わる場合、その後ろの 1 文字（例: C-18-D60.1-J → -G）も版記号とみなす
+SINGLE_LETTER_VERSION = re.compile(r"-[A-Z]", re.I)
+EDITION_TAIL = re.compile(r"-[JBE]$", re.I)
 EDITION_PRIORITY = {"J": 0, "B": 1, "E": 2}
 
 
@@ -104,14 +107,15 @@ def _entry_values(entry):
     raise ValueError("each KB entry must have a filename")
 
 
-def _edition_priority(match):
-    edition = match.group("edition")
-    if edition:
-        return EDITION_PRIORITY[edition.upper()]
-    under = match.group("under")
-    if under and under.upper() in EDITION_PRIORITY:
-        return EDITION_PRIORITY[under.upper()]
-    return 3
+def _version_priority(variant: str, remainder: str) -> int | None:
+    """業務番号の後ろが版記号だけなら優先順位を返す（前方一致の別資料・追補なら None）。"""
+    match = VERSION_SUFFIX.fullmatch(remainder)
+    if match:
+        edition = match.group("edition") or (match.group("under") or "")
+        return EDITION_PRIORITY.get(edition.upper(), 3)
+    if SINGLE_LETTER_VERSION.fullmatch(remainder) and EDITION_TAIL.search(variant):
+        return 3
+    return None
 
 
 def resolve_one(ref: str, entries: list[IndexEntry], *, resolved_at: str | None = None,
@@ -163,9 +167,9 @@ def resolve_one(ref: str, entries: list[IndexEntry], *, resolved_at: str | None 
             candidate_stem = normalize_ref(row[1])
             if not candidate_stem.startswith(variant):
                 continue
-            match = VERSION_SUFFIX.search(candidate_stem)
-            if match and candidate_stem[:match.start()] == variant:
-                version_hits.append((_edition_priority(match), row))
+            priority = _version_priority(variant, candidate_stem[len(variant):])
+            if priority is not None:
+                version_hits.append((priority, row))
             else:
                 prefix_hits.append(row)
     if version_hits:
@@ -247,7 +251,8 @@ def fetch_s3_kb_filenames(s3_client, *, bucket: str, prefix: str, fetched_at: st
         raise
     except Exception as exc:
         raise IncompleteKbListingError("KB filename listing is incomplete") from exc
-    return {"filenames": sorted(set(filenames)), "count": len(set(filenames)), "prefix": prefix,
+    # 同じ filename でも別の key（別の文書）は別の候補として残し、照合で一意と誤判定しない
+    return {"filenames": sorted(filenames), "count": len(filenames), "prefix": prefix,
             "fetched_at": fetched_at, "complete": True, "source_type": "live_s3"}
 
 

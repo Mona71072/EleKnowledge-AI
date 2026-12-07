@@ -150,3 +150,36 @@ def test_publication_validator_rejects_non_string_not_in_catalog_filename():
                 "kb_verify_status": "not_in_catalog",
                 "kb_filename": filename,
             }])
+
+
+def test_versioned_ref_with_edition_letter_resolves_to_single_version_file():
+    result = mod.resolve_one("C-18-D60.1-J", ["C-18-D60.1-J-G.pdf"], resolved_at="2026-11-16")
+    assert result["kb_verify_status"] == "catalog_matched"
+    assert result["kb_filename"] == "C-18-D60.1-J-G.pdf"
+    assert result["match_kind"] == "version_suffix"
+
+
+def test_versioned_ref_rejects_non_version_suffix_after_edition_letter():
+    result = mod.resolve_one("C-8-S438.1-J", ["C-8-S438.1-J-K20.pdf"])
+    assert result["kb_verify_status"] == "catalog_ambiguous"
+    assert result["kb_filename"] is None
+
+
+def test_s3_listing_keeps_same_filename_from_different_keys_as_ambiguous():
+    import io
+    import json
+
+    class FakeS3:
+        def list_objects_v2(self, **kwargs):
+            return {"Contents": [{"Key": "ds/a/X.metadata.json"}, {"Key": "ds/b/X.metadata.json"}], "IsTruncated": False}
+
+        def get_object(self, **kwargs):
+            body = json.dumps({"metadataAttributes": {"filename": "X.pdf"}}).encode()
+            return {"Body": io.BytesIO(body)}
+
+    result = mod.fetch_s3_kb_filenames(FakeS3(), bucket="synthetic", prefix="ds/", fetched_at="2026-11-16T00:00:00Z")
+    assert result["count"] == 2
+    assert result["filenames"] == ["X.pdf", "X.pdf"]
+    resolved = mod.resolve_one("X", result["filenames"], resolved_at="2026-11-16")
+    assert resolved["kb_verify_status"] == "catalog_ambiguous"
+    assert resolved["kb_filename"] is None
