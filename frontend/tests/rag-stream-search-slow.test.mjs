@@ -146,3 +146,42 @@ test('同期へ切り替える時（対象の外・経路が無い）は、ス�
     assert.equal(s.timers.size, 0);
   }
 });
+
+test('検索が 5 秒より前に終わったら、回答を作り始める前の待ちで 5 秒を超えても案内は出さない（該当なし）', async () => {
+  const s = mountStream();
+  await Promise.resolve();
+  s.send('stage', { key: 'accepted', sessionId: 's1' });
+  s.send('stage', { key: 'search', state: 'start' });
+  assert.equal(s.timers.size, 1);
+  s.send('stage', { key: 'search', state: 'done', count: 0 }); // 4 秒で検索が終わった。該当なしは answer start が来ない
+  assert.equal(s.timers.size, 0, '検索が終わったら数えるのをやめる');
+  s.fire(); // 5 秒の時点（履歴の保存中）
+  assert.equal(s.label(), '資料を探しています');
+  s.send('done', { content: '見つかりませんでした', sessionId: 's1' });
+  s.finish('done');
+  assert.equal(await s.running, 'handled');
+  assert.equal(s.label(), '');
+});
+
+test('案内が出た後に検索が終わったら、回答を作り始める前でも案内は消える', async () => {
+  const s = mountStream();
+  await Promise.resolve();
+  s.send('stage', { key: 'search', state: 'start' });
+  s.fire();
+  assert.equal(s.label(), SLOW_LABEL);
+  s.send('stage', { key: 'search', state: 'done', count: 3 });
+  assert.equal(s.label(), '資料を探しています');
+  s.finish('aborted');
+  await s.running;
+});
+
+test('検索が終わった後は、markSearchSlow は状態を変えない', () => {
+  const searching = streamLib.reduceStreamEvent(
+    streamLib.initialStreamState(), { event: 'stage', data: { key: 'search', state: 'start' } });
+  const done = streamLib.reduceStreamEvent(
+    streamLib.markSearchSlow(searching), { event: 'stage', data: { key: 'search', state: 'done', count: 0 } });
+  assert.equal(done.phase, 'searching');
+  assert.equal(done.searchSlow, false);
+  assert.equal(streamLib.markSearchSlow(done), done);
+  assert.equal(streamLib.streamStatusLabel(done), '資料を探しています');
+});

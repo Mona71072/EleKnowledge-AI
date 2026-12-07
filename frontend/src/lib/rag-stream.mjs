@@ -69,6 +69,7 @@ export function initialStreamState() {
   return {
     phase: 'waiting',
     searchSlow: false,
+    searchDone: false,
     sessionId: null,
     modelFromQuestion: null,
     sourceCount: null,
@@ -97,7 +98,14 @@ export function reduceStreamEvent(state, event) {
       }
       if (data.key === 'search' && data.state === 'start') return { ...state, phase: 'searching' };
       if (data.key === 'search' && data.state === 'done') {
-        return { ...state, sourceCount: typeof data.count === 'number' ? data.count : state.sourceCount };
+        // 検索は終わった。画面の段階は、回答を作り始めるまで「資料を探しています」のままだが、
+        // 待ちの案内（検索が遅いことの説明）はここで外し、この後は足さない（該当なしの時は answer start が来ない）
+        return {
+          ...state,
+          searchSlow: false,
+          searchDone: true,
+          sourceCount: typeof data.count === 'number' ? data.count : state.sourceCount,
+        };
       }
       if (data.key === 'answer' && data.state === 'start') return { ...state, phase: 'answering' };
       return state;
@@ -143,9 +151,13 @@ export function markUnconfirmed(state) {
   return isFinished(state) ? state : { ...state, phase: 'unconfirmed' };
 }
 
-/** 検索の段階が長くなった（STREAM_SEARCH_SLOW_AFTER_MS を超えた）。検索の段階でなければ何もしない。 */
+/**
+ * 検索の段階が長くなった（STREAM_SEARCH_SLOW_AFTER_MS を超えた）。検索の段階でなければ何もしない。
+ * 検索が終わった後（search done を受け取った後）も何もしない。回答を作り始めるまで phase は searching のままなので、
+ * phase だけで見ると、速く終わった検索の後の待ち（順位づけ・履歴の保存）で案内が出てしまう。
+ */
 export function markSearchSlow(state) {
-  return state?.phase === 'searching' ? { ...state, searchSlow: true } : state;
+  return state?.phase === 'searching' && !state.searchDone ? { ...state, searchSlow: true } : state;
 }
 
 /** 利用者が「止める」を押した。届いた分は残す。 */

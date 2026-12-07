@@ -259,6 +259,11 @@ export function useRagStream(options: RagStreamOptions) {
               render();
             }, STREAM_SEARCH_SLOW_AFTER_MS);
           }
+          // 検索が終わったら数えるのをやめる（回答を作り始める前の待ちや、該当なしの保存の間に案内を足さない）
+          if (searchSlowTimer && state.searchDone) {
+            clearTimeout(searchSlowTimer);
+            searchSlowTimer = null;
+          }
           if (event.event === 'context' && isCurrent()) options.onModelFromQuestion(event.data?.modelFromQuestion);
           // 届いた分は、描画の 1 コマごとにまとめて出す
           if (!frame) {

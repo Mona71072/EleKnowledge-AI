@@ -12,6 +12,8 @@ export interface StreamState {
   phase: StreamPhase;
   /** 検索の段階が長くなった（markSearchSlow） */
   searchSlow: boolean;
+  /** 検索が終わった（stage search done を受け取った）。この後は searchSlow を立てない */
+  searchDone: boolean;
   sessionId: string | null;
   modelFromQuestion: string | null;
   sourceCount: number | null;
