@@ -52,10 +52,24 @@ function parseBlock(block) {
  * @typedef {'waiting' | 'accepted' | 'searching' | 'answering' | 'done' | 'error' | 'interrupted' | 'stopped'} StreamPhase
  */
 
+/**
+ * 検索の段階がこの時間を超えたら、「資料を探しています」に待ちの案内を足す（ミリ秒）。
+ * 速い回の検索は 0.5〜4 秒、共有のナレッジベースが止まった後の最初の検索は 11.7〜20.6 秒
+ * （docs/decisions-2026-11-19-kb-nextgen-switch.md §4、2026-12-03 の dev 集計）。
+ * ストリーミングは検索の段階が画面で分かるので、同期の案内（lib/search-wait-notice.mjs）の
+ * 「10 分以上あいた後」の条件は付けない（PR #285 の問い 2 で itai Yes）。
+ */
+export const STREAM_SEARCH_SLOW_AFTER_MS = 5000;
+
+/** 検索が長いときに足す一文。 */
+const STREAM_SEARCH_SLOW_NOTE = 'しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります';
+
 /** 送った直後の状態。 */
 export function initialStreamState() {
   return {
     phase: 'waiting',
+    searchSlow: false,
+    searchDone: false,
     sessionId: null,
     modelFromQuestion: null,
     sourceCount: null,
@@ -84,7 +98,14 @@ export function reduceStreamEvent(state, event) {
       }
       if (data.key === 'search' && data.state === 'start') return { ...state, phase: 'searching' };
       if (data.key === 'search' && data.state === 'done') {
-        return { ...state, sourceCount: typeof data.count === 'number' ? data.count : state.sourceCount };
+        // 検索は終わった。画面の段階は、回答を作り始めるまで「資料を探しています」のままだが、
+        // 待ちの案内（検索が遅いことの説明）はここで外し、この後は足さない（該当なしの時は answer start が来ない）
+        return {
+          ...state,
+          searchSlow: false,
+          searchDone: true,
+          sourceCount: typeof data.count === 'number' ? data.count : state.sourceCount,
+        };
       }
       if (data.key === 'answer' && data.state === 'start') return { ...state, phase: 'answering' };
       return state;
@@ -128,6 +149,15 @@ export function markInterrupted(state) {
  */
 export function markUnconfirmed(state) {
   return isFinished(state) ? state : { ...state, phase: 'unconfirmed' };
+}
+
+/**
+ * 検索の段階が長くなった（STREAM_SEARCH_SLOW_AFTER_MS を超えた）。検索の段階でなければ何もしない。
+ * 検索が終わった後（search done を受け取った後）も何もしない。回答を作り始めるまで phase は searching のままなので、
+ * phase だけで見ると、速く終わった検索の後の待ち（順位づけ・履歴の保存）で案内が出てしまう。
+ */
+export function markSearchSlow(state) {
+  return state?.phase === 'searching' && !state.searchDone ? { ...state, searchSlow: true } : state;
 }
 
 /** 利用者が「止める」を押した。届いた分は残す。 */
@@ -350,7 +380,8 @@ export function streamStatusLabel(state, elapsedSeconds, mode = 'normal') {
     case 'accepted':
       return '質問を受け付けました';
     case 'searching':
-      return words.searching;
+      // 待ちの案内は、共有 KB（通常モード）の最初の検索が遅い実測に基づく。法令の検索には足さない
+      return state.searchSlow && mode !== 'law' ? `${words.searching}。${STREAM_SEARCH_SLOW_NOTE}` : words.searching;
     case 'answering':
       return typeof count === 'number' && count > 0 ? `${count} 件の${words.unit}から回答を作っています` : '回答を作っています';
     case 'done':

@@ -184,10 +184,13 @@ Claude や ChatGPT などで広く使われている型のうち、Ele-Knowledge
 
 ### 4.4 文言
 
+> 最終検証: 2026-12-07 — 「検索中（5 秒を超えた）」の行だけを、`frontend/src/lib/rag-stream.mjs`（`STREAM_SEARCH_SLOW_AFTER_MS`・`markSearchSlow`・`reduceStreamEvent` の `search done`・`streamStatusLabel`）、`frontend/src/hooks/useRagStream.ts`、単体テスト（`frontend/tests/rag-stream-search-slow.test.mjs`）と照合。実画面では未確認。ほかの行は照合していない
+
 | 場面 | 文言 |
 |---|---|
 | 受付 | 質問を受け付けました |
 | 検索中 | 資料を探しています |
+| 検索中（5 秒を超えた） | 資料を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります（2026-12-06 追加。共有 KB が止まった後の最初の検索が遅いため。同期の案内（PR #285）と違い、「10 分以上あいた後」の条件は付けない。PR #285 の問い 2 で itai Yes）。数えるのは検索の段階（`search start` から `search done` まで）だけで、検索が終われば、回答を作り始める前でも足した文は消える |
 | 生成中 | {n} 件の資料から回答を作っています |
 | 完了 | {n} 件の資料を確認・{s} 秒 |
 | 止めた | 表示を止めました。回答の続きは、この会話を開き直すと読めます |

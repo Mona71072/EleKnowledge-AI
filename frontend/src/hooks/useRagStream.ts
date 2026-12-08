@@ -4,9 +4,11 @@ import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import axios from 'axios';
 import type { ChatMode, Message } from '@/types/chat';
 import {
+  STREAM_SEARCH_SLOW_AFTER_MS,
   buildClientTimingBody, clientTimingEnabled, createClientTimingRecorder, sendClientTiming,
   type ClientTimingOutcome,
-  createViewTracker, initialStreamState, isGatewayTimeout, isStreamNotAllowed, isStreamRouteMissing, markInterrupted, markStopped,
+  createViewTracker, initialStreamState, isGatewayTimeout, isStreamNotAllowed, isStreamRouteMissing, markInterrupted,
+  markSearchSlow, markStopped,
   markTimedOut, markUnconfirmed,
   readRagStream, recoverSavedAnswer, reduceStreamEvent, refreshSessionsWhileWaiting, streamMessagePatch,
   type SessionLoadResult,
@@ -206,6 +208,7 @@ export function useRagStream(options: RagStreamOptions) {
     const clientRequestId = (payload as { clientRequestId?: unknown }).clientRequestId;
     let state = initialStreamState();
     let frame = 0;
+    let searchSlowTimer: ReturnType<typeof setTimeout> | null = null;
     abortRef.current = controller;
     runRef.current = localId;
     setStreamActive(true);
@@ -248,7 +251,22 @@ export function useRagStream(options: RagStreamOptions) {
         payload,
         signal: controller.signal,
         onEvent: (event) => {
+          const before = state.phase;
           state = reduceStreamEvent(state, event);
+          // 検索が始まったら時間を数え、長くなったら「資料を探しています」に待ちの案内を足す
+          if (before !== 'searching' && state.phase === 'searching' && !searchSlowTimer) {
+            searchSlowTimer = setTimeout(() => {
+              const next = markSearchSlow(state);
+              if (next === state) return;
+              state = next;
+              render();
+            }, STREAM_SEARCH_SLOW_AFTER_MS);
+          }
+          // 検索が終わったら数えるのをやめる（回答を作り始める前の待ちや、該当なしの保存の間に案内を足さない）
+          if (searchSlowTimer && state.searchDone) {
+            clearTimeout(searchSlowTimer);
+            searchSlowTimer = null;
+          }
           if (event.event === 'context' && isCurrent()) options.onModelFromQuestion(event.data?.modelFromQuestion);
           // 届いた分は、描画の 1 コマごとにまとめて出す
           if (!frame) {
@@ -350,6 +368,7 @@ export function useRagStream(options: RagStreamOptions) {
       if (!recovered) render(false);
       return 'handled';
     } finally {
+      if (searchSlowTimer) clearTimeout(searchSlowTimer);
       if (isCurrent()) {
         runRef.current = null;
         setStreamActive(false);

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createSseParser, initialStreamState, isFinished, markInterrupted, markStopped, markUnconfirmed,
-  readRagStream, reduceStreamEvent, streamNotice, streamStatusLabel,
+  STREAM_SEARCH_SLOW_AFTER_MS, createSseParser, initialStreamState, isFinished, markInterrupted, markSearchSlow,
+  markStopped, markUnconfirmed, readRagStream, reduceStreamEvent, streamNotice, streamStatusLabel,
 } from '../src/lib/rag-stream.mjs';
 
 // サーバー（lambda/rag/rag-function/stream_events.py の format_event）と同じ形
@@ -378,6 +378,8 @@ test('law flag accepts only the exact values (unset is off)', () => {
 test('law wording says laws and provisions instead of documents', () => {
   assert.equal(streamStatusLabel(initialStreamState(), undefined, 'law'), '質問を受け付けました');
   assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE.slice(0, 3)), undefined, 'law'), '法令を探しています');
+  // 検索が 5 秒を超えても、共有 KB 向けの待ちの案内（#297）は法令には足さない
+  assert.equal(streamStatusLabel(markSearchSlow(runAll(LAW_SEQUENCE.slice(0, 3))), undefined, 'law'), '法令を探しています');
   assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE.slice(0, 6)), undefined, 'law'), '3 件の条文から回答を作っています');
   assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE), 17.6, 'law'), '3 件の条文を確認・18 秒');
   assert.equal(streamStatusLabel(markStopped(runAll(LAW_SEQUENCE.slice(0, 7))), 5, 'law'), '3 件の条文を確認');
@@ -401,6 +403,32 @@ test('law message patch shows the provisions with coverage before the answer tex
   const done = streamMessagePatch(runAll(LAW_SEQUENCE), 18, false, 'law');
   assert.equal(done.content, '建築基準法施行令');
   assert.equal(done.stream.label, '3 件の条文を確認・18 秒');
+});
+
+test('検索の段階が長いときだけ、「資料を探しています」に待ちの案内を足す（#285 の問い 2）', () => {
+  assert.equal(STREAM_SEARCH_SLOW_AFTER_MS, 5000);
+  const searching = runAll(SEQUENCE.slice(0, 3));
+  assert.equal(searching.searchSlow, false);
+  const slow = markSearchSlow(searching);
+  assert.notEqual(slow, searching); // 元の状態は書き換えない
+  assert.equal(searching.searchSlow, false);
+  assert.equal(
+    streamStatusLabel(slow),
+    '資料を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります',
+  );
+  // 検索が終わって回答を作り始めたら、案内は消える
+  const answering = reduceStreamEvent(reduceStreamEvent(slow, { event: 'stage', data: { key: 'search', state: 'done', count: 3 } }),
+    { event: 'stage', data: { key: 'answer', state: 'start' } });
+  assert.equal(streamStatusLabel(answering), '3 件の資料から回答を作っています');
+});
+
+test('検索の段階でなければ、markSearchSlow は状態を変えない', () => {
+  const waiting = initialStreamState();
+  assert.equal(markSearchSlow(waiting), waiting);
+  const answering = runAll(SEQUENCE.slice(0, 6));
+  assert.equal(markSearchSlow(answering), answering);
+  const stopped = markStopped(runAll(SEQUENCE.slice(0, 3)));
+  assert.equal(markSearchSlow(stopped), stopped);
 });
 
 test('a sync answer cut by the 29 second gateway limit is not an error: it is read back, never resent', async () => {
