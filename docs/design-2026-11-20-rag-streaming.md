@@ -530,6 +530,8 @@ Claude や ChatGPT などで広く使われている型のうち、Ele-Knowledge
 
 ### 10.4 決めること（案）
 
+> 最終検証: 2026-12-08 — L5 の「検索が 5 秒を超えた時の待ちの案内」の文だけを、`frontend/src/lib/rag-stream.mjs`（`streamStatusLabel`・`markSearchSlow`）と単体テスト（`frontend/tests/rag-stream.test.mjs`・`frontend/tests/use-rag-stream.test.mjs`）で照合。実画面では未確認。ほかの行は照合していない（10 章の冒頭の印のまま）
+
 | # | 案 | 理由 | 影響 |
 |---|---|---|---|
 | L1 | **S8 の書き換え:** ストリーミングの対象を「通常チャットの通常モードと、法令チャット」にする。先輩チャット（`includeKnowhow`）は引き続き入口で断る（400）。 | 法令は生成が長く、29 秒の上限に最も近い（10.2）。処理の口は共通なので、足す差分は小さい | API: `mode: law` の 400 が無くなる（L2 の 403 に変わる）。画面: `ragMode === 'normal'` の条件に法令を足す |
