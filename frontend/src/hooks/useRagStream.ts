@@ -64,7 +64,8 @@ export interface RagStreamOptions {
 }
 
 /**
- * 通常モードの回答を、届いた順に出す（POST /rag/query/stream）。設計: docs/design-2026-11-20-rag-streaming.md。
+ * 通常モード・法令モードの回答を、届いた順に出す（POST /rag/query/stream）。
+ * 設計: docs/design-2026-11-20-rag-streaming.md（法令モードは 10 章）。
  *
  * - 回答は会話の一覧（messages）の 1 件として持ち、届くたびに中身を重ねる。資料の一覧が先に入り、本文がその上に伸びる
  * - 「止める」は表示を止めるだけ。途切れたときは届いた分を残し、履歴から読み直す
@@ -199,6 +200,8 @@ export function useRagStream(options: RagStreamOptions) {
     payload: object, token: string, userMessageId: string,
   ): Promise<'handled' | 'fallback' | 'rejected'> => {
     const { setMessages, currentSession } = options;
+    // 送ったときのモード。途中で画面のモードが変わっても、文言と読み直しはこのモードで行う
+    const mode = options.ragMode;
     const localId = `stream-${crypto.randomUUID()}`;
     const controller = new AbortController();
     const startedAt = performance.now();
@@ -230,7 +233,7 @@ export function useRagStream(options: RagStreamOptions) {
     };
     const render = (recovering = false) => {
       if (!isCurrent()) return;
-      const patch = streamMessagePatch(state, elapsed(), recovering);
+      const patch = streamMessagePatch(state, elapsed(), recovering, mode);
       setMessages((previous) => previous.map((m) => (m.clientKey === localId ? { ...m, ...patch } : m)));
       // 「画面に描かれた時点」は、描画の処理（setMessages）を呼んだ時刻で近似する（React の反映はその直後）
       timing?.markRendered(state);
@@ -238,7 +241,7 @@ export function useRagStream(options: RagStreamOptions) {
     const removePlaceholder = () => setMessages((previous) => previous.filter((m) => m.clientKey !== localId));
     setMessages((previous) => [...previous, {
       id: localId, clientKey: localId, role: 'assistant', timestamp: new Date().toISOString(),
-      ...streamMessagePatch(state, 0),
+      ...streamMessagePatch(state, 0, false, mode),
     }]);
     try {
       timing?.mark('httpStart'); // readRagStream は、最初の await より前に fetch を呼ぶ
@@ -286,12 +289,12 @@ export function useRagStream(options: RagStreamOptions) {
         options.setLoading(false);
         if (currentSession) {
           render(true);
-          const recovered = await recoverAnswer(currentSession, clientRequestId, localId, isCurrent);
+          const recovered = await recoverAnswer(currentSession, clientRequestId, localId, isCurrent, mode);
           if (!recovered) render(false);
         } else {
           // 新しい会話は ID が無いので読み直せない。届いていれば会話の一覧に出る（同期の 504 と同じく、一定の間確かめ直す）
           render(false);
-          void refreshSessionList(options.ragMode).catch(() => undefined);
+          void refreshSessionList(mode).catch(() => undefined);
         }
         return 'handled';
       }
@@ -322,7 +325,7 @@ export function useRagStream(options: RagStreamOptions) {
       }
       if (outcome.outcome === 'done') {
         const data = state.result || {};
-        const patch = streamMessagePatch(state, elapsed());
+        const patch = streamMessagePatch(state, elapsed(), false, mode);
         setMessages((previous) => previous.map((m) => {
           if (m.clientKey === localId) {
             return { ...m, ...patch, id: data.aiMessageId || localId, timestamp: data.timestamp || m.timestamp };
@@ -340,7 +343,7 @@ export function useRagStream(options: RagStreamOptions) {
         options.onAnswered?.(patch.responseType);
         if (!currentSession && data.sessionId) {
           options.setCurrentSession(data.sessionId);
-          await options.fetchSessions(options.ragMode);
+          await options.fetchSessions(mode);
         }
         return 'handled';
       }
@@ -348,7 +351,7 @@ export function useRagStream(options: RagStreamOptions) {
       const sessionId: string | null = state.sessionId || currentSession;
       if (!currentSession && state.sessionId) {
         options.setCurrentSession(state.sessionId);
-        void options.fetchSessions(options.ragMode);
+        void options.fetchSessions(mode);
       }
       if (outcome.outcome === 'aborted') {
         state = markStopped(state);
@@ -361,7 +364,7 @@ export function useRagStream(options: RagStreamOptions) {
       reportTiming('interrupted'); // 読み直しを始める前に送る（読み直しの結果は含めない）
       setStreamActive(false);
       options.setLoading(false);
-      const recovered = sessionId ? await recoverAnswer(sessionId, clientRequestId, localId, isCurrent) : false;
+      const recovered = sessionId ? await recoverAnswer(sessionId, clientRequestId, localId, isCurrent, mode) : false;
       if (!recovered) render(false);
       return 'handled';
     } finally {

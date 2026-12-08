@@ -169,7 +169,7 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       resumeResearchJob: async () => {},
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
-      streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
+      streamingAllowedFor: () => false, runStream: async () => 'fallback', detachStream() {},
       // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
       recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
     };
@@ -225,7 +225,7 @@ test('送信の前: 字数の上限を超えた質問は送らずに案内し、
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false,
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
-      streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
+      streamingAllowedFor: () => false, runStream: async () => 'fallback', detachStream() {},
       // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
       recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
     };
@@ -264,7 +264,7 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
       viewEpochRef,
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
-      streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
+      streamingAllowedFor: () => false, runStream: async () => 'fallback', detachStream() {},
       // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
       recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
     };
@@ -332,7 +332,7 @@ test('ストリーミングが受け付けられずに終わったら質問を�
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
       viewEpochRef, detachStream() {},
       // 届いた順に出す処理（#250）が有効で、応答を待つ間に会話を切り替えることがある
-      streamingAllowed: true, runStream: async () => { if (switched) viewEpochRef.current += 1; return result; },
+      streamingAllowedFor: () => true, runStream: async () => { if (switched) viewEpochRef.current += 1; return result; },
       recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
     };
@@ -365,7 +365,7 @@ test('29 秒の上限で切れて保存された回答を読み直す時は、�
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
       viewEpochRef: { current: 0 }, detachStream() {},
-      streamingAllowed: false, runStream: async () => 'fallback',
+      streamingAllowedFor: () => false, runStream: async () => 'fallback',
       // 読み直し（#255）: 504 の時に、保存された回答を履歴から読み直す処理が始まったかを返す
       recovering: false, issueRequestId: () => 'synthetic-request-id',
       recoverTimedOut: (status, requestId) => { asked.push([status, requestId]); return recovers; },

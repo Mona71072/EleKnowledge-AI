@@ -402,8 +402,8 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, [streamingMessages, streamingMessageId, messages]);
 
-  // 通常モードの回答を、届いた順に出すか（フラグと、対象が管理者だけのときは利用者のグループで決まる。既定はオフ）
-  const streamingAllowed = useStreamingAllowed();
+  // 回答を届いた順に出すか（モードごと。フラグと管理者かで決まり、既定はオフ。法令は NEXT_PUBLIC_RAG_STREAMING_LAW も要る）
+  const streamingAllowedFor = useStreamingAllowed();
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
   // recovering: 保存された回答を履歴から読み直している間。その間は同じ会話で次の質問を送らせない（#255）
   const {
@@ -651,7 +651,7 @@ export default function ChatPage() {
         clientRequestId: ragClientRequestId,
       };
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
-      if (streamingAllowed && ragMode === 'normal') {
+      if (streamingAllowedFor(ragMode)) {
         const streamed = await runStream(payload, token, userMessage.id);
         // 受け付けられずに終わった時は、同期の失敗と同じく質問を入力欄に戻す
         if (streamed === 'rejected' && viewEpochRef.current === viewEpoch) setInput((current) => current || input);

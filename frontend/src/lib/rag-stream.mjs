@@ -358,27 +358,39 @@ export function isFinished(state) {
 }
 
 /**
- * 進み具合の 1 行（設計 4.4 の文言）。
+ * 進み具合の文言のうち、モードで変わる語（設計 4.4・10.4 L5）。
+ * 法令チャットの画面は条文の一覧を出すので、「資料」ではなく「条文」と言う。ほかの文言は通常と同じ。
+ */
+const STATUS_WORDS = {
+  normal: { searching: '資料を探しています', unit: '資料' },
+  law: { searching: '法令を探しています', unit: '条文' },
+};
+
+/**
+ * 進み具合の 1 行（設計 4.4 の文言。法令モードは 10.4 L5）。
  * @param {ReturnType<typeof initialStreamState>} state
  * @param {number} [elapsedSeconds] 完了したときに添える秒数
+ * @param {'normal' | 'law'} [mode] チャットのモード（既定は通常）
  */
-export function streamStatusLabel(state, elapsedSeconds) {
+export function streamStatusLabel(state, elapsedSeconds, mode = 'normal') {
   const count = state?.sourceCount;
+  const words = STATUS_WORDS[mode] || STATUS_WORDS.normal;
   switch (state?.phase) {
     case 'waiting':
     case 'accepted':
       return '質問を受け付けました';
     case 'searching':
-      return state.searchSlow ? `資料を探しています。${STREAM_SEARCH_SLOW_NOTE}` : '資料を探しています';
+      // 待ちの案内は、共有 KB（通常モード）の最初の検索が遅い実測に基づく。法令の検索には足さない
+      return state.searchSlow && mode !== 'law' ? `${words.searching}。${STREAM_SEARCH_SLOW_NOTE}` : words.searching;
     case 'answering':
-      return typeof count === 'number' && count > 0 ? `${count} 件の資料から回答を作っています` : '回答を作っています';
+      return typeof count === 'number' && count > 0 ? `${count} 件の${words.unit}から回答を作っています` : '回答を作っています';
     case 'done':
     case 'interrupted':
     case 'stopped': {
       if (typeof count !== 'number' || count === 0) return ''; // 見つからない・聞き返しでは出さない
       const seconds = state.phase === 'done' && Number.isFinite(elapsedSeconds)
         ? `・${Math.max(1, Math.round(elapsedSeconds))} 秒` : '';
-      return `${count} 件の資料を確認${seconds}`;
+      return `${count} 件の${words.unit}を確認${seconds}`;
     }
     default:
       return '';
@@ -479,7 +491,8 @@ export async function readRagStream({ url, token, payload, signal, onEvent, fetc
 }
 
 /**
- * NEXT_PUBLIC_RAG_STREAMING の値から、画面でストリーミングを使う対象を決める（既定はオフ）。
+ * NEXT_PUBLIC_RAG_STREAMING（法令モードは NEXT_PUBLIC_RAG_STREAMING_LAW）の値から、
+ * 画面でストリーミングを使う対象を決める（既定はオフ）。
  * - 'on'    … 全員
  * - 'admin' … 管理者だけ（ほかの利用者は今までの同期の回答）
  * - それ以外 … オフ
@@ -499,20 +512,38 @@ export function canUseStreaming(audience, isAdmin) {
 }
 
 /**
+ * このモードの質問をストリーミングで送るか（設計 10.4 L1・L2）。
+ * - 通常モード … NEXT_PUBLIC_RAG_STREAMING の対象（audiences.normal）
+ * - 法令モード … それに加えて NEXT_PUBLIC_RAG_STREAMING_LAW の対象（audiences.law。未設定はオフ）
+ * - ほかのモード … 使わない
+ * サーバーも同じく「通常の対象」かつ「法令の対象」のときだけ法令のストリームを受ける。
+ * @param {string} mode
+ * @param {{ normal: 'all' | 'admin' | 'off', law: 'all' | 'admin' | 'off' }} audiences
+ * @param {boolean} isAdmin
+ */
+export function canStreamMode(mode, audiences, isAdmin) {
+  if (!canUseStreaming(audiences?.normal, isAdmin)) return false;
+  if (mode === 'normal') return true;
+  if (mode === 'law') return canUseStreaming(audiences?.law, isAdmin);
+  return false;
+}
+
+/**
  * 画面の回答 1 件（Message）に重ねる中身を、いまの状態から作る。
  * 資料の一覧は sources が届いた時点で入り、回答の本文はその上に伸びていく。
  * @param {ReturnType<typeof initialStreamState>} state
  * @param {number} [elapsedSeconds]
  * @param {boolean} [recovering] 途切れた後、履歴から読み直している間
+ * @param {'normal' | 'law'} [mode] チャットのモード（進み具合の文言だけが変わる）
  */
-export function streamMessagePatch(state, elapsedSeconds, recovering = false) {
+export function streamMessagePatch(state, elapsedSeconds, recovering = false, mode = 'normal') {
   const sources = state.sources || {};
   const result = state.result || {};
   const patch = {
     content: state.text,
     stream: {
       phase: state.phase,
-      label: streamStatusLabel(state, elapsedSeconds),
+      label: streamStatusLabel(state, elapsedSeconds, mode),
       notice: streamNotice(state, recovering),
     },
   };
