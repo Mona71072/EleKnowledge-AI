@@ -1018,10 +1018,14 @@ def test_amplify_turns_normal_mode_streaming_on_for_everyone():
     """通常モードのストリーミングは全員が対象（2026-12-09 itai 決定。サーバー側は RagStreamingAudience=all）。"""
     from pathlib import Path
 
+    import yaml
+
     text = (Path(__file__).resolve().parents[2] / 'amplify.yml').read_text(encoding='utf-8')
-    # 値は 1 か所だけ。コメントの中の例は数えない。画面は値の全体を比べるので、行の値の全体が "on" であること
-    lines = [line.strip() for line in text.splitlines() if line.strip().startswith('NEXT_PUBLIC_RAG_STREAMING:')]
-    assert lines == ['NEXT_PUBLIC_RAG_STREAMING: "on"']
+    # YAML として読んだ値の全体が文字列の on であること（画面は値の全体を比べる。引用符の無い on は真偽値になる）
+    assert yaml.safe_load(text)['env']['variables']['NEXT_PUBLIC_RAG_STREAMING'] == 'on'
+    # キーは 1 か所だけ（YAML は同じキーの後の値で黙って上書きする）
+    keys = [line for line in text.splitlines() if line.strip().startswith('NEXT_PUBLIC_RAG_STREAMING:')]
+    assert len(keys) == 1
 
 
 def test_amplify_keeps_law_streaming_off():
