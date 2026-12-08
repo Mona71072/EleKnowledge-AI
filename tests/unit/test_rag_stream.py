@@ -1010,6 +1010,8 @@ def test_monitoring_sync_only_detections_also_cover_the_stream_function():
     assert groups == ['HasRagStream',
                       ['/aws/lambda/${RagFunctionName}', '/aws/lambda/${RagStreamFunctionName}'],
                       ['/aws/lambda/${RagFunctionName}']]
+    # どちらの関数の行かが分かるよう、ロググループの列を出す
+    assert '@log' in resources['QueryRagErrors']['Properties']['QueryString']
 
     sync, stream = resources['RagThrottlesAlarm']['Properties'], resources['RagStreamThrottlesAlarm']['Properties']
     assert stream['Dimensions'] == [{'Name': 'FunctionName', 'Value': 'RagStreamFunctionName'}]

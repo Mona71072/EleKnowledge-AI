@@ -1344,8 +1344,9 @@ Resources:
         - HasRagStream
         - [!Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/${RagStreamFunctionName}']
         - [!Sub '/aws/lambda/${RagFunctionName}']
+      # @log で、どちらの関数の行かが分かる
       QueryString: |
-        fields @timestamp, @message
+        fields @timestamp, @log, @message
         | filter @message like /(?i)(error|exception|traceback)/
         | sort @timestamp desc
         | limit 100
