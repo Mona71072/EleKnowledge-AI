@@ -183,3 +183,86 @@ def test_s3_listing_keeps_same_filename_from_different_keys_as_ambiguous():
     resolved = mod.resolve_one("X", result["filenames"], resolved_at="2026-11-16")
     assert resolved["kb_verify_status"] == "catalog_ambiguous"
     assert resolved["kb_filename"] is None
+
+
+def test_edition_tail_variant_treats_any_trailing_letter_as_same_priority_in_both_orders():
+    for files in (["C-18-D60.1-J-G.pdf", "C-18-D60.1-J-B.pdf"], ["C-18-D60.1-J-B.pdf", "C-18-D60.1-J-G.pdf"]):
+        result = mod.resolve_one("C-18-D60.1-J", files, resolved_at="2026-11-16")
+        assert result["kb_verify_status"] == "catalog_ambiguous"
+        assert result["kb_filename"] is None
+        assert result["candidates"] == ["C-18-D60.1-J-B.pdf", "C-18-D60.1-J-G.pdf"]
+
+
+def test_edition_tail_variant_with_b_or_e_tail_also_ties_single_trailing_letters():
+    for ref, files in (
+        ("C-18-D60.1-B", ["C-18-D60.1-B-G.pdf", "C-18-D60.1-B-E.pdf"]),
+        ("C-18-D60.1-E", ["C-18-D60.1-E-G.pdf", "C-18-D60.1-E-J.pdf"]),
+    ):
+        result = mod.resolve_one(ref, files)
+        assert result["kb_verify_status"] == "catalog_ambiguous", ref
+        assert result["kb_filename"] is None
+
+
+def test_candidate_keys_stay_aligned_with_candidates_for_same_filename_at_different_keys():
+    entries = [
+        {"filename": "C-18.pdf", "s3_key": "folderB/C-18.metadata.json"},
+        {"filename": "C-18.pdf", "s3_key": "folderA/C-18.metadata.json"},
+    ]
+    result = mod.resolve_one("C-18", entries, resolved_at="2026-11-16")
+    assert result["kb_verify_status"] == "catalog_ambiguous"
+    assert result["candidates"] == ["C-18.pdf", "C-18.pdf"]
+    assert result["candidate_keys"] == ["folderA/C-18.metadata.json", "folderB/C-18.metadata.json"]
+
+
+def test_candidate_keys_are_absent_from_legacy_string_entries_as_none():
+    result = mod.resolve_one("TI-1", ["TI-1-J-A.pdf", "TI-1-J-B.pdf"])
+    assert result["candidates"] == ["TI-1-J-A.pdf", "TI-1-J-B.pdf"]
+    assert result["candidate_keys"] == [None, None]
+
+
+def test_prefix_candidates_keep_one_entry_per_filename_and_key():
+    entries = [
+        {"filename": "C-7-C3300.1700.pdf", "s3_key": "a/x.metadata.json"},
+        {"filename": "C-7-C3300.1700.pdf", "s3_key": "b/x.metadata.json"},
+        {"filename": "C-7-C3300.1700.pdf", "s3_key": "b/x.metadata.json"},
+    ]
+    result = mod.resolve_one("C-7-C3300.1", entries)
+    assert result["match_kind"] == "prefix"
+    assert result["candidates"] == ["C-7-C3300.1700.pdf", "C-7-C3300.1700.pdf"]
+    assert result["candidate_keys"] == ["a/x.metadata.json", "b/x.metadata.json"]
+
+
+def test_s3_listing_exposes_key_per_filename_for_candidate_keys():
+    import io
+    import json
+
+    class FakeS3:
+        def list_objects_v2(self, **kwargs):
+            return {"Contents": [{"Key": "ds/folderB/C-18.metadata.json"}, {"Key": "ds/folderA/C-18.metadata.json"}],
+                    "IsTruncated": False}
+
+        def get_object(self, **kwargs):
+            body = json.dumps({"metadataAttributes": {"filename": "C-18.pdf"}}).encode()
+            return {"Body": io.BytesIO(body)}
+
+    result = mod.fetch_s3_kb_filenames(FakeS3(), bucket="synthetic", prefix="ds/", fetched_at="2026-11-16T00:00:00Z")
+    assert result["filenames"] == ["C-18.pdf", "C-18.pdf"]
+    assert result["entries"] == [
+        {"filename": "C-18.pdf", "s3_key": "ds/folderA/C-18.metadata.json"},
+        {"filename": "C-18.pdf", "s3_key": "ds/folderB/C-18.metadata.json"},
+    ]
+    resolved = mod.resolve_one("C-18", result["entries"], resolved_at="2026-11-16")
+    assert resolved["candidate_keys"] == [e["s3_key"] for e in result["entries"]]
+
+
+def test_candidate_label_adds_key_only_when_file_name_is_shared():
+    shared = {"candidates": ["C-18.pdf", "C-18.pdf"],
+              "candidate_keys": ["folderA/C-18.pdf", "folderB/C-18.pdf"]}
+    assert mod.candidate_label(shared) == "候補: C-18.pdf（key: folderA/C-18.pdf）, C-18.pdf（key: folderB/C-18.pdf）"
+    unique = {"candidates": ["C-18.pdf", "C-19.pdf"], "candidate_keys": ["folderA/C-18.pdf", "folderB/C-19.pdf"]}
+    assert mod.candidate_label(unique) == "候補: C-18.pdf, C-19.pdf"
+    no_keys = {"candidates": ["C-18.pdf", "C-18.pdf"], "candidate_keys": [None, None]}
+    assert mod.candidate_label(no_keys) == "候補: C-18.pdf, C-18.pdf"
+    single = {"kb_filename": "C-18.pdf", "candidates": ["C-18.pdf"]}
+    assert mod.candidate_label(single) == "C-18.pdf"
+    assert mod.candidate_label({"candidates": []}) == "—"
