@@ -459,7 +459,7 @@ APIに返す法令出典の`sourceUri`と`lawCitation.sourceUrl`はe-Gov HTTPS U
 
 **失敗時:** 新しい経路が例外を出したとき、次の 2 つをどちらも満たせば、従来の経路でやり直す。(1) 新しい経路の経過が 8 秒（`CITATION_FALLBACK_MAX_ELAPSED_SECONDS`）以下。(2) 要求全体の期限（`RESPONSE_TIME_BUDGET_SECONDS`、既定 26 秒）と生成の期限（`GENERATION_DEADLINE_SECONDS`。設定している時）のうち早い方までの残りが 10 秒（`CITATION_FALLBACK_MIN_REMAINING_SECONDS`）以上。新しい経路が時間切れ（`GenerationTimeoutError`）で終わったときは、残りがあってもやり直さない（#277）。どちらかを満たさないときはやり直さず、従来の生成の失敗と同じエラー応答になる（やり直すと API Gateway の 29 秒を超えるため）。ログは例外の種類だけ。
 
-**対象外（従来の経路）:** 先輩チャット（ノウハウ候補あり）、出典になる法令の参照が無い回答、通常モード（`GENERATION_CITATIONS` で別に切り替える）、じっくり調査・見出し生成・言い換え。回答を届いた順に出す経路（`/rag/query/stream`）は、いまは通常モードだけを受け付ける。ストリーミングの対象の利用者が、法令の機能が有効な環境で法令モードを送ると 400 で断る（対象外の利用者・法令の機能が無効な環境は、その前に 403）。法令モードは同期の `POST /rag/query` を使う。通常モードのストリーミングでは、`GENERATION_CITATIONS` がオンでも従来の経路で流す。法令のストリーミングを入れた後も、最初の段では `LAW_GENERATION_CITATIONS` を見ず（`docs/design-2026-11-20-rag-streaming.md` の S8・L6）、引用つきで届いた順に出すのは L7 として別の実装の PR にする。
+**対象外（従来の経路）:** 先輩チャット（ノウハウ候補あり）、出典になる法令の参照が無い回答、通常モード（`GENERATION_CITATIONS` で別に切り替える）、じっくり調査・見出し生成・言い換え。回答を届いた順に出す経路（`/rag/query/stream`）は、法令モードも受け付ける（既定はオフ。対象の設定と断る順は `docs/api/legal-chat.md` の「POST /rag/query/stream（法令モード）」）。法令の対象に入らない利用者には 403 `StreamingNotAllowed` を返し、画面は同じ質問を同期の `POST /rag/query` で 1 回だけ送り直す（既定のオフでは、法令モードは今までどおり同期で返る）。通常モードのストリーミングでは、`GENERATION_CITATIONS` がオンでも従来の経路で流す。法令のストリーミングを入れた後も、最初の段では `LAW_GENERATION_CITATIONS` を見ず（`docs/design-2026-11-20-rag-streaming.md` の S8・L6）、引用つきで届いた順に出すのは L7 として別の実装の PR にする。
 
 **オンにする前の条件:**
 
