@@ -84,7 +84,7 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 
 ## POST /rag/query/stream（法令モード）
 
-> 最終検証: 2026-12-03 — `feature/法令チャットのストリーミング`（#250 の `979a2d32` の上）のコードと単体テスト（`tests/unit/test_rag_stream.py`・`frontend/tests/rag-stream.test.mjs`）で照合。AWS への配備・実モデル・実画面での確認はしていない。設計は `docs/design-2026-11-20-rag-streaming.md` の 10 章（案。共同確認の PR #276 で足す。設計書そのものは #245 で入る）。
+> 最終検証: 2026-12-08 — 「進み具合の文言（画面）」の行だけを、`frontend/src/lib/rag-stream.mjs`（`streamStatusLabel`・`markSearchSlow`・`reduceStreamEvent` の `search done`）と単体テスト（`frontend/tests/rag-stream.test.mjs`・`frontend/tests/use-rag-stream.test.mjs`）で照合。実画面では未確認。ほかの行は 2026-12-03 の照合のまま: `feature/法令チャットのストリーミング`（#250 の `979a2d32` の上）のコードと単体テスト（`tests/unit/test_rag_stream.py`・`frontend/tests/rag-stream.test.mjs`）で照合。AWS への配備・実モデル・実画面での確認はしていない。設計は `docs/design-2026-11-20-rag-streaming.md` の 10 章（案。共同確認の PR #276 で足す。設計書そのものは #245 で入る）。
 
 回答を届いた順に返す経路（通常モードと共通。イベントの形・呼び出し側の決まりは、#245 で [RAG API](rag.md) に足す `POST /rag/query/stream` の節が正本）を、法令モード（`mode: law`）でも使えるようにしたもの。**既定はオフ**で、オフの間は法令の質問を今までどおり `POST /rag/query` で返す。ここには法令で違う点だけを書く。
 
@@ -135,7 +135,7 @@ URLとCognito認証は既存RAG APIを使用する。userIdは検証済みJWTの
 - **聞き返し:** 法令モードでは起きない（同期と同じ）。
 - **API の引用（`LAW_GENERATION_CITATIONS`、#270）:** この経路では使わない（第 1 段。引用つきの送り方は設計 10.4 L7 で別に決める）。
 - **途中で切れた時:** 画面は会話の履歴を `GET /chat/sessions/{sessionId}/messages?mode=law` で読み直す。
-- **進み具合の文言（画面）:** 「法令を探しています」→「{n} 件の条文から回答を作っています」→「{n} 件の条文を確認・{s} 秒」。止めた・途切れたときの案内は通常と同じ。
+- **進み具合の文言（画面）:** 「法令を探しています」→「{n} 件の条文から回答を作っています」→「{n} 件の条文を確認・{s} 秒」。検索が 5 秒を超えたら、通常モードと同じ待ちの案内を足す（「法令を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります」）。案内は、検索が終わると消える。止めた・途切れたときの案内は通常と同じ。
 - **ログ:** 通常モードと同じ `rag_request` の 1 行（`streamed: true`・`firstEventMs`・`firstDeltaMs`）に `mode: law` が付く。対象の外で断った要求も `statusCode: 403` で 1 行出る。
 
 ## チャット履歴・評価・管理者の失敗一覧
