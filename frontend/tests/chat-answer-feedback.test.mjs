@@ -123,3 +123,23 @@ test('useAnswerFeedback: 会話が無い時・送信中の回答には送らな�
   await compile(findVariable('handleFeedback'), { ...busy.context, feedbackBusyIds: { a1: true } })('a1', 'good');
   assert.deepEqual(busy.state.puts, []);
 });
+
+test('useAnswerFeedback: 「補足を送る」は書きかけの補足を送り、空なら送らない。理由を選んだ時も補足を一緒に送る', async () => {
+  const run = async (name, pendingBadComment, ...args) => {
+    const { context, state } = feedbackContext({ put: async () => ({}) });
+    const handleFeedback = compile(findVariable('handleFeedback'), context);
+    await compile(findVariable(name), { ...context, handleFeedback, pendingBadComment })(...args);
+    return JSON.parse(JSON.stringify(state.puts));
+  };
+  assert.deepEqual(await run('handleBadCommentOnly', ' 旧版です ', 'a1'), [{
+    url: 'https://chat.invalid/chat/messages/a1/feedback',
+    body: { sessionId: 'synthetic-session', feedback: 'bad', comment: '旧版です' },
+    auth: 'Bearer synthetic-token',
+  }]);
+  assert.deepEqual(await run('handleBadCommentOnly', '   ', 'a1'), []);
+  assert.deepEqual((await run('handleBadReason', '旧版です', 'a1', 'wrong_doc'))[0].body, {
+    sessionId: 'synthetic-session', feedback: 'bad', reason: 'wrong_doc', comment: '旧版です',
+  });
+  // フックは、画面が使う状態と処理をすべて返す
+  assert.match(hookSource, /return \{\s*pendingBadMessageId, setPendingBadMessageId, pendingBadComment, setPendingBadComment, feedbackBusyIds,\s*handleFeedback, handleBadReason, handleBadCommentOnly, openBadReasonPanel,\s*\};/u);
+});

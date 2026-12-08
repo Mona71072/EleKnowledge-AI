@@ -37,12 +37,12 @@ import {
   type ResearchSource,
 } from '@/lib/research-sources.mjs';
 import { createJobPoller, type JobPoller, type ResearchJobStatus } from '@/lib/research-polling.mjs';
+import { useAnswerFeedback } from '@/hooks/useAnswerFeedback';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
 import { RESEARCH_MODE_SETTING, isResearchAllowedNow, useResearchAllowed } from '@/hooks/useResearchAllowed';
 import { useRagStream, type SessionLoadResult } from '@/hooks/useRagStream';
 import { useProductWish } from '@/hooks/useProductWish';
-import { useAnswerFeedback } from '@/hooks/useAnswerFeedback';
 
 interface ToastState {
   message: string;
