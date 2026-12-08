@@ -42,7 +42,9 @@ env:
     NEXT_PUBLIC_LAW_RAG_ENABLED: "true"
     # 通常モードの回答を届いた順に出す対象。admin = 管理者だけ・on = 全員・無し = オフ。
     # サーバー側（phase2 の RagStreamingAudience）と合わせる。経路が無い環境では、画面が同期の回答に戻る。
-    NEXT_PUBLIC_RAG_STREAMING: "admin"
+    # 2026-12-09 に全員へ広げた（サーバー側を all にしてから、ここを on にする。サーバーが admin のままでも、
+    # 対象の外の人は 403 を受けて同期の回答に戻る）。戻す時は、ここを admin にするか、サーバー側を admin にする。
+    NEXT_PUBLIC_RAG_STREAMING: "on"
     # 法令モードの回答を届いた順に出す対象（設計 10.4 L2）。off = オフ（未設定と同じ）・admin・on。
     # サーバー側（phase2 の RagStreamingLawAudience）と合わせる。設計の共同確認の合意の後に段階 1（admin）へ進める。
     # 順番（設計 10.7）: 法令のストリームに対応した Lambda を先に配備して確かめてから、ここを有効にする。

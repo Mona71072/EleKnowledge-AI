@@ -1014,13 +1014,15 @@ def test_stream_request_line_has_the_fields_the_log_metrics_read(rag_app, monkey
     assert line['mode'] == 'normal' and isinstance(line['latencyMs'], int)
 
 
-def test_amplify_turns_streaming_on_for_admins_only():
+def test_amplify_turns_normal_mode_streaming_on_for_everyone():
+    """通常モードのストリーミングは全員が対象（2026-12-09 itai 決定。サーバー側は RagStreamingAudience=all）。"""
+    import re
     from pathlib import Path
 
     text = (Path(__file__).resolve().parents[2] / 'amplify.yml').read_text(encoding='utf-8')
-    assert 'NEXT_PUBLIC_RAG_STREAMING: "admin"' in text
-    # 全員に開くのは、サーバー側（RagStreamingAudience=all）と合わせて決めてから
-    assert 'NEXT_PUBLIC_RAG_STREAMING: "on"' not in text
+    # 値は 1 か所だけ。コメントの中の例は数えない
+    values = re.findall(r'^\s*NEXT_PUBLIC_RAG_STREAMING:\s*"?([^"\s#]*)"?', text, flags=re.MULTILINE)
+    assert values == ['on']
 
 
 def test_amplify_keeps_law_streaming_off():
