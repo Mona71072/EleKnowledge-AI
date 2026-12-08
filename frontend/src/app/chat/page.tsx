@@ -422,6 +422,8 @@ export default function ChatPage() {
       }
     },
   });
+  const shownViewRef = useRef({ session: currentSession, idle: true }); // 開いている会話と、待つものが無いか（切り替えた後の回答に使う。#303 A）
+  useEffect(() => { shownViewRef.current = { session: currentSession, idle: !(loading || recovering || openingSession || streamActive || researchIsRunning) }; });
 
   // メッセージ自動スクロール（最適化）
   useEffect(() => {
@@ -589,15 +591,11 @@ export default function ChatPage() {
           clientRequestId: pendingResearchRequest?.clientRequestId,
           filters: effectiveFilters,
           sources: normalizeResearchSources(researchSources, availableResearchSources(researchQuota)),
-        }, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        });
+        }, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
         const data = response.data;
         if (viewEpochRef.current !== viewEpoch) { // 切り替えた後の受付は元の会話のもの。画面には出さず一覧だけ更新する
-          pendingResearchRequestRef.current = null;
+          // 送り直し用の ID は、この受付のものだけ消す（切り替え先で次に送った質問の ID は残す。#303 E）
+          if (pendingResearchRequestRef.current?.clientRequestId === pendingResearchRequest?.clientRequestId) pendingResearchRequestRef.current = null;
           if (data.quota) setResearchQuota(data.quota);
           void fetchSessions('normal');
           return;
@@ -657,17 +655,16 @@ export default function ChatPage() {
         if (streamed !== 'fallback') return;
       }
 
-      const response = await axios.post(`${API_URL}/rag/query`, payload, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
-      });
+      const response = await axios.post(`${API_URL}/rag/query`, payload, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
 
-      // 切り替えた後の回答は元の会話のもの（保存は済み）。切り替え先の画面には出さず、一覧だけ更新する
+      // 切り替えた後の回答は元の会話のもの（保存は済み）。切り替え先の画面には出さず、一覧だけ更新する。
+      // 元の会話に戻って、ほかに待つものが無い時だけ、保存済みの回答を読み込み直して出す（#303 A）
       if (viewEpochRef.current !== viewEpoch) {
         searchWait.recordAnswer(response.data.responseType);
         void fetchSessions(ragMode);
+        const answeredSession = response.data.sessionId || currentSession;
+        const backInAnsweredSession = () => shownViewRef.current.session === answeredSession && shownViewRef.current.idle;
+        if (answeredSession && backInAnsweredSession()) void fetchSessionMessages(answeredSession, ragMode, backInAnsweredSession);
         return;
       }
 
@@ -712,7 +709,8 @@ export default function ChatPage() {
       if (!currentSession && response.data.sessionId) {
         setCurrentSession(response.data.sessionId);
         await fetchSessions(ragMode);
-        await fetchSessionMessages(response.data.sessionId, ragMode);
+        // 一覧を待つ間に「新しいチャット」や別の会話へ移っていたら、この会話を開き直さない（#303 C）
+        if (viewEpochRef.current === viewEpoch) await fetchSessionMessages(response.data.sessionId, ragMode);
       }
     } catch (err: any) {
       if (handleAuthenticationError(err)) return;
@@ -724,7 +722,7 @@ export default function ChatPage() {
         data: err.response?.data,
         url: err.config?.url
       });
-      if (viewEpochRef.current !== viewEpoch) return; // 切り替えた後の失敗は元の会話のもの。切り替え先にエラーを出さない
+      if (viewEpochRef.current !== viewEpoch) { void fetchSessions(answerMode === 'research' ? 'normal' : ragMode); return; } // 切り替えた後の失敗は元の会話のもの。エラーは出さず一覧だけ更新する（29 秒で切れても回答は保存され得る。#303 B）
       const researchError = err.response?.data?.error;
       let recoveringAnswer = false;
       if (answerMode === 'research' && researchError === 'DailyLimitExceeded') {
@@ -753,6 +751,7 @@ export default function ChatPage() {
     detachStream();
     viewEpochRef.current += 1;
     setLoading(false); // 待っていた回答は前の会話のもの（表示を残さない）
+    sessionLoadRef.current += 1; setOpeningSession(false); // 開いている途中の会話は開かない。送信も止めたままにしない（#303 D）
     researchPollerRef.current?.stopAll();
     setResearchJob(null);
     setResearchRateLimited(false);

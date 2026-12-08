@@ -76,9 +76,14 @@ function room({ post, get = async () => ({ data: { messages: [], readOnly: false
     setResearchJob: setter('researchJob'), setResearchRateLimited() {}, setResearchQuota: setter('researchQuota'),
     setReadOnlySession() {}, setIsLoadingSessions() {},
     viewEpochRef, sessionLoadRef: { current: 0 }, openSessionRef: { current: 0 },
+    shownViewRef: { current: { session: null, idle: true } },
     openingSession: false, setOpeningSession: setter('openingSession'),
     fetchSessions: (mode) => { screen.sessionsFetched.push(mode); return Promise.resolve(); },
-    fetchSessionMessages: (id, mode) => { screen.sessionMessagesFetched.push(id); return Promise.resolve('ok'); },
+    fetchSessionMessages: (id, mode, stillWanted) => {
+      screen.sessionMessagesFetched.push(id);
+      if (stillWanted) screen.reloadStillWanted = stillWanted;
+      return Promise.resolve('ok');
+    },
     searchWait: { recordAnswer: (type) => screen.recorded.push(type) },
     pendingResearchRequestRef: { current: screen.pendingResearchRequest },
     researchPollerRef: { current: { start() {}, stopAll() {} } },
@@ -337,4 +342,123 @@ test('最初の調べる状態は、受付の応答から作り、進み具合�
     progress: { step: 0, totalSteps: 6, searchesDone: 0, searchesTotal: 0 },
   });
   assert.equal(initialResearchJob({ jobId: 'job-B' }).status, 'queued');
+});
+
+// --- #303 のレビュー（itai 2026-12-08）: A〜E ---
+
+test('A: 元の会話に戻って待っていたら、切り替えた後に届いた回答を、保存済みの履歴から読み込み直して出す', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView }) => {
+      switchView(); // B を開く
+      switchView(); // A を開き直す（履歴は回答の保存より前に返った）
+      context.shownViewRef.current = { session: 'session-A', idle: true };
+      return syncAnswer();
+    },
+  });
+  await context.handleSendMessageFn();
+  assert.deepEqual(screen.sessionMessagesFetched, ['session-A'], 'A を読み込み直して、保存済みの回答を出す');
+  assert.equal(typeof screen.reloadStillWanted, 'function', '利用者が開いた扱いにしない（読み込みの番号・loading に触らない）');
+  context.shownViewRef.current = { session: 'session-A', idle: false };
+  assert.equal(screen.reloadStillWanted(), false, '返る前に次の質問を送ったら、その画面を書き換えない');
+  assert.deepEqual(screen.sessionsFetched, ['normal']);
+  assert.equal(screen.loading, true, '切り替えた後なので、読み込み表示は今の画面に任せる');
+});
+
+test('A: 元の会話に戻っていても、次の質問を待っている間は読み込み直さない（その「考え中...」を消さない）', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView }) => {
+      switchView(); switchView();
+      context.shownViewRef.current = { session: 'session-A', idle: false };
+      return syncAnswer();
+    },
+  });
+  await context.handleSendMessageFn();
+  assert.deepEqual(screen.sessionMessagesFetched, []);
+});
+
+test('A: 別の会話（B）を開いたままなら、A を読み込み直さない', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView }) => {
+      switchView();
+      context.shownViewRef.current = { session: 'session-B', idle: true };
+      return syncAnswer();
+    },
+  });
+  await context.handleSendMessageFn();
+  assert.deepEqual(screen.sessionMessagesFetched, []);
+});
+
+test('B: 切り替えた後に 29 秒で切れたら、エラーは出さず、一覧を更新して新しい会話を出す', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView }) => { switchView(); throw httpError(504, { message: 'Endpoint request timed out' }); },
+  });
+  await context.handleSendMessageFn();
+  assert.equal(screen.error, '');
+  assert.deepEqual(screen.sessionsFetched, ['normal']);
+});
+
+test('B: じっくり調べるの送信が、切り替えた後に失敗しても、一覧は通常モードで更新する', async () => {
+  const { context, screen } = room({
+    post: async ({ switchView }) => { switchView(); throw httpError(500, {}); },
+  });
+  context.answerMode = 'research';
+  context.ragMode = 'law';
+  context.handleSendMessageFn = compile(handleSendMessage, context);
+  await context.handleSendMessageFn();
+  assert.deepEqual(screen.sessionsFetched, ['normal']);
+});
+
+test('C: 新しい会話の回答の後、一覧を待つ間に「新しいチャット」を押したら、前の会話を開き直さない', async () => {
+  const { context, screen } = room({ post: async () => syncAnswer() });
+  context.fetchSessions = (mode) => {
+    screen.sessionsFetched.push(mode);
+    context.handleNewSessionFn();
+    return Promise.resolve();
+  };
+  await context.handleSendMessageFn();
+  assert.deepEqual(screen.sessionMessagesFetched, [], '前の会話を開かない（新しいチャットで送った質問を消さない）');
+  assert.equal(screen.currentSession, null);
+});
+
+test('D: 会話を開いている途中に「新しいチャット」を押したら、送れるように戻し、後から返った履歴でその会話を開かない', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { context, screen } = room({ post: async () => syncAnswer(), get: gatedGet([gate]) });
+  const opening = context.fetchSessionMessagesFn('session-X', 'normal');
+  assert.equal(screen.openingSession, true);
+  context.handleNewSessionFn();
+  assert.equal(screen.openingSession, false, '新しいチャットでは、すぐ送れる');
+  release();
+  assert.equal(await opening, 'failed');
+  assert.equal(screen.currentSession, null, '後から返った履歴で会話Xを開かない');
+  assert.equal(screen.messages.length, 0);
+  assert.equal(screen.openingSession, false);
+});
+
+test('E: 切り替えた後に届いたじっくり調べるの受付は、切り替え先で次に送った質問の送り直し用の ID を消さない', async () => {
+  const next = { query: '会話Bの質問', sessionId: 'session-B', clientRequestId: 'next-request', userMessageId: 'u-next' };
+  const { context, screen } = room({
+    post: async ({ switchView }) => {
+      switchView();
+      context.pendingResearchRequestRef.current = next;
+      return researchResponse();
+    },
+  });
+  context.answerMode = 'research';
+  context.pendingResearchRequestRef.current = null;
+  context.handleSendMessageFn = compile(handleSendMessage, context);
+  await context.handleSendMessageFn();
+  assert.equal(context.pendingResearchRequestRef.current, next);
+  assert.deepEqual(screen.sessionsFetched, ['normal']);
+});
+
+test('E: 切り替えた後に届いたじっくり調べるの受付が自分の ID のままなら、送り直し用の ID を消す', async () => {
+  const { context } = room({
+    post: async ({ switchView }) => { switchView(); return researchResponse(); },
+  });
+  context.answerMode = 'research';
+  context.pendingResearchRequestRef.current = null;
+  context.handleSendMessageFn = compile(handleSendMessage, context);
+  await context.handleSendMessageFn();
+  assert.equal(context.pendingResearchRequestRef.current, null);
 });

@@ -263,6 +263,7 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
       viewEpochRef, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
+      fetchSessions: async () => {}, // 切り替えた後の失敗は、一覧だけ更新する（#303 B）
       chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong, effectiveChatFilters, initialResearchJob,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
       streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
