@@ -380,8 +380,8 @@ export function streamStatusLabel(state, elapsedSeconds, mode = 'normal') {
     case 'accepted':
       return '質問を受け付けました';
     case 'searching':
-      // 待ちの案内は、共有 KB（通常モード）の最初の検索が遅い実測に基づく。法令の検索には足さない
-      return state.searchSlow && mode !== 'law' ? `${words.searching}。${STREAM_SEARCH_SLOW_NOTE}` : words.searching;
+      // 待ちの案内は、検索が長くなった時（searchSlow）だけ足す。法令にも同じ文を足す（法令の KB で遅くなるかは未確認。速ければ出ない）
+      return state.searchSlow ? `${words.searching}。${STREAM_SEARCH_SLOW_NOTE}` : words.searching;
     case 'answering':
       return typeof count === 'number' && count > 0 ? `${count} 件の${words.unit}から回答を作っています` : '回答を作っています';
     case 'done':
