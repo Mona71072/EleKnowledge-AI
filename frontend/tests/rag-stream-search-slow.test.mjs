@@ -6,7 +6,7 @@ import ts from 'typescript';
 import * as streamLib from '../src/lib/rag-stream.mjs';
 import * as sendErrorLib from '../src/lib/chat-send-error.mjs';
 
-const SLOW_LABEL = '資料を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります';
+const SLOW_LABEL = '資料を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります。このタブを開いたままなら、ほかのタブで作業していても検索は続きます';
 
 // useRagStream を、React と通信の代わりの小さな土台で動かす。
 // ストリームは、テストが送るイベントをそのまま画面の処理へ渡し、finish() で終わる。
