@@ -117,14 +117,16 @@ test('useAnswerFeedback: 送れなかった時は評価の前の行へ戻し、�
 test('useAnswerFeedback: 送れなかった時のログに、認証ヘッダーと補足の文を出さない', async () => {
   const logged = [];
   // axios のエラーと同じ形: config に、送った認証ヘッダーと本文（補足）が入る
-  const failure = Object.assign(new Error('Request failed with status code 500'), {
+  // message と statusText は自由な文字列なので、ここにも合成の秘密の文字を入れて、出ないことを見る
+  const failure = Object.assign(new Error('synthetic-user@example.invalid 合成の補足の文'), {
+    code: 'ERR_BAD_RESPONSE',
     config: {
       headers: { Authorization: 'Bearer synthetic-token' },
       data: JSON.stringify({ sessionId: 'synthetic-session', feedback: 'bad', reason: 'wrong_doc', comment: '合成の補足の文' }),
     },
     request: { _header: 'Authorization: Bearer synthetic-token' },
     response: {
-      status: 500, statusText: 'Internal Server Error',
+      status: 500, statusText: '合成の補足の文 synthetic-token',
       data: { echoed: '合成の補足の文' },
       config: { headers: { Authorization: 'Bearer synthetic-token' } },
     },
@@ -134,15 +136,20 @@ test('useAnswerFeedback: 送れなかった時のログに、認証ヘッダー�
   await compile(findVariable('handleFeedback'), context)('a1', 'bad', 'wrong_doc', '合成の補足の文');
 
   assert.equal(logged.length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(logged[0])), ['Error submitting feedback:', {
-    message: 'Request failed with status code 500', status: 500, statusText: 'Internal Server Error',
-  }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(logged[0])), ['Error submitting feedback:', { status: 500, code: 'ERR_BAD_RESPONSE' }]);
   // エラーそのものを渡していない（渡すと、ブラウザのコンソールで config をたどれる）
   assert.equal(logged[0].includes(failure), false);
   const text = JSON.stringify(logged);
   assert.equal(text.includes('synthetic-token'), false);
   assert.equal(text.includes('合成の補足の文'), false);
+  assert.equal(text.includes('example.invalid'), false);
   assert.deepEqual(JSON.parse(JSON.stringify(state.toasts)), [{ message: '評価の送信に失敗しました。もう一度お試しください。', variant: 'error' }]);
+
+  // 識別子の形でない code と、数値でない status は出さない（トークンの取得の失敗など、axios 以外のエラー）
+  const loose = feedbackContext({ put: async () => { throw Object.assign(new Error('x'), { code: 'synthetic-user@example.invalid', response: { status: 'synthetic-token' } }); } });
+  loose.context.console = { error: (...args) => logged.push(args) };
+  await compile(findVariable('handleFeedback'), loose.context)('a1', 'good');
+  assert.deepEqual(JSON.parse(JSON.stringify(logged[1])), ['Error submitting feedback:', {}]);
 
   // Error でないものが投げられても落ちない
   const odd = feedbackContext({ put: async () => { throw null; } });

@@ -119,12 +119,14 @@ export function useAnswerFeedback({
         setToast({ message: '理由を記録しました。補足があれば続けて書けます。', variant: 'info' });
       }
     } catch (err) {
-      // SECURITY: エラー全体をログに出さない。err.config に headers.Authorization（ID トークン）と、送った本文（補足の文）が入る
-      const failure = err as { message?: unknown; response?: { status?: unknown; statusText?: unknown } } | null;
+      // SECURITY: エラー全体をログに出さない。err.config に headers.Authorization（ID トークン）と、送った本文（補足の文）が入る。
+      // message・statusText も自由な文字列なので出さず、数値の HTTP ステータスと、決まった形の識別子（ERR_NETWORK など）だけにする
+      const failure = err as { code?: unknown; response?: { status?: unknown } } | null;
+      const status = failure?.response?.status;
+      const code = failure?.code;
       console.error('Error submitting feedback:', {
-        message: typeof failure?.message === 'string' ? failure.message : undefined,
-        status: failure?.response?.status,
-        statusText: failure?.response?.statusText,
+        status: typeof status === 'number' && Number.isInteger(status) ? status : undefined,
+        code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,39}$/.test(code) ? code : undefined,
       });
       if (previous) {
         setMessages((prev) => prev.map((m) => (m.id === messageId ? previous : m)));
