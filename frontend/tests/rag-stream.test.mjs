@@ -378,10 +378,10 @@ test('law flag accepts only the exact values (unset is off)', () => {
 test('law wording says laws and provisions instead of documents', () => {
   assert.equal(streamStatusLabel(initialStreamState(), undefined, 'law'), '質問を受け付けました');
   assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE.slice(0, 3)), undefined, 'law'), '法令を探しています');
-  // 検索が 5 秒を超えたら、法令にも通常モードと同じ待ちの案内（#297）を足す
+  // 検索が 5 秒を超えたら、法令にも待ちの案内を足す。法令は未計測なので、秒数を言わない文にする（#307）
   assert.equal(
     streamStatusLabel(markSearchSlow(runAll(LAW_SEQUENCE.slice(0, 3))), undefined, 'law'),
-    '法令を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります',
+    '法令を探しています。検索に時間がかかっています',
   );
   assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE.slice(0, 6)), undefined, 'law'), '3 件の条文から回答を作っています');
   assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE), 17.6, 'law'), '3 件の条文を確認・18 秒');

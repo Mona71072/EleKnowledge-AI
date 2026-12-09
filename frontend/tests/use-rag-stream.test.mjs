@@ -208,7 +208,7 @@ test('法令モード: 途切れた・受付未確認の読み直しは、送っ
     assert.equal(await hook.runStream({ clientRequestId: id, mode: 'law' }, 'synthetic-token', 'u1'), 'handled', outcome);
     // 進み具合の 1 行は法令の文言（設計 10.4 L5）。検索を始めた所まで届いた時だけ見る。
     // この試験台は 5 秒のタイマーをすぐに進めるので、検索が長い時の待ちの案内（法令にも足す）が付く
-    if (outcome === 'interrupted') assert.equal(searchingLabel, '法令を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります');
+    if (outcome === 'interrupted') assert.equal(searchingLabel, '法令を探しています。検索に時間がかかっています');
     // 履歴の GET も、画面に出すための読み込み直しも mode=law（通常モードの履歴を読まない）
     assert.ok(calls.configs.length >= 1, outcome);
     assert.deepEqual(calls.configs.map((config) => config.params.mode), calls.configs.map(() => 'law'), outcome);
