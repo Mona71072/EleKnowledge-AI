@@ -114,6 +114,43 @@ test('useAnswerFeedback: 送れなかった時は評価の前の行へ戻し、�
   assert.equal(/handleAuthenticationError|router/u.test(hookSource), false);
 });
 
+test('useAnswerFeedback: 送れなかった時のログに、認証ヘッダーと補足の文を出さない', async () => {
+  const logged = [];
+  // axios のエラーと同じ形: config に、送った認証ヘッダーと本文（補足）が入る
+  const failure = Object.assign(new Error('Request failed with status code 500'), {
+    config: {
+      headers: { Authorization: 'Bearer synthetic-token' },
+      data: JSON.stringify({ sessionId: 'synthetic-session', feedback: 'bad', reason: 'wrong_doc', comment: '合成の補足の文' }),
+    },
+    request: { _header: 'Authorization: Bearer synthetic-token' },
+    response: {
+      status: 500, statusText: 'Internal Server Error',
+      data: { echoed: '合成の補足の文' },
+      config: { headers: { Authorization: 'Bearer synthetic-token' } },
+    },
+  });
+  const { context, state } = feedbackContext({ put: async () => { throw failure; } });
+  context.console = { error: (...args) => logged.push(args) };
+  await compile(findVariable('handleFeedback'), context)('a1', 'bad', 'wrong_doc', '合成の補足の文');
+
+  assert.equal(logged.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(logged[0])), ['Error submitting feedback:', {
+    message: 'Request failed with status code 500', status: 500, statusText: 'Internal Server Error',
+  }]);
+  // エラーそのものを渡していない（渡すと、ブラウザのコンソールで config をたどれる）
+  assert.equal(logged[0].includes(failure), false);
+  const text = JSON.stringify(logged);
+  assert.equal(text.includes('synthetic-token'), false);
+  assert.equal(text.includes('合成の補足の文'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.toasts)), [{ message: '評価の送信に失敗しました。もう一度お試しください。', variant: 'error' }]);
+
+  // Error でないものが投げられても落ちない
+  const odd = feedbackContext({ put: async () => { throw null; } });
+  odd.context.console = { error: (...args) => logged.push(args) };
+  await compile(findVariable('handleFeedback'), odd.context)('a1', 'good');
+  assert.deepEqual(JSON.parse(JSON.stringify(odd.state.toasts)), [{ message: '評価の送信に失敗しました。もう一度お試しください。', variant: 'error' }]);
+});
+
 test('useAnswerFeedback: 会話が無い時・送信中の回答には送らない', async () => {
   const noSession = feedbackContext({ put: async () => ({}) });
   await compile(findVariable('handleFeedback'), { ...noSession.context, currentSession: null })('a1', 'good');

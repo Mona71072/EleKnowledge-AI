@@ -119,7 +119,13 @@ export function useAnswerFeedback({
         setToast({ message: '理由を記録しました。補足があれば続けて書けます。', variant: 'info' });
       }
     } catch (err) {
-      console.error('Error submitting feedback:', err);
+      // SECURITY: エラー全体をログに出さない。err.config に headers.Authorization（ID トークン）と、送った本文（補足の文）が入る
+      const failure = err as { message?: unknown; response?: { status?: unknown; statusText?: unknown } } | null;
+      console.error('Error submitting feedback:', {
+        message: typeof failure?.message === 'string' ? failure.message : undefined,
+        status: failure?.response?.status,
+        statusText: failure?.response?.statusText,
+      });
       if (previous) {
         setMessages((prev) => prev.map((m) => (m.id === messageId ? previous : m)));
       }
