@@ -7,7 +7,7 @@ import importlib.util
 import io
 import json
 import os
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from datetime import date, timedelta
 
 import pytest
