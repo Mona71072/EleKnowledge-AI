@@ -19,39 +19,79 @@ function fakeStorage(initial = {}) {
   };
 }
 
-test('印: 送信から見込みの時間の中なら、確かめ直す対象と残りの回数を返し、印を消す', () => {
+test('印: 画面にいる送信を手放すと、確かめ直す対象と期限（送信から見込みの時間まで）を返し、期限まで残す', () => {
   let now = 1_000_000;
   const tracker = createNewConversationTracker({ now: () => now });
-  assert.equal(tracker.take(), null); // 送っていなければ何も無い
+  assert.deepEqual(tracker.leave(), []); // 送っていなければ何も無い
 
   tracker.note('normal');
+  assert.deepEqual(tracker.waiting(), []); // 画面が回答を待っている間は、確かめ直さない
   now += 20_000; // 送ってから 20 秒後に、会話を離れた
-  assert.deepEqual(tracker.take(), {
-    scope: 'normal',
-    attempts: (CHAT_SAVE_WINDOW_MS - 20_000) / NEW_CONVERSATION_WATCH_INTERVAL_MS, // 残り 100 秒 = 5 秒おきに 20 回
-    remainingMs: CHAT_SAVE_WINDOW_MS - 20_000,
-  });
-  assert.equal(tracker.take(), null); // 同じ送信で 2 回は返さない
+  assert.deepEqual(tracker.leave(), [{ scope: 'normal', until: 1_000_000 + CHAT_SAVE_WINDOW_MS }]);
+  assert.deepEqual(tracker.leave(), [{ scope: 'normal', until: 1_000_000 + CHAT_SAVE_WINDOW_MS }]); // 何度聞いても、期限は延びない
+  now = 1_000_000 + CHAT_SAVE_WINDOW_MS - 1;
+  assert.equal(tracker.waiting().length, 1);
+  now += 1; // ちょうど期限
+  assert.deepEqual(tracker.waiting(), []);
+  assert.deepEqual(tracker.leave(), []);
+});
 
+test('印: 会話が画面で確定したら、画面にいる送信だけを消す。手放した送信の期限は残す', () => {
+  let now = 1_000_000;
+  const tracker = createNewConversationTracker({ now: () => now });
   tracker.note('law');
-  tracker.clear(); // 会話が画面で確定した
-  assert.equal(tracker.take(), null);
+  tracker.settle(); // 回答が届いた
+  assert.deepEqual(tracker.leave(), []);
+
+  tracker.note('normal'); // 会話 A
+  tracker.leave(); // A を手放した
+  now += 30_000;
+  tracker.note('normal'); // 同じ一覧で、会話 B を送った
+  tracker.settle(); // B の回答が届いた
+  assert.deepEqual(tracker.waiting(), [{ scope: 'normal', until: 1_000_000 + CHAT_SAVE_WINDOW_MS }]); // A は、まだ確かめ直す
+
+  tracker.note('normal'); // 会話 C を送り、これも手放した
+  assert.deepEqual(tracker.leave(), [{ scope: 'normal', until: 1_030_000 + CHAT_SAVE_WINDOW_MS }]); // 期限は、後の送信に合わせて延びる
+});
+
+test('印: 対象ごとに持ち、一覧に出た対象だけを消す（続けて手放しても、先の分を取りこぼさない）', () => {
+  let now = 0;
+  const a = '11111111-1111-4111-8111-111111111111', b = '22222222-2222-4222-8222-222222222222';
+  const tracker = createNewConversationTracker({ key: SENPAI_PENDING_KEY, windowMs: SENPAI_SAVE_WINDOW_MS, now: () => now });
+  tracker.note(a);
+  tracker.leave(a);
+  now += 60_000;
+  tracker.note(b);
+  assert.deepEqual(tracker.leave(b).map((item) => item.scope), [a, b]);
+  tracker.found(b); // 後の相談が先に保存された
+  assert.deepEqual(tracker.waiting(), [{ scope: a, until: SENPAI_SAVE_WINDOW_MS }]);
+  tracker.settle(a); // 手放した相談には効かない
+  assert.equal(tracker.waiting().length, 1);
+  tracker.found(a);
+  assert.deepEqual(tracker.waiting(), []);
+  assert.equal(SENPAI_SAVE_WINDOW_MS / SENPAI_WATCH_INTERVAL_MS, 36); // 10 秒おきに、最大 36 回
+  assert.equal(CHAT_SAVE_WINDOW_MS / NEW_CONVERSATION_WATCH_INTERVAL_MS, 24); // 5 秒おきに、最大 24 回
 });
 
 test('印: 期限を過ぎた印・時計が戻された印・形の違う対象は使わない', () => {
   let now = 1_000_000;
   const tracker = createNewConversationTracker({ now: () => now });
   tracker.note('normal');
-  now += CHAT_SAVE_WINDOW_MS; // ちょうど期限
-  assert.equal(tracker.take(), null);
+  now += CHAT_SAVE_WINDOW_MS; // 手放す前に、送信から見込みの時間が過ぎた
+  assert.deepEqual(tracker.leave(), []);
 
   tracker.note('normal');
   now -= 60_000; // 端末の時計が戻された（印が先の時刻になる）
-  assert.equal(tracker.take(), null);
+  assert.deepEqual(tracker.leave(), []);
+
+  tracker.note('normal');
+  tracker.leave();
+  now -= 60_000; // 手放した後に時計が戻された（期限が、見込みの時間より先になる）
+  assert.deepEqual(tracker.waiting(), []);
 
   for (const scope of ['', 'a b', '../x', 'x'.repeat(65), null, 12, { scope: 'normal' }]) {
     tracker.note(scope);
-    assert.equal(tracker.take(), null, String(scope));
+    assert.deepEqual(tracker.leave(), [], String(scope));
   }
 });
 
@@ -60,42 +100,44 @@ test('印: sessionStorage に置き、別の入れ物（画面を開き直した
   const storage = fakeStorage();
   createNewConversationTracker({ storage, now: () => now }).note('normal');
   assert.deepEqual([...storage.map.keys()], [CHAT_PENDING_KEY]);
-  assert.deepEqual(JSON.parse(storage.map.get(CHAT_PENDING_KEY)), { scope: 'normal', sentAt: 5_000_000 });
+  assert.deepEqual(JSON.parse(storage.map.get(CHAT_PENDING_KEY)), [{ scope: 'normal', sentAt: 5_000_000, until: null }]);
 
   now += 10_000;
   const reopened = createNewConversationTracker({ storage, now: () => now });
-  assert.equal(reopened.peek().scope, 'normal'); // peek は消さない
-  assert.equal(storage.map.size, 1);
-  assert.equal(reopened.take().remainingMs, CHAT_SAVE_WINDOW_MS - 10_000);
-  assert.equal(storage.map.size, 0); // take は消す
+  assert.deepEqual(reopened.leave(), [{ scope: 'normal', until: 5_000_000 + CHAT_SAVE_WINDOW_MS }]); // 期限は、開き直しても延びない
+  assert.deepEqual(JSON.parse(storage.map.get(CHAT_PENDING_KEY)), [{ scope: 'normal', sentAt: null, until: 5_000_000 + CHAT_SAVE_WINDOW_MS }]);
+  // 確かめ直しの途中で、もう一度開き直しても続けられる
+  assert.equal(createNewConversationTracker({ storage, now: () => now }).leave().length, 1);
+  now = 5_000_000 + CHAT_SAVE_WINDOW_MS;
+  assert.deepEqual(reopened.waiting(), []);
+  assert.equal(storage.map.size, 0); // 期限を過ぎたら消す
 });
 
 test('印: sessionStorage の中身が壊れている・形が違う時は使わない。読み書きできない時はメモリーだけで動く', () => {
-  for (const raw of ['{', '"normal"', '{"scope":"normal"}', '{"scope":"a b","sentAt":1}', '{"scope":"normal","sentAt":"1"}', 'null']) {
+  const broken = [
+    '{', '"normal"', '{"scope":"normal","sentAt":1}', 'null', '[null]', '[{"scope":"normal"}]', '[{"scope":"a b","sentAt":1}]',
+    '[{"scope":"normal","sentAt":"1"}]', '[{"scope":"normal","sentAt":null,"until":"9"}]',
+    '[{"scope":"normal","sentAt":null,"until":999999999}]', // 期限が、見込みの時間より先
+  ];
+  for (const raw of broken) {
     const storage = fakeStorage({ [CHAT_PENDING_KEY]: raw });
-    assert.equal(createNewConversationTracker({ storage, now: () => 1 }).take(), null, raw);
+    assert.deepEqual(createNewConversationTracker({ storage, now: () => 1 }).leave(), [], raw);
   }
-  const broken = {
+  // 数が多すぎる時は、新しい方から決まった数だけを使う
+  const many = Array.from({ length: 30 }, (_, index) => ({ scope: `s${index}`, sentAt: 1, until: null }));
+  const crowded = createNewConversationTracker({ storage: fakeStorage({ [CHAT_PENDING_KEY]: JSON.stringify(many) }), now: () => 1 });
+  assert.deepEqual(crowded.leave().map((item) => item.scope), ['s22', 's23', 's24', 's25', 's26', 's27', 's28', 's29']);
+
+  const denied = {
     getItem() { throw new Error('denied'); },
     setItem() { throw new Error('denied'); },
     removeItem() { throw new Error('denied'); },
   };
-  const tracker = createNewConversationTracker({ storage: broken, now: () => 1 });
+  const tracker = createNewConversationTracker({ storage: denied, now: () => 1 });
   tracker.note('normal');
-  assert.equal(tracker.take().scope, 'normal');
-  assert.equal(tracker.take(), null);
-});
-
-test('印: 先輩チャットは、会話の ID を対象に、別の名前・長い期限・広い間隔で置く', () => {
-  const storage = fakeStorage();
-  const id = '11111111-1111-4111-8111-111111111111';
-  const tracker = createNewConversationTracker({
-    storage, key: SENPAI_PENDING_KEY, windowMs: SENPAI_SAVE_WINDOW_MS, intervalMs: SENPAI_WATCH_INTERVAL_MS, now: () => 0,
-  });
-  tracker.note(id);
-  assert.deepEqual([...storage.map.keys()], [SENPAI_PENDING_KEY]);
-  assert.deepEqual(tracker.peek(), { scope: id, attempts: SENPAI_SAVE_WINDOW_MS / SENPAI_WATCH_INTERVAL_MS, remainingMs: SENPAI_SAVE_WINDOW_MS });
-  assert.notEqual(SENPAI_PENDING_KEY, CHAT_PENDING_KEY);
+  assert.deepEqual(tracker.leave().map((item) => item.scope), ['normal']);
+  tracker.found('normal');
+  assert.deepEqual(tracker.leave(), []);
 });
 
 test('browserSessionStorage: window が無い時・触ると例外になる時は null', (t) => {
@@ -202,19 +244,24 @@ test('番人: hook は、送信の入口で印を付け、会話を離れる時�
   const issue = bodyOf(hook, 'issueRequestId');
   assert.match(issue, /newConversation\(\)\.note\(latestRef\.current\.ragMode\)/u);
   const detach = bodyOf(hook, 'detachStream');
-  assert.match(detach, /if \(latestRef\.current\.currentSession\) newConversation\(\)\.clear\(\);\r?\n\s+else watchPendingNewConversation\(\);/u);
+  assert.match(detach, /if \(latestRef\.current\.currentSession\) newConversation\(\)\.settle\(\);\r?\n\s+else watchLeftConversations\(\);/u);
   // 読み直し自身の読み込み直し（同じ会話のまま）では、離れた扱いにしない
-  assert.ok(detach.indexOf('if (ownReloadRef.current) return;') < detach.indexOf('watchPendingNewConversation()'));
+  assert.ok(detach.indexOf('if (ownReloadRef.current) return;') < detach.indexOf('watchLeftConversations()'));
   assert.equal(hook.split('readRagStream(').length - 1, 1, 'ストリーミングの送信は 1 か所だけ');
-  // 移った後の確かめ直しは、画面を別の会話へ移しても止めない
-  assert.match(bodyOf(hook, 'watchPendingNewConversation'), /isCurrent: \(\) => true,/u);
+  // 「止める」・途切れた時（新しい会話）も、確かめ直しを始める
+  assert.match(bodyOf(hook, 'runStream'), /if \(!currentSession\) \{[\s\S]*?watchLeftConversations\(\)/u);
+  // 移った後の確かめ直しは、画面の世代（別の会話へ移ったか）では止めない。止めるのは、期限と、画面が無くなった時
+  const watch = bodyOf(hook, 'watchLeftConversations');
+  assert.match(watch, /isCurrent: \(\) => aliveRef\.current && tracker\.waiting\(\)\.some\(/u);
+  assert.ok(!watch.includes('view.generation()'));
 });
 
 test('番人: 先輩チャットは、実行中の相談に印を付け、手放した相談が一覧に出るまで確かめ直す', () => {
   const hook = read('hooks/useSenpaiHistory.ts');
-  assert.match(hook, /senpaiTracker\(trackerRef\)\.note\(snapshot\.conversationId\)/u);
-  assert.match(hook, /snapshot\.conversationId !== runningId\.current\) awaited\.current = pendingConversation\(trackerRef\)/u);
-  assert.match(hook, /awaited\.current = pendingConversation\(trackerRef\); \/\/ 前にこの画面を離れた時に実行中だった相談/u);
+  assert.match(hook, /tracker\.note\(snapshot\.conversationId\)/u);
+  assert.match(hook, /snapshot\.conversationId !== runningId\.current\) tracker\.leave\(runningId\.current\)/u);
+  assert.match(hook, /senpaiTracker\(trackerRef\)\.leave\(\); \/\/ 前にこの画面を離れた時に実行中だった相談/u);
+  assert.match(hook, /tracker\.found\(scope\)/u);
   // 先輩チャットの画面は、この hook で相談の一覧を持つ
   assert.match(read('components/knowledge/KnowledgeSenpaiChat.tsx'), /useSenpaiHistory\(/u);
 });

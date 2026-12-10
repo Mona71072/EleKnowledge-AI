@@ -21,6 +21,8 @@ export type { SessionLoadResult };
 const RECOVERY_INTERVAL_MS = 2000;
 const RECOVERY_ATTEMPTS = 30;
 // 新しい会話の回答が届かなかったとき、会話の一覧を確かめ直す間隔と回数（5 秒おきに最大 60 秒）
+/** 手放した新しい会話の確かめ直しの回数の上限。終わりは期限（送信から 120 秒）で決める。端末の時計が狂っていても止めるための歯止め */
+const NEW_CONVERSATION_WATCH_MAX_ATTEMPTS = 240;
 const SESSION_LIST_REFRESH_INTERVAL_MS = 5000;
 const SESSION_LIST_REFRESH_ATTEMPTS = 12;
 // hook が自分で出す GET（履歴・会話一覧の ID）の上限。応答もエラーも返らないとき、読み直しが止まらないようにする
@@ -85,9 +87,13 @@ export function useRagStream(options: RagStreamOptions) {
   const latestRef = useRef(options);
   useEffect(() => { latestRef.current = options; });
   const newConversationRef = useRef<NewConversationTracker | null>(null);
-  // 会話が画面で確定した（回答が届いた・保存済みの会話を開いた）ら、確かめ直すものは無い。同期の送信・じっくり調べるは
-  // 画面の側で会話を確定させるので、ここで拾う（印は、この画面で付けた時にだけある）
-  useEffect(() => { if (options.currentSession) newConversationRef.current?.clear(); }, [options.currentSession]);
+  // 会話が画面で確定した（回答が届いた・保存済みの会話を開いた）ら、画面にいる送信は確かめ直さなくてよい。同期の送信・
+  // じっくり調べるは画面の側で会話を確定させるので、ここで拾う（印は、この画面で付けた時にだけある）
+  useEffect(() => { if (options.currentSession) newConversationRef.current?.settle(); }, [options.currentSession]);
+  // 確かめ直しは、チャットの画面がある間だけ動かす（画面を開き直した時は、新しい画面が印から続ける）
+  const aliveRef = useRef(true);
+  useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
+  const watchingRef = useRef<Set<ChatMode>>(new Set());
   /** 「新しい会話で質問を送った」印（lib/new-conversation-watch.mjs）。チャットの画面を開き直しても続くよう、タブに置く */
   const newConversation = (): NewConversationTracker => {
     if (!newConversationRef.current) newConversationRef.current = createNewConversationTracker({ storage: browserSessionStorage() });
@@ -107,28 +113,35 @@ export function useRagStream(options: RagStreamOptions) {
   };
 
   /**
-   * 新しい会話で質問を送ったまま、回答が届く前に画面がその会話を離れていたら、会話の一覧を一定の間確かめ直す。
-   * サーバーは走り切って会話を保存するが、保存は離れた後なので、確かめ直さないと一覧に出ない。
+   * 新しい会話で質問を送ったまま、回答が届く前に画面がその会話を手放したら、会話の一覧を期限まで確かめ直す。
+   * サーバーは走り切って会話を保存するが、保存は手放した後なので、確かめ直さないと一覧に出ない。
    * 通常・法令・じっくり調べるのどの送信にも共通（送信は issueRequestId、離れる時は detachStream を必ず通る）。
    * チャットの画面を開き直した時（ほかの画面から戻った・読み込み直した）は、画面が resumeNewConversationWatch を呼ぶ。
-   * 確かめ直しを始めたら true。
+   * 確かめ直しは、モードごとに 1 本。走っている間に手放した送信が増えたら、延びた期限まで同じ 1 本が続ける。
+   * 確かめ直す対象があれば true。
    */
-  const watchPendingNewConversation = (): boolean => {
-    const pending = newConversation().take();
-    if (!pending) return false;
-    const mode: ChatMode = pending.scope === 'law' ? 'law' : 'normal';
-    void refreshSessionsWhileWaiting({
-      attempts: pending.attempts,
-      wait: () => sleep(NEW_CONVERSATION_WATCH_INTERVAL_MS),
-      // 画面を別の会話へ移しても止めない（移した後に保存される会話を拾うための確かめ直し）
-      isCurrent: () => true,
-      listSessionIds: () => listSessionIds(mode),
-      // 画面が別のモードの一覧を出している間は、一覧を入れ替えない（モードを戻した時に、画面が読み込み直す）
-      refresh: async () => { if (latestRef.current.ragMode === mode) await latestRef.current.fetchSessions(mode); },
-      isAuthError: (err) => latestRef.current.handleAuthenticationError(err),
-      stepDeadline: () => sleep(STEP_TIMEOUT_MS),
-    }).catch(() => undefined);
-    return true;
+  const watchLeftConversations = (): boolean => {
+    const tracker = newConversation();
+    const waiting = tracker.leave();
+    for (const { scope } of waiting) {
+      if (scope !== 'normal' && scope !== 'law') continue;
+      const mode: ChatMode = scope;
+      if (watchingRef.current.has(mode)) continue;
+      watchingRef.current.add(mode);
+      void refreshSessionsWhileWaiting({
+        attempts: NEW_CONVERSATION_WATCH_MAX_ATTEMPTS,
+        wait: () => sleep(NEW_CONVERSATION_WATCH_INTERVAL_MS),
+        // 画面を別の会話へ移しても止めない（移した後に保存される会話を拾うための確かめ直し）。
+        // 止めるのは、期限（送信から 120 秒）を過ぎた時と、チャットの画面が無くなった時
+        isCurrent: () => aliveRef.current && tracker.waiting().some((item) => item.scope === mode),
+        listSessionIds: () => listSessionIds(mode),
+        // 画面が別のモードの一覧を出している間は、一覧を入れ替えない（モードを戻した時に、画面が読み込み直す）
+        refresh: async () => { if (latestRef.current.ragMode === mode) await latestRef.current.fetchSessions(mode); },
+        isAuthError: (err) => latestRef.current.handleAuthenticationError(err),
+        stepDeadline: () => sleep(STEP_TIMEOUT_MS),
+      }).catch(() => undefined).finally(() => { watchingRef.current.delete(mode); });
+    }
+    return waiting.length > 0;
   };
 
   /** 表示中のストリームと読み直しを手放す（別の会話へ移る・新しい会話を始める）。サーバーは走り切って回答を保存する */
@@ -136,8 +149,8 @@ export function useRagStream(options: RagStreamOptions) {
     // 読み直しが見つけた回答を出すために会話を読み込み直すとき（fetchSessionMessages が最初に呼ぶ）は、手放さない
     if (ownReloadRef.current) return;
     // 会話が画面で確定していれば、確かめ直すものは無い。確定する前に離れるなら、一覧を確かめ直す
-    if (latestRef.current.currentSession) newConversation().clear();
-    else watchPendingNewConversation();
+    if (latestRef.current.currentSession) newConversation().settle();
+    else watchLeftConversations();
     view.advance();
     runRef.current = null;
     recoveryRef.current = null;
@@ -157,7 +170,7 @@ export function useRagStream(options: RagStreamOptions) {
    * どのモードの送信も、送る前にここを通る。新しい会話での送信なら、その印を付ける（離れた時に一覧を確かめ直すため）
    */
   const issueRequestId = () => {
-    if (latestRef.current.currentSession) newConversation().clear();
+    if (latestRef.current.currentSession) newConversation().settle();
     else newConversation().note(latestRef.current.ragMode);
     return view.issue();
   };
@@ -367,7 +380,7 @@ export function useRagStream(options: RagStreamOptions) {
         // 4xx は受け付けられていないので、呼び出し側は質問を入力欄に戻してよい。5xx（504 など）は
         // サーバーが処理を続けていることがあるので戻さない（送り直すと回答と履歴が二重になる）
         // 4xx は受け付けられていない（会話は保存されない）ので、新しい会話の印を消す
-        if (outcome.status >= 400 && outcome.status < 500) newConversation().clear();
+        if (outcome.status >= 400 && outcome.status < 500) newConversation().settle();
         return outcome.status >= 400 && outcome.status < 500 ? 'rejected' : 'handled';
       }
       if (outcome.outcome === 'error') {
@@ -395,7 +408,7 @@ export function useRagStream(options: RagStreamOptions) {
         // 止めた・途切れた時は伝えない（次の質問では、待ちの案内を出す側に倒す）
         options.onAnswered?.(patch.responseType);
         if (!currentSession && data.sessionId) {
-          newConversation().clear(); // 保存まで済んだ会話。下で一覧を読み込み直すので、確かめ直しは要らない
+          newConversation().settle(); // 保存まで済んだ会話。下で一覧を読み込み直すので、確かめ直しは要らない
           options.setCurrentSession(data.sessionId);
           await options.fetchSessions(mode);
         }
@@ -403,11 +416,12 @@ export function useRagStream(options: RagStreamOptions) {
       }
       // 止めた・途切れた: 届いた分を残す。受付まで届いていれば、その会話を今の会話にする
       const sessionId: string | null = state.sessionId || currentSession;
-      if (!currentSession && state.sessionId) {
-        options.setCurrentSession(state.sessionId);
-        // 受付までは届いたが、会話が保存されるのは回答ができた後。保存されるまで一覧を確かめ直す（すぐの 1 回を含む）。
-        // 印が無い時（送信が issueRequestId を通っていない）は、今までどおり 1 回だけ読み込み直す
-        if (!watchPendingNewConversation()) void options.fetchSessions(mode);
+      if (!currentSession) {
+        if (state.sessionId) options.setCurrentSession(state.sessionId);
+        // 新しい会話が保存されるのは、回答ができた後（受付が画面に届く前に止めた・途切れた時も、質問が届いていれば
+        // 保存される）。保存されるまで一覧を確かめ直す（すぐの 1 回を含む）。
+        // 印が無い時（送信が issueRequestId を通っていない）は、今までどおり、受付まで届いた時に 1 回だけ読み込み直す
+        if (!watchLeftConversations() && state.sessionId) void options.fetchSessions(mode);
       }
       if (outcome.outcome === 'aborted') {
         state = markStopped(state);
@@ -481,6 +495,6 @@ export function useRagStream(options: RagStreamOptions) {
   return {
     streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId,
     /** チャットの画面を開いた時に呼ぶ。前の画面で、新しい会話の質問を送ったまま離れていたら、一覧を確かめ直す */
-    resumeNewConversationWatch: () => { watchPendingNewConversation(); },
+    resumeNewConversationWatch: () => { watchLeftConversations(); },
   };
 }

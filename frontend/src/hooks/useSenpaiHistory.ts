@@ -14,22 +14,14 @@ export type SenpaiHistoryEntry = SenpaiConversationSummary & { pending?: boolean
 
 type TrackerRef = { current: NewConversationTracker | null };
 
-/** 「実行中の相談」の印（lib/new-conversation-watch.mjs）。画面を開き直しても続くよう、タブに置く */
+/** 「実行中の相談」の印（lib/new-conversation-watch.mjs）。相談ごとに持ち、画面を開き直しても続くよう、タブに置く */
 function senpaiTracker(ref: TrackerRef): NewConversationTracker {
   if (!ref.current) {
     ref.current = createNewConversationTracker({
-      storage: browserSessionStorage(), key: SENPAI_PENDING_KEY,
-      windowMs: SENPAI_SAVE_WINDOW_MS, intervalMs: SENPAI_WATCH_INTERVAL_MS,
+      storage: browserSessionStorage(), key: SENPAI_PENDING_KEY, windowMs: SENPAI_SAVE_WINDOW_MS,
     });
   }
   return ref.current;
-}
-
-/** 手放した相談の印があれば、待つ相談と期限を返す（印は、見つかるか期限を過ぎるまで残す）。無ければ null */
-function pendingConversation(ref: TrackerRef): { id: string; until: number } | null {
-  const pending = senpaiTracker(ref).peek();
-  if (!pending) senpaiTracker(ref).clear();
-  return pending ? { id: pending.scope, until: Date.now() + pending.remainingMs } : null;
 }
 
 function safeMessage(error: unknown, fallback: string) {
@@ -54,7 +46,6 @@ export function useSenpaiHistory(snapshot: SenpaiChatSnapshot, controllerRef: Co
   // 実行中の相談を手放しても（別の相談を開く・新しい相談を始める・ほかの画面へ行って戻る）、サーバーは走り切って保存する。
   // 保存は手放した後なので、その相談が一覧に出るまで、一定の間、一覧を確かめ直す（lib/new-conversation-watch.mjs）
   const runningId = useRef<string | null>(null);
-  const awaited = useRef<{ id: string; until: number } | null>(null);
   const quietReload = useRef(false);
   const trackerRef = useRef<NewConversationTracker | null>(null);
 
@@ -96,7 +87,7 @@ export function useSenpaiHistory(snapshot: SenpaiChatSnapshot, controllerRef: Co
 
   useEffect(() => {
     mounted.current = true;
-    awaited.current = pendingConversation(trackerRef); // 前にこの画面を離れた時に実行中だった相談
+    senpaiTracker(trackerRef).leave(); // 前にこの画面を離れた時に実行中だった相談を、確かめ直す対象にする
     const conversationId = new URLSearchParams(window.location.search).get('conversation');
     if (conversationId) void openRef.current(conversationId);
     return () => {
@@ -117,15 +108,16 @@ export function useSenpaiHistory(snapshot: SenpaiChatSnapshot, controllerRef: Co
       setLoading(true);
       setError('');
     }
-    /** 待っている相談がまだ一覧に無ければ、少し後にもう一度確かめる。見つかった・期限を過ぎたら待つのをやめる */
-    const checkAwaited = (listed: SenpaiConversationSummary[] | null) => {
-      const waiting = awaited.current;
-      if (!waiting) return;
-      if (listed?.some((session) => session.conversationId === waiting.id) || Date.now() >= waiting.until) {
-        awaited.current = null;
-        senpaiTracker(trackerRef).clear();
-        return;
+    /**
+     * 手放した相談のうち、一覧に出たものを待つのをやめる。まだ一覧に無い相談が残っていれば、少し後にもう一度確かめる
+     * （期限を過ぎた相談は、印の側で消える）。listed が null は、一覧を読めなかった回
+     */
+    const checkWaiting = (listed: SenpaiConversationSummary[] | null) => {
+      const tracker = senpaiTracker(trackerRef);
+      for (const { scope } of listed ? tracker.waiting() : []) {
+        if (listed?.some((session) => session.conversationId === scope)) tracker.found(scope);
       }
+      if (tracker.waiting().length === 0) return;
       retry = setTimeout(() => {
         quietReload.current = true;
         setRevision((value) => value + 1);
@@ -137,11 +129,13 @@ export function useSenpaiHistory(snapshot: SenpaiChatSnapshot, controllerRef: Co
       if (!current) return;
       setSessions(result.sessions);
       setComplete(result.complete);
-      checkAwaited(result.sessions);
+      setError(''); // 確かめ直しの回で読めた時は、前の回の失敗の表示を消す
+      checkWaiting(result.sessions);
     }).catch((cause) => {
       if (!current) return;
-      if (quiet) checkAwaited(null); // 確かめ直しの失敗は出さず、次の回で確かめる
-      else setError(safeMessage(cause, '相談履歴を取得できませんでした。再試行してください。'));
+      // 確かめ直しの回の失敗は出さない。どちらの回でも、待っている相談があれば次の回で確かめる
+      if (!quiet) setError(safeMessage(cause, '相談履歴を取得できませんでした。再試行してください。'));
+      checkWaiting(null);
     }).finally(() => {
       if (current && !quiet) setLoading(false);
     });
@@ -153,15 +147,22 @@ export function useSenpaiHistory(snapshot: SenpaiChatSnapshot, controllerRef: Co
   }, [revision]);
 
   useEffect(() => {
+    const tracker = senpaiTracker(trackerRef);
     if (snapshot.running && snapshot.conversationId) {
+      if (runningId.current && runningId.current !== snapshot.conversationId) {
+        // 実行中のまま、別の相談の実行に替わった。前の相談は手放したものとして、一覧に出るまで確かめ直す
+        tracker.leave(runningId.current);
+        quietReload.current = true;
+        setRevision((value) => value + 1);
+      }
       runningId.current = snapshot.conversationId;
-      senpaiTracker(trackerRef).note(snapshot.conversationId);
+      tracker.note(snapshot.conversationId);
     }
     if (wasRunning.current && !snapshot.running) {
       // 実行中の相談を手放した時（別の相談を開いた・新しい相談を始めた）は、その相談が一覧に出るまで確かめ直す。
       // 同じ相談のまま終わった時（回答が届いた・取り消した）は、画面にその相談が出ているので、今までどおり 1 回だけ読む
-      if (runningId.current && snapshot.conversationId !== runningId.current) awaited.current = pendingConversation(trackerRef);
-      else senpaiTracker(trackerRef).clear();
+      if (runningId.current && snapshot.conversationId !== runningId.current) tracker.leave(runningId.current);
+      else if (runningId.current) tracker.settle(runningId.current);
       runningId.current = null;
       setRevision((value) => value + 1);
     }

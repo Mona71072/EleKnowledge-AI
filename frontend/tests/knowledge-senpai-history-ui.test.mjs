@@ -259,7 +259,9 @@ test('相談の実行中に画面を離れて戻った時も、その相談が�
   before.render({ conversationId: conversationA, turns: [{ query: '合成の質問' }], running: true }); await flush();
   // 印の中身は、会話の ID と時刻だけ（質問の文は置かない）
   assert.deepEqual([...stored.keys()], [watchLib.SENPAI_PENDING_KEY]);
-  assert.deepEqual(Object.keys(JSON.parse(stored.get(watchLib.SENPAI_PENDING_KEY))).sort(), ['scope', 'sentAt']);
+  const marks = JSON.parse(stored.get(watchLib.SENPAI_PENDING_KEY));
+  assert.deepEqual(marks.map((mark) => Object.keys(mark).sort()), [['scope', 'sentAt', 'until']]);
+  assert.equal(marks[0].scope, conversationA);
 
   // 画面を離れて戻った（新しい hook）。相談は選ばれていない
   let sessions = [];
@@ -275,4 +277,78 @@ test('相談の実行中に画面を離れて戻った時も、その相談が�
   assert.deepEqual(ui.entries.map((entry) => entry.conversationId), [conversationA]);
   assert.equal(timers.pending().length, 0);
   assert.equal(stored.size, 0); // 見つかったら印を消す
+});
+
+test('続けて相談を手放しても、先に手放した相談を取りこぼさない（後の相談が先に保存された時）', async (t) => {
+  const timers = captureWatchTimers(t);
+  let sessions = [];
+  const view = harness(t, {
+    getSenpaiConversations: async () => ({ sessions, complete: true }),
+    readSenpaiConversation: async () => ({ conversationId: conversationB, turns: [], complete: true }),
+  });
+  const runningA = { conversationId: conversationA, turns: [{ query: '合成の質問 A' }], running: true };
+  const runningB = { conversationId: conversationB, turns: [{ query: '合成の質問 B' }], running: true };
+  view.render(runningA); await flush();
+  view.render(empty); view.render(empty); await flush(); // A を手放して「新しい相談」
+  view.render(runningB); await flush();
+  view.render(empty); view.render(empty); await flush(); // B も手放した
+  assert.equal(timers.pending().length, 1);
+
+  sessions = [savedEntry(conversationB)]; // 後の B が先に保存された
+  timers.fire(); view.render(empty); await flush();
+  let ui = view.render(empty);
+  assert.deepEqual(ui.entries.map((entry) => entry.conversationId), [conversationB]);
+  assert.equal(timers.pending().length, 1); // A がまだ無いので、確かめ直しを続ける
+
+  sessions = [savedEntry(conversationA), savedEntry(conversationB)];
+  timers.fire(); view.render(empty); await flush();
+  ui = view.render(empty);
+  assert.deepEqual(ui.entries.map((entry) => entry.conversationId), [conversationA, conversationB]);
+  assert.equal(timers.pending().length, 0);
+});
+
+test('実行中のまま別の相談の実行に替わった時も、前の相談を確かめ直す', async (t) => {
+  const timers = captureWatchTimers(t);
+  let sessions = [], calls = 0;
+  const view = harness(t, {
+    getSenpaiConversations: async () => { calls += 1; return { sessions, complete: true }; },
+    readSenpaiConversation: async () => ({ conversationId: conversationB, turns: [], complete: true }),
+  });
+  view.render({ conversationId: conversationA, turns: [{ query: '合成の質問 A' }], running: true }); await flush();
+  const runningB = { conversationId: conversationB, turns: [{ query: '合成の質問 B' }], running: true };
+  let ui = view.render(runningB); ui = view.render(runningB); await flush(); ui = view.render(runningB);
+  assert.equal(calls, 2);
+  assert.equal(ui.loading, false); // 確かめ直しの回は「読み込み中」を出さない
+  assert.equal(timers.pending().length, 1);
+  sessions = [savedEntry(conversationA)];
+  timers.fire(); view.render(runningB); await flush();
+  ui = view.render(runningB);
+  assert.ok(ui.entries.some((entry) => entry.conversationId === conversationA));
+  assert.equal(timers.pending().length, 0); // B は実行中（画面にいる）ので、確かめ直さない
+});
+
+test('画面に戻った時の最初の一覧の読み込みが失敗しても、手放した相談を確かめ直す（失敗の表示は出し、読めたら消す）', async (t) => {
+  const timers = captureWatchTimers(t);
+  const stored = new Map([[watchLib.SENPAI_PENDING_KEY, JSON.stringify([{ scope: conversationA, sentAt: Date.now() - 30_000, until: null }])]]);
+  let fail = true, sessions = [];
+  const view = harness(t, {
+    getSenpaiConversations: async () => { if (fail) throw Object.assign(new Error('相談履歴を取得できませんでした。'), { code: 'server' }); return { sessions, complete: true }; },
+    readSenpaiConversation: async () => ({ conversationId: conversationB, turns: [], complete: true }),
+  });
+  globalThis.window.sessionStorage = {
+    getItem: (key) => (stored.has(key) ? stored.get(key) : null),
+    setItem: (key, value) => { stored.set(key, String(value)); },
+    removeItem: (key) => { stored.delete(key); },
+  };
+  let ui = view.render(); await flush(); ui = view.render();
+  assert.notEqual(ui.error, ''); // 利用者が開いた時の読み込みなので、失敗は出す
+  assert.equal(timers.pending().length, 1); // それでも、次の回で確かめる
+
+  fail = false;
+  sessions = [savedEntry(conversationA)];
+  timers.fire(); view.render(); await flush(); ui = view.render();
+  assert.deepEqual(ui.entries.map((entry) => entry.conversationId), [conversationA]);
+  assert.equal(ui.error, '');
+  assert.equal(timers.pending().length, 0);
+  assert.equal(stored.size, 0);
 });
