@@ -141,7 +141,7 @@ export function createNewConversationTracker({
      */
     settle(scope) {
       const marks = read().map((mark) => (scope === undefined || mark.scope === scope ? { ...mark, sentAt: null } : mark));
-      write(marks.filter((mark) => mark.until !== null));
+      write(marks.filter((mark) => mark.sentAt !== null || mark.until !== null));
     },
     /**
      * 画面が、回答を待っている送信を手放した（別の会話へ移った・止めた）・画面を開き直した。

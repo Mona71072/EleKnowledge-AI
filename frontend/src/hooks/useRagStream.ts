@@ -132,8 +132,10 @@ export function useRagStream(options: RagStreamOptions) {
         attempts: NEW_CONVERSATION_WATCH_MAX_ATTEMPTS,
         wait: () => sleep(NEW_CONVERSATION_WATCH_INTERVAL_MS),
         // 画面を別の会話へ移しても止めない（移した後に保存される会話を拾うための確かめ直し）。
-        // 止めるのは、期限（送信から 120 秒）を過ぎた時と、チャットの画面が無くなった時
-        isCurrent: () => aliveRef.current && tracker.waiting().some((item) => item.scope === mode),
+        // 止めるのは、チャットの画面が無くなった時と、期限（送信から 120 秒）を過ぎた時。期限は、次の確認を始めるかどうか
+        // だけに使う（期限の直前に始めた確認の結果は、期限の後に返っても一覧に反映する）
+        isCurrent: () => aliveRef.current,
+        shouldContinue: () => tracker.waiting().some((item) => item.scope === mode),
         listSessionIds: () => listSessionIds(mode),
         // 画面が別のモードの一覧を出している間は、一覧を入れ替えない（モードを戻した時に、画面が読み込み直す）
         refresh: async () => { if (latestRef.current.ragMode === mode) await latestRef.current.fetchSessions(mode); },
@@ -242,6 +244,9 @@ export function useRagStream(options: RagStreamOptions) {
    * 新しい会話が出るたびに画面の一覧を新しくする。画面を別の会話へ移したら止める（#255 レビュー ④）。
    */
   const refreshSessionList = async (mode: ChatMode) => {
+    // 送信の入口（issueRequestId）で印を付けた送信なら、手放した会話と同じ確かめ直し（送信から 120 秒まで。別の会話へ
+    // 移っても続ける）に任せる。印が無い時だけ、下の、画面に結び付いた確かめ直しを使う
+    if (watchLeftConversations()) return;
     const generation = view.generation();
     await refreshSessionsWhileWaiting({
       attempts: SESSION_LIST_REFRESH_ATTEMPTS,

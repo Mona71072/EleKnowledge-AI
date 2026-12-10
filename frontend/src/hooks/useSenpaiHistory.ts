@@ -119,6 +119,7 @@ export function useSenpaiHistory(snapshot: SenpaiChatSnapshot, controllerRef: Co
       }
       if (tracker.waiting().length === 0) return;
       retry = setTimeout(() => {
+        if (tracker.waiting().length === 0) return; // 待つ間に期限を過ぎたら、もう読まない
         quietReload.current = true;
         setRevision((value) => value + 1);
       }, SENPAI_WATCH_INTERVAL_MS);

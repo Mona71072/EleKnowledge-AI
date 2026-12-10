@@ -43,6 +43,13 @@ test('印: 会話が画面で確定したら、画面にいる送信だけを消
   tracker.settle(); // 回答が届いた
   assert.deepEqual(tracker.leave(), []);
 
+  // 対象を名指しした時は、ほかの対象の「画面にいる送信」を消さない
+  tracker.note('normal');
+  tracker.note('law');
+  tracker.settle('normal');
+  assert.deepEqual(tracker.leave('law').map((item) => item.scope), ['law']);
+  tracker.found('law');
+
   tracker.note('normal'); // 会話 A
   tracker.leave(); // A を手放した
   now += 30_000;
@@ -252,7 +259,9 @@ test('番人: hook は、送信の入口で印を付け、会話を離れる時�
   assert.match(bodyOf(hook, 'runStream'), /if \(!currentSession\) \{[\s\S]*?watchLeftConversations\(\)/u);
   // 移った後の確かめ直しは、画面の世代（別の会話へ移ったか）では止めない。止めるのは、期限と、画面が無くなった時
   const watch = bodyOf(hook, 'watchLeftConversations');
-  assert.match(watch, /isCurrent: \(\) => aliveRef\.current && tracker\.waiting\(\)\.some\(/u);
+  assert.match(watch, /isCurrent: \(\) => aliveRef\.current,\s+shouldContinue: \(\) => tracker\.waiting\(\)\.some\(/u);
+  // 画面に結び付いた確かめ直し（504・受付未確認）も、印があれば同じ確かめ直しに任せる
+  assert.match(bodyOf(hook, 'refreshSessionList'), /if \(watchLeftConversations\(\)\) return;/u);
   assert.ok(!watch.includes('view.generation()'));
 });
 

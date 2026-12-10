@@ -78,6 +78,8 @@ export declare function refreshSessionsWhileWaiting(options: {
   refresh: () => Promise<unknown>;
   isAuthError: (err: unknown) => boolean;
   stepDeadline?: () => Promise<unknown>;
+  /** 次の確認を始めてよいか。false なら、次の確認を始めずに finished で終える */
+  shouldContinue?: () => boolean;
 }): Promise<{ outcome: 'finished' | 'left' | 'auth'; refreshes: number }>;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
 export type StreamChatMode = 'normal' | 'law';

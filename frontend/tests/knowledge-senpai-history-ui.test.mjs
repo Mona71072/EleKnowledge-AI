@@ -238,9 +238,11 @@ test('同じ相談のまま終わった時（回答が届いた・取り消し�
   view.render(opened); view.render(opened); await flush();
   assert.equal(timers.pending().length, 1);
   const base = realNow();
+  const before = calls;
   Date.now = () => base + watchLib.SENPAI_SAVE_WINDOW_MS + 1;
   timers.fire(); view.render(opened); await flush();
   assert.equal(timers.pending().length, 0);
+  assert.equal(calls, before); // 待つ間に期限を過ぎたら、もう読まない
 });
 
 test('相談の実行中に画面を離れて戻った時も、その相談が一覧に出るまで確かめ直す', async (t) => {
