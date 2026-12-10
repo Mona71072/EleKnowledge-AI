@@ -323,6 +323,7 @@ export default function ChatPage() {
 
         // セッション一覧を取得
         await fetchSessions(initialMode);
+        resumeNewConversationWatch(); // 新しい会話の質問を送ったまま画面を離れていたら、その会話が一覧に出るまで確かめ直す
       } catch (err) {
         console.error('Initialize error:', err);
         // ログインが無い・切れた時だけログイン画面へ（ログイン画面はサインアウトする）。通信の失敗などはその場で案内する
@@ -407,7 +408,7 @@ export default function ChatPage() {
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
   // recovering: 保存された回答を履歴から読み直している間。その間は同じ会話で次の質問を送らせない（#255）
   const {
-    streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId,
+    streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId, resumeNewConversationWatch,
   } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,

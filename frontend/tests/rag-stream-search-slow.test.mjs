@@ -29,6 +29,7 @@ function mountStream() {
   const react = {
     useState: (initial) => [initial, () => {}],
     useRef: (initial) => ({ current: initial }),
+    useEffect: (effect) => { effect(); },
   };
   const moduleObject = { exports: {} };
   vm.runInNewContext(outputText, {

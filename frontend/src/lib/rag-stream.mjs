@@ -667,3 +667,6 @@ export function sendClientTiming({ url, token, body, fetchImpl = globalThis.fetc
     // 送れなくても何もしない
   }
 }
+
+// 新しい会話の見張り（全部のチャットに共通）。hook は、ほかの道具と同じくここから取る
+export * from './new-conversation-watch.mjs';
