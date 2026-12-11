@@ -921,6 +921,7 @@ STREAM_ALARMS = {
     'RagStreamFirstTextP90Alarm': 'P2-rag-stream-first-text-p90',
     'RagStreamAnswerLostAlarm': 'P1-rag-stream-answer-lost',
     'RagStreamErrorsAlarm': 'P1-rag-stream-errors',
+    'RagStreamThrottlesAlarm': 'P1-rag-stream-throttles',
 }
 
 
@@ -931,7 +932,8 @@ def test_monitoring_stream_alarms_exist_only_where_the_function_name_is_given():
     resources = template['Resources']
     stream_resources = {name for name in resources if name.startswith('RagStream')}
     assert stream_resources == set(STREAM_ALARMS) | {'RagStreamFirstTextFilter', 'RagStreamAnswerLostFilter',
-                                                     'RagStreamLatencyFilter', 'RagStreamLawLatencyFilter'}
+                                                     'RagStreamLatencyFilter', 'RagStreamLawLatencyFilter',
+                                                     'RagStreamKbZeroHitFilter', 'RagStreamErrorLinesFilter'}
     for name in stream_resources:
         assert resources[name]['Condition'] == 'HasRagStream', name
     for name, suffix in STREAM_ALARMS.items():
@@ -974,6 +976,50 @@ def test_monitoring_stream_alarm_thresholds_follow_the_design():
     assert (errors['Namespace'], errors['MetricName'], errors['Statistic'], errors['Period'], errors['Threshold']) == (
         'AWS/Lambda', 'Errors', 'Sum', 300, 1)
     assert errors['Dimensions'] == dimensions and errors['ComparisonOperator'] == 'GreaterThanOrEqualToThreshold'
+
+
+def test_monitoring_sync_only_detections_also_cover_the_stream_function():
+    """同期の関数（rag）だけを見ていた検知が、ストリームの関数（rag-stream）も見る（2026-12-09）。
+
+    通常モードのストリーミングを全員に広げると、通常モードの回答は rag-stream の側で処理される。
+    検索 0 件・エラー行のフィルターは、同期と同じ条件で、同じメトリクスに足す（今のアラームが両方を数える）。
+    スロットルは関数ごとの数字なので、ストリームの関数のアラームを別に持つ。
+    """
+    resources = _phase2_template('monitoring-template.yaml')['Resources']
+    for sync_name, stream_name in (('KbZeroHitFilter', 'RagStreamKbZeroHitFilter'),
+                                   ('RagErrorLinesFilter', 'RagStreamErrorLinesFilter')):
+        sync, stream = resources[sync_name]['Properties'], resources[stream_name]['Properties']
+        assert 'Condition' not in resources[sync_name]
+        assert resources[stream_name]['Condition'] == 'HasRagStream'
+        assert sync['LogGroupName'] == '/aws/lambda/${RagFunctionName}'
+        assert stream['LogGroupName'] == '/aws/lambda/${RagStreamFunctionName}'
+        # 条件と、数字の行き先（名前空間・名前・値・既定値）は同期と同じ
+        assert stream['FilterPattern'] == sync['FilterPattern']
+        assert stream['MetricTransformations'] == sync['MetricTransformations']
+    # 2 つのフィルターが足す先を、今のアラームが見ている
+    zero_hit = resources['KbZeroHitFilter']['Properties']['MetricTransformations'][0]
+    for alarm in ('KbZeroHitWarningAlarm', 'KbZeroHitAlarm'):
+        props = resources[alarm]['Properties']
+        assert (props['Namespace'], props['MetricName']) == (zero_hit['MetricNamespace'], zero_hit['MetricName'])
+    error_lines = resources['RagErrorLinesFilter']['Properties']['MetricTransformations'][0]
+    props = resources['RagErrorLinesAlarm']['Properties']
+    assert (props['Namespace'], props['MetricName']) == (error_lines['MetricNamespace'], error_lines['MetricName'])
+    # エラー行の保存クエリも、ストリームの関数がある環境では両方のロググループを読む
+    # （このテストの読み込みでは、!If は中身の一覧だけになる: 条件・真の時・偽の時）
+    groups = resources['QueryRagErrors']['Properties']['LogGroupNames']
+    assert groups == ['HasRagStream',
+                      ['/aws/lambda/${RagFunctionName}', '/aws/lambda/${RagStreamFunctionName}'],
+                      ['/aws/lambda/${RagFunctionName}']]
+    # どちらの関数の行かが分かるよう、ロググループの列を出す
+    first_line = resources['QueryRagErrors']['Properties']['QueryString'].splitlines()[0]
+    assert first_line.startswith('fields ')
+    assert '@log' in [column.strip() for column in first_line[len('fields '):].split(',')]
+
+    sync, stream = resources['RagThrottlesAlarm']['Properties'], resources['RagStreamThrottlesAlarm']['Properties']
+    assert stream['Dimensions'] == [{'Name': 'FunctionName', 'Value': 'RagStreamFunctionName'}]
+    for key in ('Namespace', 'MetricName', 'Statistic', 'Period', 'EvaluationPeriods', 'Threshold',
+                'ComparisonOperator', 'TreatMissingData'):
+        assert stream[key] == sync[key], key
 
 
 def test_monitoring_stream_log_metrics_read_the_rag_request_line_of_the_stream_function():
