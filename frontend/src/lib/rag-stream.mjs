@@ -61,8 +61,16 @@ function parseBlock(block) {
  */
 export const STREAM_SEARCH_SLOW_AFTER_MS = 5000;
 
-/** 検索が長いときに足す一文。 */
+/**
+ * 検索が長いときに足す一文（通常モード）。「20 秒ほど」は共有のナレッジベースの実測。
+ */
 const STREAM_SEARCH_SLOW_NOTE = 'しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります';
+
+/**
+ * 検索が長いときに足す一文（法令モード）。法令のナレッジベースは、間が空いた後に遅くなるかを
+ * 計っていないので、秒数を言わない（PR #307 で mona、2026-12-09）。
+ */
+const STREAM_SEARCH_SLOW_NOTE_LAW = '検索に時間がかかっています';
 
 /** 送った直後の状態。 */
 export function initialStreamState() {
@@ -362,8 +370,8 @@ export function isFinished(state) {
  * 法令チャットの画面は条文の一覧を出すので、「資料」ではなく「条文」と言う。ほかの文言は通常と同じ。
  */
 const STATUS_WORDS = {
-  normal: { searching: '資料を探しています', unit: '資料' },
-  law: { searching: '法令を探しています', unit: '条文' },
+  normal: { searching: '資料を探しています', unit: '資料', slowNote: STREAM_SEARCH_SLOW_NOTE },
+  law: { searching: '法令を探しています', unit: '条文', slowNote: STREAM_SEARCH_SLOW_NOTE_LAW },
 };
 
 /**
@@ -380,8 +388,8 @@ export function streamStatusLabel(state, elapsedSeconds, mode = 'normal') {
     case 'accepted':
       return '質問を受け付けました';
     case 'searching':
-      // 待ちの案内は、共有 KB（通常モード）の最初の検索が遅い実測に基づく。法令の検索には足さない
-      return state.searchSlow && mode !== 'law' ? `${words.searching}。${STREAM_SEARCH_SLOW_NOTE}` : words.searching;
+      // 待ちの案内は、検索が長くなった時（searchSlow）だけ足す。法令は秒数を言わない文にする（法令の KB で遅くなるかは未確認。速ければ出ない）
+      return state.searchSlow ? `${words.searching}。${words.slowNote}` : words.searching;
     case 'answering':
       return typeof count === 'number' && count > 0 ? `${count} 件の${words.unit}から回答を作っています` : '回答を作っています';
     case 'done':
