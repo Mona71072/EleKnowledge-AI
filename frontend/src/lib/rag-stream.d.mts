@@ -78,6 +78,8 @@ export declare function refreshSessionsWhileWaiting(options: {
   refresh: () => Promise<unknown>;
   isAuthError: (err: unknown) => boolean;
   stepDeadline?: () => Promise<unknown>;
+  /** 次の確認を始めてよいか。false なら、次の確認を始めずに finished で終える */
+  shouldContinue?: () => boolean;
 }): Promise<{ outcome: 'finished' | 'left' | 'auth'; refreshes: number }>;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
 export type StreamChatMode = 'normal' | 'law';
@@ -153,3 +155,6 @@ export declare function sendClientTiming(options: {
   body: ClientTimingBody;
   fetchImpl?: typeof fetch;
 }): void;
+
+// 新しい会話の見張り（全部のチャットに共通）。hook は、ほかの道具と同じくここから取る
+export * from './new-conversation-watch.mjs';

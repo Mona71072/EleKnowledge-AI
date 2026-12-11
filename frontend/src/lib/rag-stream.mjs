@@ -310,15 +310,19 @@ export async function recoverSavedAnswer({
  * 今回の会話が後から出たときに拾うため）。途中の確認は listSessionIds で一覧の ID だけを見る
  * （毎回画面の一覧を読み込み直すと「読み込み中」がちらつくため）。
  *
+ * shouldContinue（省ける）は、次の確認を始めてよいか。false なら、次の確認を始めずに finished で終える。
+ * 始めた確認の結果は、その間に false になっても反映する（期限の直前に始めた確認が、期限の後に返った時に捨てないため）。
+ *
  * @param {{ attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
  *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<unknown>,
- *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown> }} options
+ *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown>,
+ *           shouldContinue?: () => boolean }} options
  * @returns {Promise<{ outcome: 'finished' | 'left' | 'auth', refreshes: number }>}
  *   finished は期限まで確かめ終えた、left は画面が別の会話へ移った、auth は認証切れ。
  *   refreshes は画面の一覧を新しくした回数（すぐの 1 回を含む）
  */
 export async function refreshSessionsWhileWaiting({
-  attempts, wait, isCurrent, listSessionIds, refresh, isAuthError, stepDeadline,
+  attempts, wait, isCurrent, listSessionIds, refresh, isAuthError, stepDeadline, shouldContinue,
 }) {
   let seen = null;
   let refreshes = 0;
@@ -340,6 +344,7 @@ export async function refreshSessionsWhileWaiting({
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     await wait();
     if (!isCurrent()) return { outcome: 'left', refreshes };
+    if (shouldContinue && !shouldContinue()) return { outcome: 'finished', refreshes };
     try {
       const ids = await readIds();
       if (!isCurrent()) return { outcome: 'left', refreshes };
@@ -675,3 +680,6 @@ export function sendClientTiming({ url, token, body, fetchImpl = globalThis.fetc
     // 送れなくても何もしない
   }
 }
+
+// 新しい会話の見張り（全部のチャットに共通）。hook は、ほかの道具と同じくここから取る
+export * from './new-conversation-watch.mjs';

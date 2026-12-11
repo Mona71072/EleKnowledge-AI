@@ -31,9 +31,10 @@ async function settle(rounds = 400) {
  */
 function loadHook({
   get, reloadResults = ['ok'], currentSession = 'session-A', readRagStream, clientTiming, ragMode = 'normal',
-  timingFetch = async () => ({ ok: true, status: 200 }),
+  timingFetch = async () => ({ ok: true, status: 200 }), onSleep,
 } = {}) {
   const slots = [];
+  const effects = [];
   const react = {
     useState(init) {
       const slot = { value: typeof init === 'function' ? init() : init, history: [] };
@@ -41,6 +42,7 @@ function loadHook({
       return [slot.value, (value) => { slot.value = value; slot.history.push(value); }];
     },
     useRef: (value) => ({ current: value }),
+    useEffect: (effect) => { effects.push(effect); effect(); },
   };
   const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], errors: [], timing: [] };
   const axios = {
@@ -60,7 +62,7 @@ function loadHook({
   const context = {
     module: moduleObject, exports: moduleObject.exports,
     require: (name) => ({ react, axios, '@/lib/rag-stream.mjs': lib, '@/lib/chat-send-error.mjs': chatSendError })[name],
-    setTimeout: (fn, ms) => { if (ms >= 10000) slowTimers.push(fn); else setImmediate(fn); },
+    setTimeout: (fn, ms) => { if (ms >= 10000) slowTimers.push(fn); else { onSleep?.(ms); setImmediate(fn); } },
     crypto: globalThis.crypto, performance, requestAnimationFrame: (fn) => setImmediate(fn), cancelAnimationFrame() {},
     AbortController, Error,
     process: { env: { NEXT_PUBLIC_RAG_CLIENT_TIMING: clientTiming } },
@@ -92,7 +94,32 @@ function loadHook({
   hook = moduleObject.exports.useRagStream(options);
   // useState の順: streamActive, recovering, 画面の世代
   const fireSlowTimers = () => { for (const fn of slowTimers.splice(0)) fn(); };
-  return { hook, calls, fireSlowTimers, recovering: slots[1], notices: () => Array.from(messages, (m) => m.stream?.notice).filter(Boolean), messages: () => messages };
+  // options は、画面の描画し直しの代わりに書き換えられるよう返す（hook は、いちばん新しい options を読む）
+  // rerender: options を書き換えた後に、描画し直しの代わりに effect を流し直す
+  const rerender = () => { for (const effect of effects) effect(); };
+  return { hook, calls, options, rerender, fireSlowTimers, recovering: slots[1], notices: () => Array.from(messages, (m) => m.stream?.notice).filter(Boolean), messages: () => messages };
+}
+
+/** 時計を止めて、進めたい分だけ進める（新しい会話の印の期限は Date.now で決まる）。 */
+function fakeClock(t) {
+  const real = Date.now;
+  let at = real();
+  Date.now = () => at;
+  t.after(() => { Date.now = real; });
+  return { now: () => at, advance: (ms) => { at += ms; } };
+}
+
+/** sessionStorage の代わり（globalThis.window に置く）。 */
+function fakeSessionStorage(t) {
+  const stored = new Map();
+  const priorWindow = globalThis.window;
+  globalThis.window = { sessionStorage: {
+    getItem: (key) => (stored.has(key) ? stored.get(key) : null),
+    setItem: (key, value) => { stored.set(key, String(value)); },
+    removeItem: (key) => { stored.delete(key); },
+  } };
+  t.after(() => { globalThis.window = priorWindow; });
+  return stored;
 }
 
 const answerFor = (id) => ({ data: { messages: [{ role: 'user', content: '質問 A' }, { role: 'assistant', content: '回答', clientRequestId: id }] } });
@@ -259,13 +286,15 @@ test('③ 読み込み直しが最後まで失敗したら、「確認してい�
   assert.equal(recovering.value, false);
 });
 
-test('④ 新しい会話の 504 は、後から一覧に出た会話を拾い、期限まで一覧を確かめ直す（送信は止めない）', async () => {
+test('④ 新しい会話の 504 は、後から一覧に出た会話を拾い、期限（送信から 120 秒）まで一覧を確かめ直す（送信は止めない）', async (t) => {
+  const clock = fakeClock(t);
   let listReads = 0;
   const { hook, calls, notices, recovering } = loadHook({
     currentSession: null,
     get: async (url) => {
       assert.match(url, /\/chat\/sessions$/u);
       listReads += 1;
+      clock.advance(5000);
       return { data: { sessions: listReads < 4 ? [{ sessionId: 'old' }] : [{ sessionId: 'old' }, { sessionId: 'new-session' }] } };
     },
   });
@@ -273,12 +302,47 @@ test('④ 新しい会話の 504 は、後から一覧に出た会話を拾い�
   // 新しい会話は ID が画面に無いので、案内は最初から「一覧で確かめる」
   assert.deepEqual(notices(), ['回答が画面に届きませんでした。少し待ってから、左の会話一覧に今回の会話があるか確認してください']);
   await settle();
-  assert.equal(listReads, 13); // 基準の 1 回と、期限までの 12 回（新しい会話が出ても終えない）
+  assert.equal(listReads, 24); // 送信から 120 秒まで、5 秒おき（新しい会話が出ても終えない）
   assert.equal(calls.sessions, 2); // すぐの 1 回と、新しい会話が出た時の 1 回
   assert.equal(recovering.history.includes(true), false);
 });
 
-test('④ 新しい会話の一覧の確かめ直しは、別の会話へ移ったら止める。ストリーミングの受付未確認（会話 ID 無し）も同じ', async () => {
+test('新しい会話のストリーミングで、質問が届いたか分からない時（受付未確認）も、送信から 120 秒まで一覧を確かめ直す', async (t) => {
+  const clock = fakeClock(t);
+  let listReads = 0;
+  const { hook, calls } = loadHook({
+    currentSession: null,
+    // 送信から 80 秒後（16 回目の確認）に、サーバーが保存した会話が一覧に出る
+    get: async () => { listReads += 1; clock.advance(5000); return { data: { sessions: listReads < 16 ? [] : [{ sessionId: 'saved-at-80s' }] } }; },
+    readRagStream: async () => ({ outcome: 'unconfirmed' }),
+  });
+  await hook.runStream({ clientRequestId: hook.issueRequestId() }, 'synthetic-token', 'u1');
+  await settle();
+  assert.equal(calls.sessions, 2); // すぐの 1 回と、80 秒後に出た時の 1 回
+  assert.equal(listReads, 24);
+});
+
+test('期限の直前に始めた確認が、期限の後に新しい会話を返した時も、一覧に反映する（その後は、もう確かめない）', async (t) => {
+  const clock = fakeClock(t);
+  const sentAt = clock.now();
+  const starts = [];
+  const { hook, calls } = loadHook({
+    currentSession: null,
+    get: async () => {
+      starts.push(clock.now() - sentAt);
+      if (starts.length <= 2) { clock.advance(59_000); return { data: { sessions: [] } }; }
+      clock.advance(3000); // 送信から 118 秒に始めた確認が、121 秒に返る
+      return { data: { sessions: [{ sessionId: 'saved-at-117s' }] } };
+    },
+  });
+  hook.issueRequestId();
+  hook.detachStream();
+  await settle();
+  assert.deepEqual(starts, [0, 59_000, 118_000]); // 121 秒の後は、次の確認を始めない
+  assert.equal(calls.sessions, 2); // すぐの 1 回と、期限をまたいで返った会話の分
+});
+
+test('④ 画面に結び付いた一覧の確かめ直し（同期の 504・ストリーミングの受付未確認）は、別の会話へ移ったら止まる', async () => {
   for (const path of ['sync', 'stream']) {
     let listReads = 0;
     const { hook, calls } = loadHook({
@@ -286,17 +350,220 @@ test('④ 新しい会話の一覧の確かめ直しは、別の会話へ移っ�
       get: async () => { listReads += 1; return { data: { sessions: [{ sessionId: 'old' }] } }; },
       readRagStream: async () => ({ outcome: 'unconfirmed' }),
     });
-    if (path === 'sync') hook.recoverTimedOut(504, hook.issueRequestId());
+    // 送信の入口（issueRequestId）を通さずに作った ID を使う。「新しい会話で送った」印が無いので、移った後の見張りは始まらない
+    if (path === 'sync') hook.recoverTimedOut(504, globalThis.crypto.randomUUID());
     else await hook.runStream({ clientRequestId: globalThis.crypto.randomUUID() }, 'synthetic-token', 'u1');
     await settle(20);
-    assert.ok(listReads >= 2, path);
-    assert.equal(calls.sessions, 1, path);
+    if (path === 'stream') {
+      assert.ok(listReads >= 2, path);
+      assert.equal(calls.sessions, 1, path);
+    }
     hook.detachStream();
     const stoppedAt = listReads;
     await settle();
     assert.ok(listReads <= stoppedAt + 1, path); // 移った時に読んでいた 1 回を除き、それ以上読まない
     assert.equal(calls.sessions, 1, path);
   }
+});
+
+// --- 新しい会話の見張り（全部のチャットに共通。lib/new-conversation-watch.mjs） ---
+// どのモードの送信も issueRequestId を通り、会話を離れる時は detachStream を通る。hook は、その 2 か所だけを見る。
+
+test('新しい会話で質問を送ったまま別の会話へ移ると、移った後に保存された会話を一覧に出す。送信から 120 秒で止まり、確かめ直しは 1 本だけ', async (t) => {
+  const clock = fakeClock(t);
+  let sessions = [{ sessionId: 'old' }];
+  // 一覧の確認 1 回につき、5 秒進める（5 秒おきの確かめ直し）
+  const { hook, calls } = loadHook({ currentSession: null, get: async () => { clock.advance(5000); return { data: { sessions } }; } });
+  hook.issueRequestId(); // 新しい会話で送った（同期・ストリーミング・じっくり調べるのどれも、送る前にここを通る）
+  clock.advance(20_000);
+  hook.detachStream(); // 送ってから 20 秒後、回答が届く前に、別の会話を開いた・「新しいチャット」を押した
+  await settle(5);
+  assert.equal(calls.sessions, 1); // すぐの 1 回（この時点では、まだ保存されていない）
+  hook.detachStream(); // 確かめ直しの途中で、もう一度別の会話へ移った（2 本目は走らせない）
+  sessions = [{ sessionId: 'old' }, { sessionId: 'saved-later' }]; // サーバーが走り切って保存した
+  await settle();
+  assert.equal(calls.sessions, 2); // 新しい会話が出たので、画面の一覧を新しくした
+  assert.deepEqual(calls.sessionModes, ['normal', 'normal']);
+  // 離れた時点で残り 100 秒。確認のたびに 5 秒進むので、20 回目で期限（送信から 120 秒）に着いて終わる
+  assert.equal(calls.get.length, 20);
+  assert.ok(calls.get.every((url) => url === 'https://chat.invalid/chat/sessions'));
+  hook.detachStream(); // 期限の後は、別の会話へ移っても確かめ直さない
+  await settle(20);
+  assert.equal(calls.get.length, 20);
+  assert.equal(calls.sessions, 2);
+});
+
+test('確かめ直しは、確認に時間がかかっても、送信から 120 秒を過ぎたら次の確認を始めない', async (t) => {
+  const clock = fakeClock(t);
+  const starts = [];
+  let sentAt = 0;
+  const { hook } = loadHook({
+    currentSession: null,
+    onSleep: (ms) => clock.advance(ms), // 5 秒おきの待ち
+    get: async () => { starts.push(clock.now() - sentAt); clock.advance(8000); return { data: { sessions: [] } }; }, // 確認 1 回に 8 秒かかる
+  });
+  sentAt = clock.now();
+  hook.issueRequestId();
+  hook.detachStream();
+  await settle();
+  assert.ok(starts.length >= 5, String(starts.length));
+  assert.ok(Math.max(...starts) < 120_000, `最後の確認の開始は送信から ${Math.max(...starts)} ミリ秒`);
+  const reads = starts.length;
+  await settle(50);
+  assert.equal(starts.length, reads);
+});
+
+test('会話が画面で確定していれば、会話を離れても一覧を確かめ直さない（続きの質問・最初の回答が届いた後）', async () => {
+  // 続きの質問（会話の ID がある）
+  const existing = loadHook({ currentSession: 'session-A', get: async () => ({ data: { sessions: [] } }) });
+  existing.hook.issueRequestId();
+  existing.hook.detachStream();
+  await settle(20);
+  assert.deepEqual(existing.calls.get, []);
+  assert.equal(existing.calls.sessions, 0);
+
+  // 新しい会話で送り、回答が届いて会話が確定した後に、別の会話へ移った
+  const answered = loadHook({ currentSession: null, get: async () => ({ data: { sessions: [] } }) });
+  answered.hook.issueRequestId();
+  answered.options.currentSession = 'session-new'; // 画面が setCurrentSession した後の描画
+  answered.hook.detachStream();
+  await settle(20);
+  assert.deepEqual(answered.calls.get, []);
+  assert.equal(answered.calls.sessions, 0);
+  // 印は消えているので、その後に新しいチャットへ移ってから離れても、確かめ直さない
+  answered.options.currentSession = null;
+  answered.hook.detachStream();
+  await settle(20);
+  assert.deepEqual(answered.calls.get, []);
+});
+
+test('確かめ直しは、送った時のモードの一覧を読む。画面が別のモードの一覧を出している間は、画面の一覧を入れ替えない', async (t) => {
+  const clock = fakeClock(t);
+  let sessions = [{ sessionId: 'old' }];
+  const { hook, calls, options } = loadHook({ currentSession: null, ragMode: 'law', get: async () => { clock.advance(5000); return { data: { sessions } }; } });
+  hook.issueRequestId(); // 法令の新しい会話で送った
+  options.ragMode = 'normal'; // 通常モードへ切り替えた
+  hook.detachStream();
+  await settle(5);
+  sessions = [{ sessionId: 'old' }, { sessionId: 'law-saved-later' }];
+  await settle();
+  assert.ok(calls.get.length >= 2);
+  assert.ok(calls.configs.every((config) => config.params.mode === 'law')); // 読むのは法令の一覧
+  assert.equal(calls.sessions, 0); // 通常モードの一覧を、法令の一覧で入れ替えない
+});
+
+test('チャットの画面を開き直した時（ほかの画面から戻った・読み込み直した）も、新しい会話が一覧に出るまで確かめ直す', async (t) => {
+  const clock = fakeClock(t);
+  const stored = fakeSessionStorage(t);
+  const KEY = 'eleknowledge.pendingNewConversation.chat';
+
+  const before = loadHook({ currentSession: null, get: async () => ({ data: { sessions: [] } }) });
+  before.hook.issueRequestId(); // 新しい会話で送り、回答が届く前にチャットの画面を離れた（hook は捨てられる）
+  // 印の中身は、対象（モード）と時刻だけ。質問の文・会話の ID・利用者の情報は置かない
+  assert.deepEqual([...stored.keys()], [KEY]);
+  assert.deepEqual(JSON.parse(stored.get(KEY)).map((mark) => Object.keys(mark).sort()), [['scope', 'sentAt', 'until']]);
+  assert.equal(JSON.parse(stored.get(KEY))[0].scope, 'normal');
+
+  let sessions = [{ sessionId: 'old' }];
+  const after = loadHook({ currentSession: null, get: async () => { clock.advance(5000); return { data: { sessions } }; } });
+  after.hook.resumeNewConversationWatch(); // 画面を開いた時に呼ぶ
+  await settle(5);
+  sessions = [{ sessionId: 'old' }, { sessionId: 'saved-later' }];
+  await settle();
+  assert.equal(after.calls.sessions, 2); // すぐの 1 回と、新しい会話が出た時の 1 回
+  assert.equal(stored.size, 0); // 期限を過ぎたら、印は消える
+
+  // 印が無ければ、開いた時に何もしない
+  const plain = loadHook({ currentSession: null, get: async () => ({ data: { sessions: [] } }) });
+  plain.hook.resumeNewConversationWatch();
+  await settle(20);
+  assert.deepEqual(plain.calls.get, []);
+
+  // 同期の送信・じっくり調べる: 画面の側で会話が確定したら（回答が届いた・受け付けられた）、印を消す。
+  // その後にチャットの画面を離れて戻っても、確かめ直さない
+  const answered = loadHook({ currentSession: null, get: async () => ({ data: { sessions: [] } }) });
+  answered.hook.issueRequestId();
+  assert.equal(stored.size, 1);
+  answered.options.currentSession = 'session-new'; // 画面が setCurrentSession した後の描画
+  answered.rerender();
+  assert.equal(stored.size, 0);
+  const back = loadHook({ currentSession: null, get: async () => ({ data: { sessions: [] } }) });
+  back.hook.resumeNewConversationWatch();
+  await settle(20);
+  assert.deepEqual(back.calls.get, []);
+});
+
+test('確かめ直しの途中でページを読み込み直しても、続きから確かめ直す（印は、期限まで残す）', async (t) => {
+  const clock = fakeClock(t);
+  const stored = fakeSessionStorage(t);
+  let sessions = [{ sessionId: 'old' }];
+  const before = loadHook({ currentSession: null, get: async () => ({ data: { sessions } }) });
+  before.hook.issueRequestId();
+  clock.advance(10_000);
+  before.hook.detachStream(); // 「新しいチャット」を押した（確かめ直しが始まる）
+  await settle(5);
+  assert.equal(stored.size, 1); // 確かめ直しを始めても、印は残る
+
+  // まだ保存されていない間に、F5 で読み込み直した（新しい hook。前の hook の確かめ直しは、画面と一緒に無くなる）
+  clock.advance(10_000);
+  const after = loadHook({ currentSession: null, get: async () => { clock.advance(5000); return { data: { sessions } }; } });
+  after.hook.resumeNewConversationWatch();
+  await settle(5);
+  assert.equal(after.calls.sessions, 1);
+  sessions = [{ sessionId: 'old' }, { sessionId: 'saved-after-reload' }]; // 読み込み直した後に保存された
+  await settle();
+  assert.equal(after.calls.sessions, 2);
+  // 読み込み直した時点で残り 100 秒（送信から 20 秒）。期限は、読み込み直しでは延びない
+  assert.equal(after.calls.get.length, 20);
+});
+
+test('手放した会話の確かめ直しの途中で、次の新しい会話の回答が届いても、手放した会話の確かめ直しは続ける', async (t) => {
+  const clock = fakeClock(t);
+  const stored = fakeSessionStorage(t);
+  let sessions = [{ sessionId: 'old' }];
+  const { hook, calls, options, rerender } = loadHook({ currentSession: null, get: async () => { clock.advance(5000); return { data: { sessions } }; } });
+  hook.issueRequestId(); // 会話 A（新しい会話）
+  hook.detachStream(); // A を手放して「新しいチャット」
+  await settle(3);
+  hook.issueRequestId(); // 会話 B（新しい会話）
+  options.currentSession = 'session-B'; // B の回答が届いて、会話が確定した
+  rerender();
+  assert.equal(stored.size, 1); // A の印は残る（B の分だけ消える）
+  sessions = [{ sessionId: 'old' }, { sessionId: 'session-B' }, { sessionId: 'session-A-saved-later' }];
+  await settle();
+  assert.ok(calls.sessions >= 2); // A が出た時に、画面の一覧を新しくした
+  assert.equal(stored.size, 0);
+});
+
+test('新しい会話のストリーミングを止めた時も、会話が保存されるまで一覧を確かめ直す（受付が届く前に止めた時も）。受け付けられなかった時（4xx）は確かめ直さない', async (t) => {
+  const clock = fakeClock(t);
+  for (const accepted of [true, false]) {
+    let sessions = [{ sessionId: 'old' }];
+    const stopped = loadHook({
+      currentSession: null,
+      get: async () => { clock.advance(5000); return { data: { sessions } }; },
+      readRagStream: async ({ onEvent }) => {
+        if (accepted) onEvent({ event: 'stage', data: { key: 'accepted', sessionId: 'session-new' } });
+        return { outcome: 'aborted' }; // 「止める」。質問が届いていれば、サーバーは走り切って、後から保存する
+      },
+    });
+    await stopped.hook.runStream({ clientRequestId: stopped.hook.issueRequestId() }, 'synthetic-token', 'u1');
+    await settle(5);
+    assert.equal(stopped.calls.sessions, 1, String(accepted));
+    sessions = [{ sessionId: 'old' }, { sessionId: 'session-new' }];
+    await settle();
+    assert.equal(stopped.calls.sessions, 2, String(accepted));
+  }
+
+  const rejected = loadHook({
+    currentSession: null,
+    get: async () => ({ data: { sessions: [] } }),
+    readRagStream: async () => ({ outcome: 'http_error', status: 400, body: { error: 'ValidationError' } }),
+  });
+  assert.equal(await rejected.hook.runStream({ clientRequestId: rejected.hook.issueRequestId() }, 'synthetic-token', 'u1'), 'rejected');
+  rejected.hook.detachStream();
+  await settle(20);
+  assert.deepEqual(rejected.calls.get, []);
 });
 
 test('続き 1: 読み直しが画面に出すための GET を待っている間に会話 B を開いたら、A の読み込み直しは反映されず、読み直しは left で終わる', async () => {
@@ -347,21 +614,23 @@ test('続き 2: 画面に出すための読み込み直しが返らなくても�
   assert.equal(recovering.value, false);
 });
 
-test('続き 3: 新しい会話の 504 の後、別のタブの会話 B が先に一覧に出ても確かめ続け、今回の会話 A が出た時にも一覧を新しくする', async () => {
+test('続き 3: 新しい会話の 504 の後、別のタブの会話 B が先に一覧に出ても確かめ続け、今回の会話 A が出た時にも一覧を新しくする', async (t) => {
   let listReads = 0;
   const lists = [['old'], ['old', 'B'], ['old', 'B'], ['old', 'B', 'A']];
+  const clock = fakeClock(t);
   const { hook, calls } = loadHook({
     currentSession: null,
     get: async () => {
       const ids = lists[Math.min(listReads, lists.length - 1)];
       listReads += 1;
+      clock.advance(5000);
       return { data: { sessions: ids.map((sessionId) => ({ sessionId })) } };
     },
   });
   hook.recoverTimedOut(504, hook.issueRequestId());
   await settle();
   assert.equal(calls.sessions, 3); // すぐの 1 回・B が出た時・A が出た時
-  assert.equal(listReads, 13);
+  assert.equal(listReads, 24);
   assert.ok(calls.configs.every((config) => config.timeout === 10000));
 });
 
