@@ -483,6 +483,8 @@ export function auditKbPublicationRefs(sourceRefs) {
     } else if (['pending', 'catalog_ambiguous'].includes(status)) {
       reason = 'unresolved_kb_reference';
     }
+    // 索引作り（sourceRefs）と同じ検査。実在しない日付や空の日付で索引作りが止まるものを先に報告する
+    if (!reason && ref.kb_resolved_at !== undefined && !validCalendarDate(ref.kb_resolved_at)) reason = 'kb_resolved_at_invalid';
     if (reason) violations.push({ referenceIndex: index, reason });
   }
   return violations;
