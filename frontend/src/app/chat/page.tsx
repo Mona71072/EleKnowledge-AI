@@ -316,7 +316,7 @@ export default function ChatPage() {
 
         // セッション一覧を取得
         await fetchSessions(initialMode);
-        resumeNewConversationWatch(); // 新しい会話の質問を送ったまま画面を離れていたら、その会話が一覧に出るまで確かめ直す
+        resumeNewConversationWatch(); // 新しい会話の質問を送ったまま画面を離れていたら、その会話が一覧に出るよう、期限まで確かめ直す
       } catch (err) {
         console.error('Initialize error:', err);
         // ログインが無い・切れた時だけログイン画面へ（ログイン画面はサインアウトする）。通信の失敗などはその場で案内する
