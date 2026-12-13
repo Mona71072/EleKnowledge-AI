@@ -4,6 +4,7 @@ import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from botocore.exceptions import ClientError
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -525,3 +526,143 @@ def test_contract_knowhow_only_claim_is_reference_only():
     assert contract["evidence"][1]["round"] == "previous"
     assert (contract["evidence"][2]["sourceKind"], contract["evidence"][2]["round"]) == ("document", "current")
     assert contract["responseType"] == "answer"
+
+
+def test_lambda_handler_propagates_generic_failure_without_original_context(monkeypatch, capsys):
+    job_id = "11111111-1111-4111-8111-111111111111"
+    secret = "secret-question-and-dynamodb-details"
+
+    class FailingTable:
+        def get_item(self, **kwargs):
+            raise RuntimeError(secret)
+
+    class FakeResource:
+        def Table(self, _name):
+            return FailingTable()
+
+    monkeypatch.setenv("RESEARCH_JOBS_TABLE", "jobs")
+    monkeypatch.setenv("CHATLOGS_TABLE", "chatlogs")
+    monkeypatch.setattr(research_worker.boto3, "resource", lambda *_args, **_kwargs: FakeResource())
+    monkeypatch.setattr(research_worker.boto3, "client", lambda *_args, **_kwargs: object())
+    research_worker._LOG_CONTEXT["requestId"] = "previous-invocation-request"
+
+    with pytest.raises(RuntimeError) as failure:
+        research_worker.lambda_handler({"jobId": job_id}, SimpleNamespace(aws_request_id="lambda-request"))
+
+    assert str(failure.value) == "Research worker failed"
+    assert failure.value.__cause__ is None
+    assert failure.value.__context__ is None
+    output = capsys.readouterr().out
+    assert '"event":"research_worker_unhandled"' in output
+    assert '"errorType":"RuntimeError"' in output
+    assert secret not in output
+    assert "previous-invocation-request" not in output
+
+
+def _worker_client_error(code, cancellation_reasons=None):
+    response = {"Error": {"Code": code, "Message": "private request and question details"}}
+    if cancellation_reasons is not None:
+        response["CancellationReasons"] = cancellation_reasons
+    return ClientError(response, "TransactWriteItems")
+
+
+def test_claim_job_only_treats_confirmed_condition_failure_as_already_claimed(monkeypatch):
+    condition_race = _worker_client_error("TransactionCanceledException", [
+        {"Code": "ConditionalCheckFailed"}, {"Code": "None"},
+    ])
+
+    def fail_with(error):
+        def invoke(*_args, **_kwargs):
+            raise error
+        return invoke
+
+    monkeypatch.setattr(research_worker.job_store, "claim_research_job", fail_with(condition_race))
+    assert research_worker._claim_job(object(), "jobs", {"userId": "u", "jobId": "j"}, "lease", None) is False
+
+    active_lock_race = _worker_client_error("TransactionCanceledException", [
+        {"Code": "None"}, {"Code": "ConditionalCheckFailed"},
+    ])
+    monkeypatch.setattr(research_worker.job_store, "claim_research_job", fail_with(active_lock_race))
+    assert research_worker._claim_job(object(), "jobs", {"userId": "u", "jobId": "j"}, "lease", None) is False
+
+    direct_condition_race = _worker_client_error("ConditionalCheckFailedException")
+    monkeypatch.setattr(research_worker.job_store, "claim_research_job", fail_with(direct_condition_race))
+    assert research_worker._claim_job(object(), "jobs", {"userId": "u", "jobId": "j"}, "lease", None) is False
+
+    for error in (
+        _worker_client_error("TransactionCanceledException", [{"Code": "TransactionConflict"}]),
+        _worker_client_error("TransactionCanceledException"),
+        _worker_client_error("TransactionConflictException"),
+        _worker_client_error("ProvisionedThroughputExceededException"),
+    ):
+        monkeypatch.setattr(research_worker.job_store, "claim_research_job", fail_with(error))
+        with pytest.raises(ClientError) as raised:
+            research_worker._claim_job(object(), "jobs", {"userId": "u", "jobId": "j"}, "lease", None)
+        assert raised.value is error
+
+
+@pytest.mark.parametrize("failure_name, failure_args", [
+    ("fail_queued_research_job", {"table_name": "jobs", "job": {"userId": "u", "jobId": "j"}, "error_code": "Internal"}),
+    ("fail_running_research_job", {"table_name": "jobs", "job": {"userId": "u", "jobId": "j", "quotaDay": "2026-12-13"}, "lease_token": "lease", "error_code": "Internal"}),
+])
+def test_failure_markers_suppress_only_confirmed_condition_races(monkeypatch, capsys, failure_name, failure_args):
+    condition_race = _worker_client_error("TransactionCanceledException", [
+        {"Code": "ConditionalCheckFailed"}, {"Code": "None"},
+    ])
+
+    def fail_with(error):
+        def invoke(*_args, **_kwargs):
+            raise error
+        return invoke
+
+    monkeypatch.setattr(research_worker.job_store, failure_name, fail_with(condition_race))
+    suppressor = getattr(research_worker, "_fail_queued" if "queued" in failure_name else "_fail_running")
+    suppressor(object(), **failure_args)
+    assert '"event":"research_' in capsys.readouterr().out
+
+    for error in (
+        _worker_client_error("TransactionCanceledException", [
+            {"Code": "None"}, {"Code": "ConditionalCheckFailed"},
+        ]),
+        _worker_client_error("TransactionCanceledException", [{"Code": "TransactionConflict"}]),
+        _worker_client_error("TransactionCanceledException"),
+        _worker_client_error("ProvisionedThroughputExceededException"),
+    ):
+        monkeypatch.setattr(research_worker.job_store, failure_name, fail_with(error))
+        with pytest.raises(ClientError) as raised:
+            suppressor(object(), **failure_args)
+        assert raised.value is error
+        assert "_failure_race" not in capsys.readouterr().out
+
+
+def test_lambda_handler_keeps_invalid_job_id_as_noop_and_clears_previous_log_context(monkeypatch, capsys):
+    def unexpected_aws_call(*_args, **_kwargs):
+        pytest.fail("invalid job IDs must not call AWS")
+
+    monkeypatch.setattr(research_worker.boto3, "resource", unexpected_aws_call)
+    monkeypatch.setattr(research_worker.boto3, "client", unexpected_aws_call)
+    research_worker._LOG_CONTEXT["requestId"] = "previous-invocation-request"
+
+    assert research_worker.lambda_handler({"jobId": "invalid"}, SimpleNamespace()) is None
+    assert research_worker._LOG_CONTEXT == {}
+    assert capsys.readouterr().out == ""
+
+
+def test_lambda_handler_keeps_missing_job_as_processed_noop(monkeypatch, capsys):
+    class EmptyTable:
+        def get_item(self, **_kwargs):
+            return {}
+
+    class FakeResource:
+        def Table(self, _name):
+            return EmptyTable()
+
+    monkeypatch.setenv("RESEARCH_JOBS_TABLE", "jobs")
+    monkeypatch.setenv("CHATLOGS_TABLE", "chatlogs")
+    monkeypatch.setattr(research_worker.boto3, "resource", lambda *_args, **_kwargs: FakeResource())
+    monkeypatch.setattr(research_worker.boto3, "client", lambda *_args, **_kwargs: object())
+
+    assert research_worker.lambda_handler(
+        {"jobId": "11111111-1111-4111-8111-111111111111"}, SimpleNamespace()
+    ) is None
+    assert '"event":"research_job_missing"' in capsys.readouterr().out

@@ -574,6 +574,35 @@ def _log(event, **fields):
     print(json.dumps(record, separators=(",", ":"), ensure_ascii=False))
 
 
+def _is_condition_failure_race(error, expected_condition_indexes=None):
+    """Only a confirmed condition that represents a lost state race is expected."""
+    if not isinstance(error, ClientError):
+        return False
+    response = error.response or {}
+    code = response.get("Error", {}).get("Code")
+    if code == "ConditionalCheckFailedException":
+        return expected_condition_indexes is None
+    if code != "TransactionCanceledException":
+        return False
+    reasons = response.get("CancellationReasons")
+    if not isinstance(reasons, list) or not reasons:
+        return False
+    reason_codes = []
+    for reason in reasons:
+        if not isinstance(reason, dict):
+            return False
+        reason_code = reason.get("Code")
+        if reason_code not in ("None", "ConditionalCheckFailed"):
+            return False
+        reason_codes.append(reason_code)
+    if expected_condition_indexes is None:
+        expected_condition_indexes = range(len(reason_codes))
+    return any(
+        0 <= index < len(reason_codes) and reason_codes[index] == "ConditionalCheckFailed"
+        for index in expected_condition_indexes
+    )
+
+
 def _model_client(app, deadline):
     """残り時間に収まる読み取り上限の Bedrock クライアント（再試行なし）。期限がなければ app.py の既定。"""
     if deadline is None:
@@ -1429,7 +1458,7 @@ def _claim_job(client, table_name, job, lease_token, now):
         )
         return True
     except ClientError as error:
-        if error.response.get("Error", {}).get("Code") == "TransactionCanceledException":
+        if _is_condition_failure_race(error):
             return False
         raise
 
@@ -1441,7 +1470,10 @@ def _fail_queued(client, table_name, job, error_code):
             quota_day=job.get("quotaDay"), now=_now(), error_code=error_code,
         )
     except ClientError as error:
-        _log("research_queued_failure_race", errorType=type(error).__name__)
+        if _is_condition_failure_race(error, expected_condition_indexes=(0,)):
+            _log("research_queued_failure_race", errorType=type(error).__name__)
+            return
+        raise
 
 
 def answer_message_id(job):
@@ -1497,7 +1529,10 @@ def _fail_running(client, table_name, job, lease_token, error_code):
             now=_now(), error_code=error_code,
         )
     except ClientError as error:
-        _log("research_failure_race", errorType=type(error).__name__)
+        if _is_condition_failure_race(error, expected_condition_indexes=(0,)):
+            _log("research_failure_race", errorType=type(error).__name__)
+            return
+        raise
 
 
 def _previous_context(chatlogs, s3, bucket, job, now, store_enabled, current_question=""):
@@ -1618,6 +1653,8 @@ def _process(job_id, context):
 
 
 def lambda_handler(event, context):
+    # Lambda may reuse this process. Clear correlation data before validation or any fallible AWS call.
+    _LOG_CONTEXT.clear()
     job_id = event.get("jobId") if isinstance(event, dict) else None
     try:
         if not isinstance(job_id, str) or str(uuid.UUID(job_id)) != job_id:
@@ -1626,6 +1663,8 @@ def lambda_handler(event, context):
         return None
     try:
         _process(job_id, context)
+        return None
     except Exception as error:
         _log("research_worker_unhandled", errorType=type(error).__name__)
-    return None
+    # Raise outside the except block so the source exception is not retained as __context__.
+    raise RuntimeError("Research worker failed") from None
