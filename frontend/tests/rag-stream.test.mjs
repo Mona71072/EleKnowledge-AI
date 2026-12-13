@@ -716,7 +716,10 @@ test('④ 新しい会話の 504: 直後の一覧に無かった会話が後か�
   const result = await refreshSessionsWhileWaiting({
     attempts: 12, wait: noWait, isCurrent: () => true,
     listSessionIds: async () => lists[Math.min(reads++, lists.length - 1)],
-    refresh: async () => { refreshes += 1; },
+    refresh: async () => {
+      refreshes += 1;
+      return refreshes === 1 ? ['old'] : ['old', 'new-session'];
+    },
     isAuthError: () => false,
   });
   assert.deepEqual(result, { outcome: 'finished', refreshes: 2 });
@@ -728,10 +731,14 @@ test('④ 新しい会話の 504: 直後の一覧に無かった会話が後か�
 test('続き 3: 別のタブの会話 B が先に一覧に出ても終えず、今回の会話 A が後から出た時にも一覧を新しくする', async () => {
   const lists = [['old'], ['old', 'B'], ['old', 'B'], ['old', 'B', 'A']];
   let reads = 0;
+  let refreshes = 0;
   const result = await refreshSessionsWhileWaiting({
     attempts: 6, wait: noWait, isCurrent: () => true,
     listSessionIds: async () => lists[Math.min(reads++, lists.length - 1)],
-    refresh: async () => {},
+    refresh: async () => {
+      refreshes += 1;
+      return refreshes === 1 ? ['old'] : refreshes === 2 ? ['old', 'B'] : ['old', 'B', 'A'];
+    },
     isAuthError: () => false,
   });
   // すぐの 1 回・B が出た時・A が出た時。同じ一覧が続く間は新しくしない
@@ -740,7 +747,7 @@ test('続き 3: 別のタブの会話 B が先に一覧に出ても終えず、�
 
 test('④ 新しい会話が出ないまま尽きる・別の会話へ移る・認証切れでは、一覧の確かめ直しを止める', async () => {
   let refreshes = 0;
-  const base = { wait: noWait, refresh: async () => { refreshes += 1; }, isAuthError: () => false };
+  const base = { wait: noWait, refresh: async () => { refreshes += 1; return ['old']; }, isAuthError: () => false };
   assert.deepEqual(await refreshSessionsWhileWaiting({
     ...base, attempts: 3, isCurrent: () => true, listSessionIds: async () => ['old'],
   }), { outcome: 'finished', refreshes: 1 });
@@ -765,6 +772,206 @@ test('④ 新しい会話が出ないまま尽きる・別の会話へ移る・�
   }), { outcome: 'finished', refreshes: 1 });
 });
 
+test('項目32: 最初の一覧ID取得中に画面を離れたら、成功しても即時refreshしない', async () => {
+  let release;
+  let current = true;
+  let refreshes = 0;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const result = refreshSessionsWhileWaiting({
+    attempts: 3, wait: noWait, isCurrent: () => current,
+    listSessionIds: () => pending,
+    refresh: async () => { refreshes += 1; return ['old']; },
+    isAuthError: () => false,
+  });
+  await Promise.resolve();
+  current = false;
+  release(['old']);
+  assert.deepEqual(await result, { outcome: 'left', refreshes: 0 });
+});
+
+test('項目32: 最初の一覧ID取得中に画面を離れたら、失敗しても即時refreshしない', async () => {
+  let fail;
+  let current = true;
+  let refreshes = 0;
+  const pending = new Promise((_, reject) => { fail = reject; });
+  const result = refreshSessionsWhileWaiting({
+    attempts: 3, wait: noWait, isCurrent: () => current,
+    listSessionIds: () => pending,
+    refresh: async () => { refreshes += 1; return ['old']; },
+    isAuthError: () => false,
+  });
+  await Promise.resolve();
+  current = false;
+  fail(new Error('temporary failure'));
+  assert.deepEqual(await result, { outcome: 'left', refreshes: 0 });
+});
+
+test('項目42: 一覧の更新失敗は同じ新規IDを次の回で再試行し、実際に表示したIDだけを既知にする', async () => {
+  const lists = [['old'], ['old', 'new-a', 'new-b'], ['old', 'new-a', 'new-b'], ['old', 'new-a', 'new-b']];
+  let reads = 0;
+  let refreshes = 0;
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 3, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => lists[Math.min(reads++, lists.length - 1)],
+    refresh: async () => {
+      refreshes += 1;
+      if (refreshes === 1) return ['old'];
+      if (refreshes === 2) return 'failed';
+      return ['old', 'new-a', 'new-b'];
+    },
+    isAuthError: () => false,
+  });
+  assert.deepEqual(result, { outcome: 'finished', refreshes: 3 });
+  assert.equal(reads, 4);
+});
+
+test('項目42: 初回一覧にあっても画面に反映されなかったIDは、部分更新後も再試行する', async () => {
+  const lists = [['a', 'b'], ['a', 'b'], ['a', 'b']];
+  let reads = 0;
+  let refreshes = 0;
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 2, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => lists[Math.min(reads++, lists.length - 1)],
+    refresh: async () => {
+      refreshes += 1;
+      return refreshes < 3 ? ['a'] : ['a', 'b'];
+    },
+    isAuthError: () => false,
+  });
+  assert.deepEqual(result, { outcome: 'finished', refreshes: 3 });
+  assert.equal(reads, 3);
+});
+
+test('項目43: 最初の一覧取得が失敗しても、即時表示IDを基準に後から出たIDを拾う', async () => {
+  const lists = [['old', 'visible'], ['old', 'visible', 'new']];
+  let reads = 0;
+  let refreshes = 0;
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 2, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('initial list failed');
+      return lists[reads - 2];
+    },
+    refresh: async () => {
+      refreshes += 1;
+      return refreshes === 1 ? ['old', 'visible'] : ['old', 'visible', 'new'];
+    },
+    isAuthError: () => false,
+  });
+  assert.deepEqual(result, { outcome: 'finished', refreshes: 2 });
+  assert.equal(reads, 3);
+});
+
+test('項目43: 最初の一覧取得と即時refreshが空でも、次に出たIDを画面へ反映する', async () => {
+  let reads = 0;
+  let refreshes = 0;
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 1, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => {
+      reads += 1;
+      if (reads === 1) throw new Error('initial list failed');
+      return ['new'];
+    },
+    refresh: async () => { refreshes += 1; return refreshes === 1 ? [] : ['new']; },
+    isAuthError: () => false,
+  });
+  assert.deepEqual(result, { outcome: 'finished', refreshes: 2 });
+});
+
+test('項目43: 初回refreshの失敗を再試行し、同じIDの再表示では余分な更新をしない', async () => {
+  let refreshes = 0;
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 3, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => ['old'],
+    refresh: async () => {
+      refreshes += 1;
+      return refreshes === 1 ? 'failed' : ['old'];
+    },
+    isAuthError: () => false,
+  });
+  assert.deepEqual(result, { outcome: 'finished', refreshes: 2 });
+});
+
+test('項目43: 初回refreshの例外・時間切れは再試行し、認証切れはその場で終わる', async () => {
+  let reads = 0;
+  let refreshes = 0;
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 2, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => { reads += 1; return ['old']; },
+    refresh: async () => {
+      refreshes += 1;
+      if (refreshes === 1) throw new Error('temporary refresh failure');
+      if (refreshes === 2) return never();
+      return ['old'];
+    },
+    isAuthError: () => false,
+    stepDeadline: noWait,
+  });
+  assert.deepEqual(result, { outcome: 'finished', refreshes: 3 });
+  const expired = Object.assign(new Error('401'), { status: 401 });
+  let authRefreshes = 0;
+  assert.deepEqual(await refreshSessionsWhileWaiting({
+    attempts: 3, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => ['old'],
+    refresh: async () => { authRefreshes += 1; return 'auth'; },
+    isAuthError: () => false,
+  }), { outcome: 'auth', refreshes: 1 });
+  assert.equal(authRefreshes, 1);
+  let thrownAuthRefreshes = 0;
+  assert.deepEqual(await refreshSessionsWhileWaiting({
+    attempts: 3, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => ['old'],
+    refresh: async () => { thrownAuthRefreshes += 1; throw expired; },
+    isAuthError: (err) => err === expired,
+  }), { outcome: 'auth', refreshes: 1 });
+  assert.equal(thrownAuthRefreshes, 1);
+});
+
+test('項目43: 別モードでrefreshをskipした場合はseenに加えず、表示できる回で更新する', async () => {
+  let reads = 0;
+  let refreshes = 0;
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 2, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => { reads += 1; return ['old', 'new']; },
+    refresh: async () => {
+      refreshes += 1;
+      return refreshes === 1 ? 'skipped' : ['old', 'new'];
+    },
+    isAuthError: () => false,
+  });
+  assert.deepEqual(result, { outcome: 'finished', refreshes: 2 });
+  assert.equal(reads, 3);
+});
+
+test('期限直前に始めたID確認は期限後に返っても新規IDを画面へ反映する', async () => {
+  let release;
+  let reads = 0;
+  let refreshes = 0;
+  let shouldContinue = true;
+  let announceRead;
+  const readStarted = new Promise((resolve) => { announceRead = resolve; });
+  const pendingIds = new Promise((resolve) => { release = resolve; });
+  const result = refreshSessionsWhileWaiting({
+    attempts: 2, wait: noWait, isCurrent: () => true,
+    shouldContinue: () => shouldContinue,
+    listSessionIds: () => {
+      reads += 1;
+      if (reads === 2) announceRead();
+      return reads === 1 ? Promise.resolve(['old']) : reads === 2 ? pendingIds : Promise.resolve(['old', 'new']);
+    },
+    refresh: async () => {
+      refreshes += 1;
+      return refreshes === 1 ? ['old'] : ['old', 'new'];
+    },
+    isAuthError: () => false,
+  });
+  await readStarted;
+  shouldContinue = false;
+  release(['old', 'new']);
+  assert.deepEqual(await result, { outcome: 'finished', refreshes: 2 });
+});
+
 test('続き 2: 会話一覧の確認が返らなくても、時間切れで次の回へ進み、期限で終わる', async () => {
   let reads = 0;
   const result = await refreshSessionsWhileWaiting({
@@ -774,7 +981,7 @@ test('続き 2: 会話一覧の確認が返らなくても、時間切れで次�
     isAuthError: () => false,
     stepDeadline: noWait,
   });
-  assert.deepEqual(result, { outcome: 'finished', refreshes: 1 });
+  assert.deepEqual(result, { outcome: 'finished', refreshes: 4 });
   assert.equal(reads, 4);
 });
 

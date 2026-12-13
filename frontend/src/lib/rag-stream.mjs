@@ -305,57 +305,85 @@ export async function recoverSavedAnswer({
 /**
  * 新しい会話の回答が画面に届かなかったとき、会話の一覧を一定の間確かめ直す（#255 レビュー ④）。
  *
- * 新しい会話の ID は画面に無いので、どの会話かは当てにいかない。確認のたびに、それまでに見た一覧に無かった
- * 会話が出たら画面の一覧を新しくし、見た会話に加えて、期限まで確認を続ける（別のタブで作った会話が先に出ても、
+ * 新しい会話の ID は画面に無いので、どの会話かは当てにいかない。確認のたびに、画面へ反映していない
+ * 会話が出たら画面の一覧を新しくし、実際に画面へ反映した ID を記録して、期限まで確認を続ける（別のタブで作った会話が先に出ても、
  * 今回の会話が後から出たときに拾うため）。途中の確認は listSessionIds で一覧の ID だけを見る
  * （毎回画面の一覧を読み込み直すと「読み込み中」がちらつくため）。
+ * refresh は画面に反映した ID の配列を返す。'failed' / 'skipped'・例外・時間切れは次の回で再試行し、'auth' は終了する。
  *
  * shouldContinue（省ける）は、次の確認を始めてよいか。false なら、次の確認を始めずに finished で終える。
  * 始めた確認の結果は、その間に false になっても反映する（期限の直前に始めた確認が、期限の後に返った時に捨てないため）。
  *
  * @param {{ attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
- *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<unknown>,
+ *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<readonly string[] | 'failed' | 'auth' | 'skipped'>,
  *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown>,
  *           shouldContinue?: () => boolean }} options
  * @returns {Promise<{ outcome: 'finished' | 'left' | 'auth', refreshes: number }>}
  *   finished は期限まで確かめ終えた、left は画面が別の会話へ移った、auth は認証切れ。
- *   refreshes は画面の一覧を新しくした回数（すぐの 1 回を含む）
+ *   refreshes は画面の一覧を更新しようとした回数（すぐの 1 回を含む）
  */
 export async function refreshSessionsWhileWaiting({
   attempts, wait, isCurrent, listSessionIds, refresh, isAuthError, stepDeadline, shouldContinue,
 }) {
-  let seen = null;
+  // seen は画面へ実際に反映した ID だけにする。部分更新・失敗した ID は次の回でも拾う。
+  const seen = new Set();
+  let refreshNeeded = false;
   let refreshes = 0;
   const readIds = async () => {
     const ids = await raceStep(listSessionIds(), stepDeadline);
     if (ids === STEP_TIMED_OUT) throw new Error('session list timed out');
-    return Array.isArray(ids) ? ids : [];
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
   };
   const refreshList = async () => {
     refreshes += 1;
-    await raceStep(refresh(), stepDeadline);
+    try {
+      const result = await raceStep(refresh(), stepDeadline);
+      if (result === STEP_TIMED_OUT || result === 'failed' || result === 'skipped') return 'retry';
+      if (result === 'auth') return 'auth';
+      if (!Array.isArray(result)) return 'retry';
+      for (const id of result) {
+        if (typeof id !== 'string') continue;
+        seen.add(id);
+      }
+      return 'refreshed';
+    } catch (err) {
+      if (isAuthError(err)) return 'auth';
+      return 'retry';
+    }
   };
-  try {
-    seen = new Set(await readIds());
-  } catch (err) {
-    if (isAuthError(err)) return { outcome: 'auth', refreshes };
-  }
-  await refreshList(); // すぐ 1 回は画面の一覧を新しくする（それまでに保存されていれば、ここで出る）
+
+  let initialReadError;
+  try { await readIds(); } catch (err) { initialReadError = err; }
+  // 最初の一覧を待っている間に画面を離れたら、成功・失敗どちらでも即時更新しない。
+  if (!isCurrent()) return { outcome: 'left', refreshes };
+  if (initialReadError && isAuthError(initialReadError)) return { outcome: 'auth', refreshes };
+  const firstRefresh = await refreshList(); // すぐ 1 回は画面の一覧を新しくする
+  if (firstRefresh === 'auth') return { outcome: 'auth', refreshes };
+  refreshNeeded = firstRefresh === 'retry';
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     await wait();
     if (!isCurrent()) return { outcome: 'left', refreshes };
     if (shouldContinue && !shouldContinue()) return { outcome: 'finished', refreshes };
+    let ids;
     try {
-      const ids = await readIds();
-      if (!isCurrent()) return { outcome: 'left', refreshes };
-      if (seen === null) {
-        seen = new Set(ids); // 最初の確認が失敗していたときは、ここから数える
-      } else if (ids.some((id) => !seen.has(id))) {
-        for (const id of ids) seen.add(id);
-        await refreshList();
-      }
+      ids = await readIds();
     } catch (err) {
+      if (!isCurrent()) return { outcome: 'left', refreshes };
       if (isAuthError(err)) return { outcome: 'auth', refreshes };
+      // 一覧が一時的に失敗しても、画面更新自体に失敗していれば次の回で再試行する。
+      if (refreshNeeded) {
+        const refreshed = await refreshList();
+        if (refreshed === 'auth') return { outcome: 'auth', refreshes };
+        refreshNeeded = refreshed === 'retry';
+      }
+      continue;
+    }
+    if (!isCurrent()) return { outcome: 'left', refreshes };
+    const foundUnseenId = ids.some((id) => !seen.has(id));
+    if (refreshNeeded || foundUnseenId) {
+      const refreshed = await refreshList();
+      if (refreshed === 'auth') return { outcome: 'auth', refreshes };
+      refreshNeeded = refreshed === 'retry';
     }
   }
   return { outcome: isCurrent() ? 'finished' : 'left', refreshes };

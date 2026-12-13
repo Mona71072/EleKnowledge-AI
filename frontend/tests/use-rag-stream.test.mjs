@@ -44,10 +44,15 @@ function loadHook({
     useRef: (value) => ({ current: value }),
     useEffect: (effect) => { effects.push(effect); effect(); },
   };
-  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], errors: [], timing: [] };
+  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], visibleSessionIds: [], errors: [], timing: [] };
   const axios = {
     __esModule: true,
-    default: { get: async (url, config) => { calls.get.push(url); calls.configs.push(config); return get(url, config); } },
+    default: { get: async (url, config) => {
+      calls.get.push(url); calls.configs.push(config);
+      const response = await get(url, config);
+      if (Array.isArray(response?.data?.sessions)) calls.visibleSessionIds = response.data.sessions.map((session) => session.sessionId);
+      return response;
+    } },
   };
   const slowTimers = [];
   const lib = {
@@ -77,7 +82,7 @@ function loadHook({
     setCurrentSession() {}, setError: (message) => calls.errors.push(message), setLoading() {},
     getAuthToken: async () => 'synthetic-token',
     handleAuthenticationError: (err) => err?.status === 401,
-    fetchSessions: async (mode) => { calls.sessions += 1; calls.sessionModes.push(mode); },
+    fetchSessions: async (mode) => { calls.sessions += 1; calls.sessionModes.push(mode); return calls.visibleSessionIds; },
     fetchSessionMessages: (sessionId, mode, stillWanted) => {
       hook.detachStream(); // 画面の fetchSessionMessages と同じく、最初の await より前に呼ぶ
       calls.reloads.push(sessionId);
