@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Lambda のログのうち、Firehose のバックアップを始める前の分を、保管用バケットへ 1 回だけ書き出す（2026-12-14）。
+"""Lambda のログを、CloudWatch Logs から保管用バケットへ書き出す（2026-12-14）。
 
-Firehose（chat-archive-template.yaml の LambdaLogBackup）は、サブスクリプションを作った後のログしか送らない。
-それより前に CloudWatch Logs に残っている分を、同じ置き場所の backfill/ に書く。
+Firehose（chat-archive-template.yaml の LambdaLogBackup）は、サブスクリプションを作った後に受け取ったログしか送らない。
+このスクリプトは次の 2 つに使う。どちらも、Firehose と同じ置き場所の backfill/ に書く。
 
-- 読む範囲: CloudWatch Logs が受け取った時刻（ingestionTime）が、サブスクリプション（eleknowledge-log-backup）を
-  作った時刻より前のイベント。サブスクリプションは作った後に受け取ったイベントだけを送るので、境目はイベントの時刻
-  （timestamp）ではなく受け取った時刻で切る。イベントの時刻は受け取った時刻より前なので、読む範囲は作った時刻に
-  余裕（BOUNDARY_SLACK_MS）を足したところまでとし、その中から受け取った時刻で選ぶ
+1. 既定: サブスクリプションを作る前の分を 1 回だけ書き出す
+2. 取り直し（--ingested-from / --ingested-to）: S3 に書けない障害で Firehose が配信をあきらめた区間を、
+   CloudWatch Logs に残っているうちに取り直す（Firehose は最大 24 時間やり直した後に捨てる）
+
+- 選び方: CloudWatch Logs が受け取った時刻（ingestionTime）で選ぶ。サブスクリプションは作った後に受け取ったイベント
+  だけを送るので、境目はイベントの時刻（timestamp）ではなく受け取った時刻で切る。作った時刻ちょうどに受け取った
+  イベントは、Firehose に届いたか公開の仕様で確かめられないので、書き出しにも含める（重なりはイベントの id で見分ける）
+- 読む範囲: FilterLogEvents はイベントの時刻でしか絞れない。CloudWatch Logs は 14 日前から 2 時間先までの時刻を
+  受け付けるので、受け取った時刻の範囲に、その分の余裕を足して読んでから選ぶ
 - 書く形: Firehose が書くものと同じ形（CloudWatch Logs のサブスクリプションの 1 件 = JSON 1 行。
   logEvents に id・timestamp・message）。目印に "backfill": true を足す。gzip で圧縮する
-- 置き場所: s3://<bucket>/logs/lambda/<関数名>/backfill/<サブスクリプションを作った時刻>/YYYY/MM/DD/<関数名>-YYYY-MM-DD.json.gz
-  （UTC の日ごと）。サブスクリプションを作り直すと別のフォルダになり、止めていた間の分も拾える（前の分と重なった
-  イベントは id で見分ける）
+- 置き場所: s3://<bucket>/logs/lambda/<関数名>/backfill/<区間>/YYYY/MM/DD/<関数名>-YYYY-MM-DD.json.gz
+  （イベントの時刻の UTC の日ごと）。<区間> は、既定ならサブスクリプションを作った時刻（ミリ秒）、取り直しなら
+  recover-<開始>-<終わり>（ミリ秒）。サブスクリプションを作り直すと別のフォルダになり、止めていた間の分も拾える
+  （前の分と重なったイベントは id で見分ける）
 - 既にあるキーには書かない（上書きしない）。同じサブスクリプションで流し直すと、書いた日は飛ばす。
   同時に 2 つ流しても上書きしないよう、S3 には「無い時だけ書く」（IfNoneMatch）で書く
 - ログの本文は画面に出さない（件数とキーだけ）
@@ -20,6 +26,9 @@ Firehose（chat-archive-template.yaml の LambdaLogBackup）は、サブスク�
 使い方:
   AWS_PROFILE=<profile> python scripts/ops/backup_lambda_logs.py --env dev --dry-run
   AWS_PROFILE=<profile> python scripts/ops/backup_lambda_logs.py --env dev
+  # 取り直し（受け取った時刻の区間。UTC の ISO 8601。両端を含む）
+  AWS_PROFILE=<profile> python scripts/ops/backup_lambda_logs.py --env dev \
+      --ingested-from 2026-12-20T00:00:00Z --ingested-to 2026-12-21T06:00:00Z --dry-run
 """
 from __future__ import annotations
 
@@ -34,7 +43,11 @@ from typing import Any, Iterable, Iterator, Mapping
 FUNCTION_NAMES = ["rag-{env}", "rag-stream-{env}"]
 SUBSCRIPTION_FILTER_NAME = "eleknowledge-log-backup"
 ARCHIVE_STACK = "eleknowledge-chat-archive-{env}"
-BOUNDARY_SLACK_MS = 60 * 60 * 1000  # イベントの時刻が受け取った時刻より遅れて見える分の余裕（読むだけ。選ぶのは ingestionTime）
+# 受け取った時刻の範囲から、読むイベントの時刻の範囲を広げる余裕（読むだけ。選ぶのは ingestionTime）。
+# CloudWatch Logs（PutLogEvents）は 14 日前から 2 時間先までの時刻を受け付ける
+PAST_SLACK_MS = 14 * 24 * 60 * 60 * 1000
+FUTURE_SLACK_MS = 3 * 60 * 60 * 1000
+CONFLICT_RETRIES = 3  # S3 の 409（条件付きの書込みの衝突）をやり直す回数
 EVENTS_PER_RECORD = 1000  # 1 行（1 件）に入れるイベントの数の上限。読む側で 1 行が大きくなりすぎないように
 
 
@@ -51,29 +64,33 @@ def subscription_start_ms(logs, group: str) -> int:
     raise BackfillError(f"{group} にバックアップのサブスクリプションがありません。先にスタックを配備してください。")
 
 
-def read_events(logs, group: str, subscribed_ms: int) -> Iterator[dict[str, Any]]:
-    """サブスクリプションを作る前に受け取った（ingestionTime < subscribed_ms）イベントを返す。
+def read_events(logs, group: str, ingested_from: int | None, ingested_to: int) -> Iterator[dict[str, Any]]:
+    """受け取った時刻が ingested_from 以上・ingested_to 以下のイベントを返す（ingested_from が None なら最初から）。
 
     FilterLogEvents はイベントの時刻（timestamp）でしか絞れないので、余裕を足した範囲を読んでから選ぶ。
     """
+    start = 0 if ingested_from is None else max(0, ingested_from - PAST_SLACK_MS)
     paginator = logs.get_paginator("filter_log_events")
-    for page in paginator.paginate(logGroupName=group, startTime=0, endTime=subscribed_ms + BOUNDARY_SLACK_MS):
+    for page in paginator.paginate(logGroupName=group, startTime=start, endTime=ingested_to + FUTURE_SLACK_MS):
         for e in page.get("events", []):
             ingested = e.get("ingestionTime")
-            if isinstance(ingested, int) and ingested < subscribed_ms:
-                yield e
+            if not isinstance(ingested, int) or ingested > ingested_to:
+                continue
+            if ingested_from is not None and ingested < ingested_from:
+                continue
+            yield e
 
 
 def day_of(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
-def object_key(function_name: str, subscribed_ms: int, day: str) -> str:
+def object_key(function_name: str, window: str, day: str) -> str:
     y, m, d = day.split("-")
-    return f"logs/lambda/{function_name}/backfill/{subscribed_ms}/{y}/{m}/{d}/{function_name}-{day}.json.gz"
+    return f"logs/lambda/{function_name}/backfill/{window}/{y}/{m}/{d}/{function_name}-{day}.json.gz"
 
 
-def build_objects(group: str, function_name: str, subscribed_ms: int,
+def build_objects(group: str, function_name: str, window: str,
                   events: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, bytes]]:
     """UTC の日ごとに、{キー: (イベント数, gzip の中身)} を作る。1 行は 1 つのログストリームのイベントの塊。"""
     by_day: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
@@ -101,7 +118,7 @@ def build_objects(group: str, function_name: str, subscribed_ms: int,
                     "backfill": True,
                     "logEvents": chunk,
                 }, ensure_ascii=False))
-        out[object_key(function_name, subscribed_ms, day)] = (count, gzip.compress(("\n".join(lines) + "\n").encode("utf-8")))
+        out[object_key(function_name, window, day)] = (count, gzip.compress(("\n".join(lines) + "\n").encode("utf-8")))
     return out
 
 
@@ -110,15 +127,24 @@ def _error_code(err) -> str:
 
 
 def put_if_absent(s3, bucket: str, key: str, body: bytes) -> bool:
-    """キーが無い時だけ書く。既にあれば（同時に流した別の実行が先に書いた時も）False。"""
+    """キーが無い時だけ書く。既にあれば（同時に流した別の実行が先に書いた時も。412）False。
+
+    409（同じキーへの書込み・削除と衝突した。キーがあるとは限らない）は、同じ条件でやり直す。
+    やり直しを使い切ったら例外のまま返す（書けたことにしない）。
+    """
     from botocore.exceptions import ClientError
-    try:
-        s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/gzip", IfNoneMatch="*")
-        return True
-    except ClientError as err:
-        if _error_code(err) in ("PreconditionFailed", "412", "ConditionalRequestConflict", "409"):
-            return False
-        raise
+    for attempt in range(CONFLICT_RETRIES + 1):
+        try:
+            s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/gzip", IfNoneMatch="*")
+            return True
+        except ClientError as err:
+            code = _error_code(err)
+            if code in ("PreconditionFailed", "412"):
+                return False
+            if code in ("ConditionalRequestConflict", "409") and attempt < CONFLICT_RETRIES:
+                continue
+            raise
+    raise AssertionError("unreachable")
 
 
 def key_exists(s3, bucket: str, key: str) -> bool:
@@ -141,15 +167,40 @@ def archive_bucket(cfn, env: str) -> str:
     raise BackfillError(f"スタック {stack} に ArchiveBucketName の出力がありません。")
 
 
-def run(env: str, logs, s3, bucket: str, dry_run: bool, out=print) -> dict[str, int]:
+def _iso(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
+
+
+def parse_utc_ms(value: str) -> int:
+    """UTC の ISO 8601（末尾 Z か +00:00）をミリ秒にする。時差の無い書き方は受け付けない（取り違えを防ぐ）。"""
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as err:
+        raise BackfillError(f"時刻の書き方が読めません: {value}（例: 2026-12-20T00:00:00Z）") from err
+    if dt.tzinfo is None or dt.utcoffset() != timezone.utc.utcoffset(None):
+        raise BackfillError(f"時刻は UTC で書いてください（末尾に Z）: {value}")
+    return int(dt.timestamp() * 1000)
+
+
+def run(env: str, logs, s3, bucket: str, dry_run: bool, out=print,
+        recover: tuple[int, int] | None = None) -> dict[str, int]:
+    """既定はサブスクリプションを作る前の分。recover=(開始, 終わり) なら、その区間に受け取った分（両端を含む）。"""
     totals = {"events": 0, "written": 0, "skipped": 0}
+    if recover is not None and recover[0] > recover[1]:
+        raise BackfillError("--ingested-from が --ingested-to より後です。")
     for name in FUNCTION_NAMES:
         function_name = name.format(env=env)
         group = f"/aws/lambda/{function_name}"
-        subscribed_ms = subscription_start_ms(logs, group)
-        objects = build_objects(group, function_name, subscribed_ms, read_events(logs, group, subscribed_ms))
-        started = datetime.fromtimestamp(subscribed_ms / 1000, tz=timezone.utc).isoformat()
-        out(f"{group}: サブスクリプションの開始 {started} より前に受け取った分 / {len(objects)} 日分")
+        if recover is None:
+            subscribed_ms = subscription_start_ms(logs, group)
+            ingested_from, ingested_to, window = None, subscribed_ms, str(subscribed_ms)
+            label = f"サブスクリプションの開始 {_iso(subscribed_ms)} まで（ちょうどを含む）に受け取った分"
+        else:
+            ingested_from, ingested_to = recover
+            window = f"recover-{ingested_from}-{ingested_to}"
+            label = f"{_iso(ingested_from)} から {_iso(ingested_to)} までに受け取った分（取り直し）"
+        objects = build_objects(group, function_name, window, read_events(logs, group, ingested_from, ingested_to))
+        out(f"{group}: {label} / {len(objects)} 日分")
         for key, (count, body) in objects.items():
             totals["events"] += count
             if key_exists(s3, bucket, key):
@@ -174,13 +225,20 @@ def main(argv=None) -> int:
     p.add_argument("--env", default="dev")
     p.add_argument("--region", default="ap-northeast-1")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--ingested-from", help="取り直す区間の始め（受け取った時刻。UTC の ISO 8601）")
+    p.add_argument("--ingested-to", help="取り直す区間の終わり（受け取った時刻。UTC の ISO 8601。含む）")
     a = p.parse_args(argv)
+    if (a.ingested_from is None) != (a.ingested_to is None):
+        p.error("--ingested-from と --ingested-to は両方を指定する")
 
     import boto3
     session = boto3.Session(region_name=a.region)
     try:
+        recover = None
+        if a.ingested_from is not None:
+            recover = (parse_utc_ms(a.ingested_from), parse_utc_ms(a.ingested_to))
         bucket = archive_bucket(session.client("cloudformation"), a.env)
-        run(a.env, session.client("logs"), session.client("s3"), bucket, a.dry_run)
+        run(a.env, session.client("logs"), session.client("s3"), bucket, a.dry_run, recover=recover)
     except BackfillError as err:
         print(f"中止: {err}", file=sys.stderr)
         return 2

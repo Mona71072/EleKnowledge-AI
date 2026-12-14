@@ -54,6 +54,7 @@ class FakeS3:
         self.puts = []
         # HeadObject の後・PutObject の前に、別の実行が書いたことにするキー
         self.appears_before_put = set(appears_before_put)
+        self.conflicts = {}  # キーごとに、409 を返す回数
 
     def head_object(self, Bucket, Key):
         if Key not in self.objects:
@@ -62,6 +63,9 @@ class FakeS3:
 
     def put_object(self, Bucket, Key, Body, ContentType, IfNoneMatch=None):
         assert IfNoneMatch == "*", "無い時だけ書く条件を付ける"
+        if self.conflicts.get(Key, 0) > 0:
+            self.conflicts[Key] -= 1
+            raise ClientError({"Error": {"Code": "ConditionalRequestConflict"}}, "PutObject")
         if Key in self.appears_before_put:
             self.objects[Key] = b"other-run"
         if Key in self.objects:
@@ -81,7 +85,7 @@ def _logs():
                 {"timestamp": TS_DAY1, "ingestionTime": TS_DAY1 + 500, "logStreamName": "s1", "eventId": "e1", "message": SECRET_LIKE},
                 {"timestamp": TS_DAY2, "ingestionTime": TS_DAY2 + 500, "logStreamName": "s1", "eventId": "e2", "message": "2 日目"},
                 # サブスクリプションの後に受け取った分は Firehose が送るので書かない
-                {"timestamp": SUB_START, "ingestionTime": SUB_START, "logStreamName": "s1", "eventId": "e3", "message": "Firehose の分"},
+                {"timestamp": SUB_START, "ingestionTime": SUB_START + 1, "logStreamName": "s1", "eventId": "e3", "message": "Firehose の分"},
             ],
             "/aws/lambda/rag-stream-dev": [
                 {"timestamp": TS_DAY2, "ingestionTime": TS_DAY2 + 500, "logStreamName": "s2", "eventId": "e4", "message": "ストリーム"},
@@ -106,7 +110,7 @@ def test_writes_only_before_subscription_by_utc_day_under_logs_prefix():
     ]
     assert totals == {"events": 3, "written": 3, "skipped": 0}
     # 読む範囲は、イベントの時刻の遅れの余裕を足したところまで（選ぶのは受け取った時刻）
-    assert all(call["endTime"] == SUB_START + mod.BOUNDARY_SLACK_MS for call in logs.paginate_calls)
+    assert all(call["endTime"] == SUB_START + mod.FUTURE_SLACK_MS and call["startTime"] == 0 for call in logs.paginate_calls)
     # Firehose と同じ形（1 行 = 1 件。logEvents に id・timestamp・message）
     day1 = _read(s3.objects["logs/lambda/rag-dev/backfill/1797300000000/2026/12/13/rag-dev-2026-12-13.json.gz"])
     assert day1 == [{
@@ -172,15 +176,19 @@ def test_boundary_is_ingestion_time_not_event_time():
         {"/aws/lambda/rag-dev": [
             # 時刻は作った時刻ちょうどだが、受け取ったのはその前 → Firehose には来ないので、こちらで書く
             {"timestamp": SUB_START, "ingestionTime": SUB_START - 1, "logStreamName": "s", "eventId": "before", "message": "x"},
+            # 作った時刻ちょうどに受け取った分は、Firehose に届いたか確かめられないので書く（重なりは id で見分ける）
+            {"timestamp": SUB_START - 10, "ingestionTime": SUB_START, "logStreamName": "s", "eventId": "same-ms", "message": "x"},
+            # 時刻が 90 分先でも、受け取ったのが前なら書く（CloudWatch Logs は 2 時間先まで受け付ける）
+            {"timestamp": SUB_START + 90 * 60 * 1000, "ingestionTime": SUB_START - 2, "logStreamName": "s", "eventId": "future", "message": "x"},
             # 時刻は前だが、受け取ったのは作った後 → Firehose が送るので書かない
-            {"timestamp": SUB_START - 5000, "ingestionTime": SUB_START, "logStreamName": "s", "eventId": "after", "message": "x"},
+            {"timestamp": SUB_START - 5000, "ingestionTime": SUB_START + 1, "logStreamName": "s", "eventId": "after", "message": "x"},
         ], "/aws/lambda/rag-stream-dev": []},
         {"/aws/lambda/rag-dev": _sub(), "/aws/lambda/rag-stream-dev": _sub()},
     )
     s3 = FakeS3()
     mod.run("dev", logs, s3, "bucket", dry_run=False, out=lambda _: None)
     ids = [e["id"] for key in s3.puts for rec in _read(s3.objects[key]) for e in rec["logEvents"]]
-    assert ids == ["before"]
+    assert sorted(ids) == ["before", "future", "same-ms"]
 
 
 def test_recreated_subscription_writes_to_its_own_folder():
@@ -203,3 +211,54 @@ def test_concurrent_run_does_not_overwrite():
     assert s3.objects[racing] == b"other-run"
     assert racing not in s3.puts
     assert totals["skipped"] == 1 and totals["written"] == 2
+
+
+KEY_DAY2 = "logs/lambda/rag-dev/backfill/1797300000000/2026/12/14/rag-dev-2026-12-14.json.gz"
+
+
+def test_conflict_409_is_retried_then_written():
+    """409 はキーがあるとは限らない。同じ条件でやり直して書く（Codex 2 回目の指摘 2）。"""
+    s3 = FakeS3()
+    s3.conflicts[KEY_DAY2] = 2
+    totals = mod.run("dev", _logs(), s3, "bucket", dry_run=False, out=lambda _: None)
+    assert KEY_DAY2 in s3.puts and totals["written"] == 3
+
+
+def test_conflict_409_that_never_clears_is_an_error():
+    s3 = FakeS3()
+    s3.conflicts[KEY_DAY2] = mod.CONFLICT_RETRIES + 1
+    with pytest.raises(ClientError):
+        mod.run("dev", _logs(), s3, "bucket", dry_run=False, out=lambda _: None)
+
+
+def test_recover_window_selects_by_ingestion_time_without_subscription():
+    """S3 障害で Firehose があきらめた区間を取り直す（Codex 2 回目の指摘 3）。サブスクリプションは見ない。"""
+    start, end = SUB_START + 1000, SUB_START + 5000
+    logs = FakeLogs(
+        {"/aws/lambda/rag-dev": [
+            {"timestamp": start - 100, "ingestionTime": start - 1, "logStreamName": "s", "eventId": "too-early", "message": "x"},
+            {"timestamp": start - 100, "ingestionTime": start, "logStreamName": "s", "eventId": "first", "message": "x"},
+            {"timestamp": end, "ingestionTime": end, "logStreamName": "s", "eventId": "last", "message": "x"},
+            {"timestamp": end, "ingestionTime": end + 1, "logStreamName": "s", "eventId": "too-late", "message": "x"},
+        ], "/aws/lambda/rag-stream-dev": []},
+        {},
+    )
+    s3 = FakeS3()
+    mod.run("dev", logs, s3, "bucket", dry_run=False, out=lambda _: None, recover=(start, end))
+    assert s3.puts == [f"logs/lambda/rag-dev/backfill/recover-{start}-{end}/2026/12/15/rag-dev-2026-12-15.json.gz"]
+    ids = [e["id"] for rec in _read(s3.objects[s3.puts[0]]) for e in rec["logEvents"]]
+    assert ids == ["first", "last"]
+    call = logs.paginate_calls[0]
+    assert call["startTime"] == start - mod.PAST_SLACK_MS and call["endTime"] == end + mod.FUTURE_SLACK_MS
+
+
+def test_recover_window_must_be_in_order():
+    with pytest.raises(mod.BackfillError):
+        mod.run("dev", _logs(), FakeS3(), "bucket", dry_run=True, out=lambda _: None, recover=(SUB_START + 1, SUB_START))
+
+
+def test_times_must_be_utc():
+    assert mod.parse_utc_ms("2026-12-15T02:00:00Z") == SUB_START
+    for bad in ("2026-12-15T02:00:00", "2026-12-15T11:00:00+09:00", "あした"):
+        with pytest.raises(mod.BackfillError):
+            mod.parse_utc_ms(bad)
