@@ -410,7 +410,7 @@ export default function ChatPage() {
   } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
-    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
+    fetchSessions: (mode, shouldApply) => fetchSessions(mode, shouldApply), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
       if (model) {
@@ -460,10 +460,11 @@ export default function ChatPage() {
     setShowScrollButton(false);
   };
 
-  const fetchSessions = async (mode: ChatMode = ragMode): Promise<SessionListRefreshResult> => {
+  const fetchSessions = async (mode: ChatMode = ragMode, shouldApply?: () => boolean): Promise<SessionListRefreshResult> => {
     if (mode !== sessionListModeRef.current) return 'skipped';
     const call = (sessionListLoadRef.current += 1);
-    const isCurrent = () => call === sessionListLoadRef.current && mode === sessionListModeRef.current;
+    const isLatest = () => call === sessionListLoadRef.current && mode === sessionListModeRef.current;
+    const isCurrent = () => isLatest() && (!shouldApply || shouldApply());
     try {
       setIsLoadingSessions(true);
       const token = await getAuthToken();
@@ -499,7 +500,7 @@ export default function ChatPage() {
       setError(chatLoadErrorMessage('list', err));
       return 'failed';
     } finally {
-      if (isCurrent()) setIsLoadingSessions(false);
+      if (isLatest()) setIsLoadingSessions(false);
     }
   };
 

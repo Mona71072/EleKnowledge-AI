@@ -108,6 +108,37 @@ test('同じモードの一覧取得でも、後から始まった応答だけ�
   assert.deepEqual(events.loading, [true, true, false]);
 });
 
+test('画面に結び付いた一覧取得は、認証待ちの間に画面を離れたらHTTP取得を始めない', async () => {
+  const token = deferred();
+  const { context, events } = setup();
+  context.getAuthToken = () => token.promise;
+  let shouldApply = true;
+  const fetchSessions = compile(findVariable('fetchSessions'), context);
+  const fetching = fetchSessions('normal', () => shouldApply);
+  await Promise.resolve();
+  shouldApply = false;
+  token.resolve('synthetic-token');
+  assert.equal(await fetching, 'skipped');
+  assert.deepEqual(events.requests, []);
+  assert.deepEqual(events.sessions, []);
+  assert.deepEqual(events.loading, [true, false]);
+});
+
+test('画面に結び付いた一覧取得は、通信中に画面を離れたら応答を反映しない', async () => {
+  const request = deferred();
+  const { context, events, started } = setup({ requests: [request] });
+  let shouldApply = true;
+  const fetchSessions = compile(findVariable('fetchSessions'), context);
+  const fetching = fetchSessions('normal', () => shouldApply);
+  await started[0].promise;
+  shouldApply = false;
+  request.resolve({ data: { sessions: [{ sessionId: 'stale' }] } });
+  assert.equal(await fetching, 'skipped');
+  assert.deepEqual(events.sessions, []);
+  assert.deepEqual(events.failed, []);
+  assert.deepEqual(events.loading, [true, false]);
+});
+
 test('初回 ?mode=law は state のクロージャがnormalでも law 一覧を取得する', async () => {
   const request = deferred();
   const { context, events, started } = setup({ requests: [request] });

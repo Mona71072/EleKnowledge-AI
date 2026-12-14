@@ -52,7 +52,7 @@ export interface RagStreamOptions {
   setLoading: (loading: boolean) => void;
   getAuthToken: () => Promise<string>;
   handleAuthenticationError: (err: unknown) => boolean;
-  fetchSessions: (mode?: ChatMode) => Promise<SessionListRefreshResult>;
+  fetchSessions: (mode?: ChatMode, shouldApply?: () => boolean) => Promise<SessionListRefreshResult>;
   /**
    * 会話を読み込み直す。画面へ反映できたら 'ok'、反映しなかったら 'failed'（失敗・後の呼び出しに追い越された）、
    * 認証切れは 'auth'（画面がログインへ進める）。
@@ -257,7 +257,7 @@ export function useRagStream(options: RagStreamOptions) {
       wait: () => sleep(SESSION_LIST_REFRESH_INTERVAL_MS),
       isCurrent: () => view.generation() === generation,
       listSessionIds: () => listSessionIds(mode),
-      refresh: () => options.fetchSessions(mode),
+      refresh: () => options.fetchSessions(mode, () => view.generation() === generation),
       isAuthError: options.handleAuthenticationError,
       stepDeadline: () => sleep(STEP_TIMEOUT_MS),
     });
