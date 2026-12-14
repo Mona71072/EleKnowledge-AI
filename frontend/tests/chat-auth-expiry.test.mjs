@@ -7,6 +7,7 @@ import axios from 'axios';
 import { createJobPoller } from '../src/lib/research-polling.mjs';
 import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
 import { completedAnswerTexts, historyToMessages } from '../src/lib/chat-history.mjs';
+import { hasSavedAnswerFor } from '../src/lib/rag-stream.mjs';
 import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
 import { buildLoginPath, LOGIN_REASON_EXPIRED } from '../src/lib/login-redirect.mjs';
 
@@ -55,7 +56,7 @@ function setup() {
     userId: 'synthetic-user', readOnlySession: false, input: 'synthetic question',
     currentSession: null, isLawMode: false, selectedCategories: [], selectedModel: '',
     researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, historyToMessages, completedAnswerTexts,
-    sortMessagesByTime, buildLoginPath, LOGIN_REASON_EXPIRED,
+    sortMessagesByTime, buildLoginPath, LOGIN_REASON_EXPIRED, hasSavedAnswerFor,
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
     // ストリーミング（useRagStream）は既定オフ。この検査は同期の経路を見る
@@ -292,6 +293,11 @@ test('③ fetchSessionMessages は、画面へ反映できたら ok、取得に�
 test('復旧時の表示用 GET は、期待する clientRequestId の回答行が無ければ画面を置き換えず failed を返す', async () => {
   const { context, events } = sessionLoadContext();
   const requestId = '66666666-6666-4666-8666-666666666666';
+  const savedAnswer = { messageId: 'saved-answer', role: 'assistant', content: '保存された回答', clientRequestId: requestId, timestamp: '2026-11-26T00:00:00Z' };
+  assert.equal(
+    hasSavedAnswerFor([savedAnswer], requestId),
+    historyToMessages([savedAnswer], 'A').some((message) => message.role === 'assistant' && message.clientRequestId === requestId),
+  ); // 履歴正規化は assistant role / clientRequestId を保つ
   context.axios = {
     isAxiosError: axios.isAxiosError,
     get: async () => ({ data: { messages: [
@@ -305,7 +311,7 @@ test('復旧時の表示用 GET は、期待する clientRequestId の回答行�
   assert.deepEqual(events.errors, []);
 
   context.axios.get = async () => ({ data: { messages: [
-    { messageId: 'saved-answer', role: 'assistant', content: '保存された回答', clientRequestId: requestId, timestamp: '2026-11-26T00:00:00Z' },
+    savedAnswer,
   ] } });
   assert.equal(await fetchSessionMessages('A', 'normal', () => true, requestId), 'ok');
   assert.deepEqual(context.shown, [['saved-answer']]);

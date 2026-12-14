@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   STREAM_SEARCH_SLOW_AFTER_MS, createSseParser, initialStreamState, isFinished, markInterrupted, markSearchSlow,
   markStopped, markUnconfirmed, readRagStream, reduceStreamEvent, streamNotice, streamStatusLabel,
@@ -8,6 +9,7 @@ import {
 // サーバー（lambda/rag/rag-function/stream_events.py の format_event）と同じ形
 const sse = (name, data) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 const PING = ': ping\n\n';
+const streamHookSource = readFileSync(new URL('../src/hooks/useRagStream.ts', import.meta.url), 'utf8');
 
 const SEQUENCE = [
   ['stage', { key: 'accepted', sessionId: 's1' }],
@@ -32,6 +34,10 @@ test('parser joins events split across chunks and skips keep-alive lines', () =>
   for (let i = 0; i < text.length; i += 7) got.push(...parser.feed(text.slice(i, i + 7)));
   assert.deepEqual(got.map((e) => e.event), SEQUENCE.map(([name]) => name));
   assert.deepEqual(got.at(-1).data, SEQUENCE.at(-1)[1]);
+});
+
+test('復旧時の表示用読み直しには、履歴確認に使った clientRequestId を渡す', () => {
+  assert.match(streamHookSource, /options\.fetchSessionMessages\(sessionId, mode, stillWanted, clientRequestId\)/u);
 });
 
 test('parser keeps newlines inside the text and tolerates CRLF and a broken event', () => {

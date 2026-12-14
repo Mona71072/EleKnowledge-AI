@@ -58,7 +58,7 @@ export interface RagStreamOptions {
    * stillWanted は読み直しからの呼び出しで渡す「この読み込み直しはまだ有効か」。渡されたら一時的な失敗でもエラーを出さず、
    * 応答が返った時に false なら（読み直しが終わった・手放された・次の回の読み込み直しが始まった）、何も反映せず 'failed'
    */
-  fetchSessionMessages: (sessionId: string, mode?: ChatMode, stillWanted?: () => boolean) => Promise<SessionLoadResult>;
+  fetchSessionMessages: (sessionId: string, mode?: ChatMode, stillWanted?: () => boolean, expectedClientRequestId?: unknown) => Promise<SessionLoadResult>;
   /** 質問から読み取った機種が届いたとき（未選択なら「機種」に入れる処理は画面側が持つ） */
   onModelFromQuestion: (model: unknown) => void;
   /** 回答が最後まで届いたとき、回答の種類を伝える（待ちの案内が「前に検索した回答が返った時刻」を覚えるのに使う） */
@@ -218,7 +218,7 @@ export function useRagStream(options: RagStreamOptions) {
           try {
             // fetchSessionMessages は、最初の await より前に detachStream を呼ぶ。その呼び出しだけを読み直し自身のものとみなす。
             // 途中の一時的な失敗ではエラーを出さない（回数を使い切ったときの「読み直せなかった」の案内に任せる）
-            pending = options.fetchSessionMessages(sessionId, mode, stillWanted);
+            pending = options.fetchSessionMessages(sessionId, mode, stillWanted, clientRequestId);
           } finally {
             ownReloadRef.current = false;
           }
