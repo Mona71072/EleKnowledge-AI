@@ -65,9 +65,9 @@ const BEFORE_ARTICLE = /^[ 　:：・]*の?[ 　]*/u;
 const PAREN_NOTE = /^[（(]([^（()）\n]{1,40})[）)][ 　]*/u;
 // 取り込みの処理が作る附則の枝番の形（「附則第2の3条」）。本文の書き方（「附則第2条の3」）にそろえる
 const BRANCH_BEFORE_ARTICLE = /第(\d+)((?:の\d+)+)条/gu;
-// 太字の印は、比べる前にすべて取る。条文の途中や括弧の中に印があっても（「**第129条**の4」）、別の条文に当てないため。
-// 条文のすぐ後ろに太字の数字が続くと番号の続きに見えるが、そのときはリンクにしない側に倒れる
-const BOLD_MARK = /\*\*/gu;
+// 強調の印は、比べる前にすべて取る。条文の途中や括弧の中に印があっても（「**第129条**の4」）、別の条文に当てないため。
+// 条文のすぐ後ろに強調された数字が続くと番号の続きに見えるが、そのときはリンクにしない側に倒れる
+const EMPHASIS_MARK = /\*+/gu;
 const LOOKAHEAD_LENGTH = 120;
 
 function kanjiToNumber(run) {
@@ -100,6 +100,13 @@ function normalizeProvision(text) {
   return normalizeNumbers(text).replace(/[ 　]/gu, '');
 }
 
+/** 条文の枝番の「の」と数字の間に入った空白だけを取る（多段枝番と条文名の直後も含む）。 */
+function normalizeBranchSpacing(text) {
+  return text
+    .replace(/([条\d])[ 　]*の[ 　]*(?=\d)/gu, '$1の')
+    .replace(/^[ 　]*の[ 　]*(?=\d)/u, 'の');
+}
+
 /** 資料名の後ろの文字（太字の印を取ったもの）を、条文の表記と比べられる形で返す（「（昭和…号）第百二十九条の四 では」→「第129条の4 では」）。 */
 function textAfterName(next) {
   let rest = next.replace(BEFORE_ARTICLE, '');
@@ -130,7 +137,8 @@ function lawTopOf(candidates) {
  * - 条文が書かれていなければ、資料が 1 件のときはその資料、複数あるときは法令全体。
  */
 function pickTarget(candidates, name, whole, afterName) {
-  const next = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH).replace(BOLD_MARK, '');
+  const next = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH).replace(EMPHASIS_MARK, '');
+  const normalizedNext = normalizeBranchSpacing(normalizeNumbers(next));
   if (LAW_NAME_CONTINUES.test(next)) return undefined;
   if (!candidates.some((candidate) => candidate.provision)) return candidates[0];
   // 資料が複数あるときは、URL がすべて同じ（附則の条文どうしなど。どれも法令全体の URL）ならその URL、違えば法令全体
@@ -140,9 +148,9 @@ function pickTarget(candidates, name, whole, afterName) {
     return hrefs.size === 1 ? { lawTop: candidates[0].href } : lawTopOf(candidates);
   };
   if (ARTICLE_TAIL.test(normalizeProvision(name))) {
-    return ARTICLE_CONTINUES.test(normalizeNumbers(next)) ? SHORTER_NAME : onlyOneDestination();
+    return ARTICLE_CONTINUES.test(normalizedNext) ? SHORTER_NAME : onlyOneDestination();
   }
-  const following = textAfterName(next);
+  const following = normalizeBranchSpacing(textAfterName(next));
   if (!PROVISION_HEAD.test(following)) return onlyOneDestination();
   let best;
   for (const candidate of candidates) {

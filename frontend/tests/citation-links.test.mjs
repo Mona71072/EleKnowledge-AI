@@ -281,8 +281,33 @@ test('枝番が続く別の条文（第百二十九条の四十）を、第百�
   // 枝番の前に空白が入った書き方（「第129条 の4」）を、第129条の資料に当てない
   const ART_129 = lawArticle('第百二十九条', 'Mp-At_129');
   assert.equal(linkCitedNames('建築基準法施行令 第129条 の4', [ART_129, ART_129_3]), `${LAW_TOP} 第129条 の4`);
+  // 枝番の前後に空白があっても、第129条の資料へ誤リンクせず、返却資料がある枝番を選ぶ
+  assert.equal(
+    linkCitedNames('建築基準法施行令 第129条 の 4', [ART_129, ART_129_4]),
+    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条 の 4`,
+  );
   const spacedName = '昭和二十五年政令第三百三十八号 第百二十九条 の四';
   assert.equal(linkCitedNames(spacedName, [ART_129, ART_129_3]), spacedName);
+  // 単一アスタリスクで枝番が強調されても、枝番前の条文名だけをリンクしない
+  const emphasizedBranch = '昭和二十五年政令第三百三十八号 第百二十九条*の四*';
+  assert.equal(linkCitedNames(emphasizedBranch, [ART_129]), emphasizedBranch);
+  assert.equal(
+    linkCitedNames('建築基準法施行令 第129条*の4*', [ART_129, ART_129_4]),
+    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条*の4*`,
+  );
+  // 条文を含む資料名の後ろも、空白を含む枝番の続きを読み飛ばさない
+  const spacedTail = '昭和二十五年政令第三百三十八号 第百二十九条 の 四';
+  assert.equal(linkCitedNames(spacedTail, [ART_129]), spacedTail);
+  // 多段枝番の途中に空白が入っても、完全一致する返却資料を選ぶ
+  const ART_129_13 = lawArticle('第百二十九条の十三', 'Mp-At_129_13');
+  const ART_129_13_3 = lawArticle('第百二十九条の十三の三', 'Mp-At_129_13_3');
+  const spacedMultiBranch = '建築基準法施行令 第129条 の 13 の 3';
+  assert.equal(
+    linkCitedNames(spacedMultiBranch, [ART_129, ART_129_13, ART_129_13_3]),
+    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_13_3>) 第129条 の 13 の 3`,
+  );
+  // 第129条の13までしか資料がない場合、より短い枝番にはリンクしない
+  assert.equal(linkCitedNames(spacedMultiBranch, [ART_129_13]), `${LAW_TOP} 第129条 の 13 の 3`);
 });
 
 test('条文だけが太字のときも、条文で相手を決める', () => {
