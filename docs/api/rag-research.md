@@ -35,7 +35,7 @@ related-code:
 
 ## POST /rag/research
 
-> 最終検証: 2026-12-06 — #251 の `e037da57` の `research_api.py`（`_handle_post`・`_replay_request`・`_clarify_is_live`）と照合した範囲は、`sessionId` のモードの照合（409 `SessionModeMismatch`）、同じ `clientRequestId` の再送（ジョブ・聞き返し・保存中の 503・消した会話の 404）、エラーの表。202 の `pollAfterMs`・`modelFromQuestion` と `sources` の要素数の検証（`research_request.py`）は 2026-11-26 に `85fd16bc` と照合したまま。共有 dev への配備は前で、実環境では未確認
+> 最終検証: 2026-12-14 — `research_api.py`・`research_job_store.py`、聞き返し単体テストと Moto の DynamoDB 統合テストを照合。REQ・質問・回答の原子保存、回答行のキー衝突時の全件ロールバック、競合再送を確認。実環境では未確認
 
 調査ジョブを作成し、workerを非同期起動する。
 
@@ -75,7 +75,9 @@ related-code:
 - `pollAfterMs`: 新しく受け付けたときは `5000`（最初の `GET /rag/research/{jobId}` までの待ち時間）。同じ `clientRequestId` の再送で既存のジョブを返すときは、`queued` なら `5000`、`completed` なら `0`、それ以外の状態では付かない。
 - `modelFromQuestion`: 質問から読み取った機種キー。読み取らなかったときは `null`（`docs/api/rag.md` の「質問からの機種の読み取り」と同じ）。新しく受け付けたときだけ付く。
 
-聞き返しが必要な質問は同期 `200` の `responseType: "clarify"` を返し、日次回数を消費しない。聞き返しでも `clientRequestId` を先に押さえてから、質問と聞き返しの行を会話に保存する。
+聞き返しが必要な質問は同期 `200` の `responseType: "clarify"` を返し、日次回数を消費しない。冪等キー（`REQ`）・利用者の質問・聞き返しの回答は、条件付き `Put` 3 件を単一の `TransactWriteItems` で保存する。どれかのキーが既にある場合は3件すべてを保存しない。`messageId` は2件を昇順にして質問→聞き返しの順を保証する。両行には通常の質問保存と同じ60日TTL、`metricDay` / `metricDayShard` を付け、最初の質問には会話見出しを付ける。
+
+トランザクション競合時は `REQ` を強整合で再読する。記録があれば既存の再送処理で返し、聞き返しが保存済みなら元と同じ `200`、会話行が削除・期限切れなら `404`、旧形式の保存途中記録なら `503` を返す。`REQ` が見つからない場合も `503 ResearchUnavailable` とし、同じ `clientRequestId` で再試行できる。
 
 同じ `clientRequestId` の再送（受付の最初と、予約が重なった時の両方で同じ扱い）:
 
@@ -86,7 +88,7 @@ related-code:
 | 聞き返しを保存している途中 | `503 ResearchUnavailable`。少し待って同じ ID で送り直す（保存が済めば上の `200` になる） |
 | 聞き返しの行がもう無い（会話を消した・TTL 切れ・本人の行でない） | `404 NotFound` |
 
-聞き返しの保存に失敗した時は、押さえた `clientRequestId` を外すので、同じ ID の再送で作り直せる。
+聞き返しのトランザクションが条件競合で取り消された時は、`REQ` を強整合で再読する。既存記録があればその結果を再生し、見つからなければ `503 ResearchUnavailable` を返す。トランザクションは全件成功か全件取消なので、同じ ID の再試行で質問行だけが重複することはない。
 
 | Status | Error | 意味 |
 |---|---|---|
