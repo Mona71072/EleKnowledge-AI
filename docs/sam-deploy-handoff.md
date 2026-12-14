@@ -162,9 +162,12 @@ WAFのようにLambdaコードを持たない通常のCloudFormationテンプレ
 
 ### 6.1 既存値は維持、変更する値だけ明示する
 
-> 最終検証: 2026-10-23 — 手順本文とPhase 2テンプレートを静的照合。候補パラメーターの選別とRoleARN保持を補完。AWS・PowerShell実行は未実施。
+> 最終検証: 2026-12-15 — 追記した `KnowledgeBaseId` の既定値だけを `develop` `71a886b8` の `phase2-template.yaml` と照合。AWS環境の実効値と dev / prd 間の分離状況は未確認。
+> 2026-10-23 の検証: 手順本文とPhase 2テンプレートを静的照合。候補パラメーターの選別とRoleARN保持を補完。AWS・PowerShell実行は未実施。
 
 以下は既存パラメーターをすべて `UsePreviousValue = true` とし、`$PlannedOverrides` の項目だけを変更する。`NoEcho` の秘匿値も読み出して再入力する必要がない。テンプレートから削除したパラメーターは送信対象から外し、新しいパラメーターはDefaultの有無にかかわらず承認済み値を明示する。下の候補キー照合で未指定なら停止し、意図しないDefaultの採用を防ぐ。
+
+Phase 2 の `KnowledgeBaseId` は共有 KB 用の単一既定値であり、`Environment` を dev / prd に変えるだけでは KB は分離されない。変更セットでは、既存スタックなら保持される KB 値、新規スタックなら対象環境用に承認された KB 値が、環境の意図と一致しているか確認する。dev と prd で同じ KB を使うかどうかは別の判断事項とする。
 
 ```powershell
 # 原則として既存値を保持する。Phase 2の版は今回のソースへ更新する。
