@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import re
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -47,6 +48,8 @@ ARCHIVE_STACK = "eleknowledge-chat-archive-{env}"
 # CloudWatch Logs（PutLogEvents）は 14 日前から 2 時間先までの時刻を受け付ける
 PAST_SLACK_MS = 14 * 24 * 60 * 60 * 1000
 FUTURE_SLACK_MS = 3 * 60 * 60 * 1000
+# 受け取った直後のイベントは FilterLogEvents に出ないことがある。区間の終わりからこの時間がたつまでは流させない
+SETTLE_MS = 15 * 60 * 1000
 CONFLICT_RETRIES = 3  # S3 の 409（条件付きの書込みの衝突）をやり直す回数
 EVENTS_PER_RECORD = 1000  # 1 行（1 件）に入れるイベントの数の上限。読む側で 1 行が大きくなりすぎないように
 
@@ -173,6 +176,10 @@ def _iso(ms: int) -> str:
 
 def parse_utc_ms(value: str) -> int:
     """UTC の ISO 8601（末尾 Z か +00:00）をミリ秒にする。時差の無い書き方は受け付けない（取り違えを防ぐ）。"""
+    fraction = re.search(r"T\d{2}:\d{2}:\d{2}\.(\d+)", value)
+    if fraction and len(fraction.group(1)) > 3 and set(fraction.group(1)[3:]) != {"0"}:
+        # fromisoformat は 7 桁目より先を黙って落とすので、文字列のまま確かめる
+        raise BackfillError(f"時刻はミリ秒までで書いてください: {value}")
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as err:
@@ -189,21 +196,25 @@ def run(env: str, logs, s3, bucket: str, dry_run: bool, out=print,
         recover: tuple[int, int] | None = None, now_ms: int | None = None) -> dict[str, int]:
     """既定はサブスクリプションを作る前の分。recover=(開始, 終わり) なら、その区間に受け取った分（両端を含む）。
 
-    取り直しの終わりは過去に限る。過去の区間に受け取ったイベントは後から増えないので、同じ区間で流し直しても
-    書く中身は変わらない（書いた日を飛ばしても取りこぼさない）。
+    区間の終わり（既定ならサブスクリプションを作った時刻）から 15 分（SETTLE_MS）たってからに限る。それより前は、
+    受け取った直後のイベントが検索に出ないことがあり、流し直した時に増えると、書いた日を飛ばして取りこぼすため。
     """
     totals = {"events": 0, "written": 0, "skipped": 0}
     if recover is not None:
         if recover[0] > recover[1]:
             raise BackfillError("--ingested-from が --ingested-to より後です。")
-        now = now_ms if now_ms is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
-        if recover[1] >= now:
-            raise BackfillError("--ingested-to は今より前にしてください（これから受け取る分は区間に入れられません）。")
+    now = now_ms if now_ms is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
+    if recover is not None and recover[1] > now - SETTLE_MS:
+        raise BackfillError("--ingested-to は 15 分以上前にしてください（受け取った直後のイベントは検索に出ないことがあり、"
+                            "流し直した時に増えると、書いた日を飛ばして取りこぼすため）。")
     for name in FUNCTION_NAMES:
         function_name = name.format(env=env)
         group = f"/aws/lambda/{function_name}"
         if recover is None:
             subscribed_ms = subscription_start_ms(logs, group)
+            if subscribed_ms > now - SETTLE_MS:
+                raise BackfillError("サブスクリプションを作ってから 15 分以上たってから流してください"
+                                    "（受け取った直後のイベントは検索に出ないことがあるため）。")
             ingested_from, ingested_to, window = None, subscribed_ms, str(subscribed_ms)
             label = f"サブスクリプションの開始 {_iso(subscribed_ms)} まで（ちょうどを含む）に受け取った分"
         else:

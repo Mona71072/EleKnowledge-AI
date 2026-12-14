@@ -74,6 +74,19 @@ class FakeS3:
         self.puts.append(Key)
 
 
+NOW = SUB_START + 7 * 24 * 3600 * 1000  # 既定の「今」: サブスクリプションの 1 週間後
+
+
+@pytest.fixture(autouse=True)
+def _fixed_now(monkeypatch):
+    real_run = mod.run
+
+    def run(*args, **kwargs):
+        kwargs.setdefault("now_ms", NOW)
+        return real_run(*args, **kwargs)
+    monkeypatch.setattr(mod, "run", run)
+
+
 def _sub(ts=SUB_START):
     return [{"filterName": mod.SUBSCRIPTION_FILTER_NAME, "creationTime": ts}]
 
@@ -244,7 +257,7 @@ def test_recover_window_selects_by_ingestion_time_without_subscription():
         {},
     )
     s3 = FakeS3()
-    mod.run("dev", logs, s3, "bucket", dry_run=False, out=lambda _: None, recover=(start, end), now_ms=end + 1)
+    mod.run("dev", logs, s3, "bucket", dry_run=False, out=lambda _: None, recover=(start, end), now_ms=end + mod.SETTLE_MS)
     assert s3.puts == [f"logs/lambda/rag-dev/backfill/recover-{start}-{end}/2026/12/15/rag-dev-2026-12-15.json.gz"]
     ids = [e["id"] for rec in _read(s3.objects[s3.puts[0]]) for e in rec["logEvents"]]
     assert ids == ["first", "last"]
@@ -262,13 +275,21 @@ def test_recover_window_must_end_in_the_past():
     """終わりが今以後だと、流し直した時に区間のイベントが増えて、書いた日を飛ばすと取りこぼす（Codex 3 回目の指摘 1）。"""
     with pytest.raises(mod.BackfillError):
         mod.run("dev", _logs(), FakeS3(), "bucket", dry_run=True, out=lambda _: None,
-                recover=(SUB_START, SUB_START + 10), now_ms=SUB_START + 10)
+                recover=(SUB_START, SUB_START + 10), now_ms=SUB_START + 10 + mod.SETTLE_MS - 1)
+
+
+def test_default_run_waits_until_subscription_settles():
+    with pytest.raises(mod.BackfillError):
+        mod.run("dev", _logs(), FakeS3(), "bucket", dry_run=True, out=lambda _: None, now_ms=SUB_START + mod.SETTLE_MS - 1)
+    mod.run("dev", _logs(), FakeS3(), "bucket", dry_run=True, out=lambda _: None, now_ms=SUB_START + mod.SETTLE_MS)
 
 
 def test_times_must_be_utc():
     assert mod.parse_utc_ms("2026-12-15T02:00:00Z") == SUB_START
     assert mod.parse_utc_ms("2026-12-15T02:00:00.123Z") == SUB_START + 123
+    assert mod.parse_utc_ms("2026-12-15T02:00:00.123000Z") == SUB_START + 123
     # ミリ秒より細かい指定は、切り捨てで区間がずれるので断る（Codex 3 回目の指摘 2）
-    for bad in ("2026-12-15T02:00:00", "2026-12-15T11:00:00+09:00", "あした", "2026-12-15T02:00:00.000900Z"):
+    for bad in ("2026-12-15T02:00:00", "2026-12-15T11:00:00+09:00", "あした", "2026-12-15T02:00:00.000900Z",
+                "2026-12-15T02:00:00.1230009Z"):
         with pytest.raises(mod.BackfillError):
             mod.parse_utc_ms(bad)
