@@ -50,6 +50,7 @@ PAST_SLACK_MS = 14 * 24 * 60 * 60 * 1000
 FUTURE_SLACK_MS = 3 * 60 * 60 * 1000
 # 受け取った直後のイベントは FilterLogEvents に出ないことがある。区間の終わりからこの時間がたつまでは流させない
 SETTLE_MS = 15 * 60 * 1000
+UTC_TIME_PATTERN = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|\+00:00)")
 CONFLICT_RETRIES = 3  # S3 の 409（条件付きの書込みの衝突）をやり直す回数
 EVENTS_PER_RECORD = 1000  # 1 行（1 件）に入れるイベントの数の上限。読む側で 1 行が大きくなりすぎないように
 
@@ -176,10 +177,10 @@ def _iso(ms: int) -> str:
 
 def parse_utc_ms(value: str) -> int:
     """UTC の ISO 8601（末尾 Z か +00:00）をミリ秒にする。時差の無い書き方は受け付けない（取り違えを防ぐ）。"""
-    fraction = re.search(r"T\d{2}:\d{2}:\d{2}\.(\d+)", value)
-    if fraction and len(fraction.group(1)) > 3 and set(fraction.group(1)[3:]) != {"0"}:
-        # fromisoformat は 7 桁目より先を黙って落とすので、文字列のまま確かめる
-        raise BackfillError(f"時刻はミリ秒までで書いてください: {value}")
+    # 受け付けるのは 1 つの形だけ（区切りの T、小数はミリ秒まで、UTC）。fromisoformat は 7 桁目より先を黙って落とし、
+    # カンマや空白の区切りも通すので、先に文字列のまま確かめる
+    if not UTC_TIME_PATTERN.fullmatch(value):
+        raise BackfillError(f"時刻は UTC・ミリ秒までの形で書いてください（例: 2026-12-20T00:00:00Z・2026-12-20T00:00:00.123Z）: {value}")
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError as err:
@@ -207,14 +208,18 @@ def run(env: str, logs, s3, bucket: str, dry_run: bool, out=print,
     if recover is not None and recover[1] > now - SETTLE_MS:
         raise BackfillError("--ingested-to は 15 分以上前にしてください（受け取った直後のイベントは検索に出ないことがあり、"
                             "流し直した時に増えると、書いた日を飛ばして取りこぼすため）。")
-    for name in FUNCTION_NAMES:
-        function_name = name.format(env=env)
-        group = f"/aws/lambda/{function_name}"
-        if recover is None:
-            subscribed_ms = subscription_start_ms(logs, group)
-            if subscribed_ms > now - SETTLE_MS:
+    groups = [(name.format(env=env), f"/aws/lambda/{name.format(env=env)}") for name in FUNCTION_NAMES]
+    subscribed: dict[str, int] = {}
+    if recover is None:
+        # 書き始める前に、全部のロググループのサブスクリプションを確かめる（途中で止まって一部だけ書かないように）
+        for _, group in groups:
+            subscribed[group] = subscription_start_ms(logs, group)
+            if subscribed[group] > now - SETTLE_MS:
                 raise BackfillError("サブスクリプションを作ってから 15 分以上たってから流してください"
                                     "（受け取った直後のイベントは検索に出ないことがあるため）。")
+    for function_name, group in groups:
+        if recover is None:
+            subscribed_ms = subscribed[group]
             ingested_from, ingested_to, window = None, subscribed_ms, str(subscribed_ms)
             label = f"サブスクリプションの開始 {_iso(subscribed_ms)} まで（ちょうどを含む）に受け取った分"
         else:

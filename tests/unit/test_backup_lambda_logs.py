@@ -266,9 +266,9 @@ def test_recover_window_selects_by_ingestion_time_without_subscription():
 
 
 def test_recover_window_must_be_in_order():
-    with pytest.raises(mod.BackfillError):
+    with pytest.raises(mod.BackfillError, match="より後です"):
         mod.run("dev", _logs(), FakeS3(), "bucket", dry_run=True, out=lambda _: None, recover=(SUB_START + 1, SUB_START),
-                now_ms=SUB_START + 10)
+                now_ms=SUB_START + 1 + mod.SETTLE_MS)
 
 
 def test_recover_window_must_end_in_the_past():
@@ -287,9 +287,19 @@ def test_default_run_waits_until_subscription_settles():
 def test_times_must_be_utc():
     assert mod.parse_utc_ms("2026-12-15T02:00:00Z") == SUB_START
     assert mod.parse_utc_ms("2026-12-15T02:00:00.123Z") == SUB_START + 123
-    assert mod.parse_utc_ms("2026-12-15T02:00:00.123000Z") == SUB_START + 123
     # ミリ秒より細かい指定は、切り捨てで区間がずれるので断る（Codex 3 回目の指摘 2）
     for bad in ("2026-12-15T02:00:00", "2026-12-15T11:00:00+09:00", "あした", "2026-12-15T02:00:00.000900Z",
-                "2026-12-15T02:00:00.1230009Z"):
+                "2026-12-15T02:00:00.1230009Z", "2026-12-15T02:00:00,123Z", "2026-12-15 02:00:00Z",
+                "2026-12-15T02:00:00.123000Z"):
         with pytest.raises(mod.BackfillError):
             mod.parse_utc_ms(bad)
+
+
+def test_default_run_checks_every_subscription_before_writing():
+    """片方のサブスクリプションがまだ新しい時は、もう片方の分も書かない（Codex 5 回目の指摘 2）。"""
+    logs = _logs()
+    logs.subscriptions["/aws/lambda/rag-stream-dev"] = _sub(NOW - mod.SETTLE_MS + 1)
+    s3 = FakeS3()
+    with pytest.raises(mod.BackfillError):
+        mod.run("dev", logs, s3, "bucket", dry_run=False, out=lambda _: None)
+    assert s3.puts == []
