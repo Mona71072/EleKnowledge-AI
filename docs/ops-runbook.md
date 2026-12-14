@@ -218,10 +218,11 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ### 5.9 ストリーミング回答のアラーム（rag-stream）
 
-> 最終検証: 2026-11-24 — 監視テンプレートと `lambda/rag/rag-function/app.py`（`handle_stream_request`）・`telemetry.py` の照合。未デプロイで、実環境での発報は未確認（3. の p90 の鳴り方だけ 2026-12-03 に監視テンプレートと共有 dev の 30 日のアラームの履歴で照合）
+> 最終検証: 2026-12-15 — 監視テンプレート・環境別メトリクスの producer/alarm・parameter fallback をコードと unit tests で照合。AWS 公式の CloudWatch namespace / Alarm と CloudFormation parameter 更新資料も確認。AWS 配備・実値・発報は未確認
 
 - 意味: 通常モードの回答を届いた順に出す経路（`POST /rag/query/stream`、関数 `rag-stream-<env>`）の検知。応答が始まった後の失敗は API Gateway では 200 に見えるので、5XX のアラームには乗らない。設計は [ストリーミングの設計](design-2026-11-20-rag-streaming.md) 6.4
-- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 6 つ・メトリクスフィルタ 6 つ・保存クエリ 1 つ（`rag-stream-latency`）を作る。空のままなら作らない。フィルタのうち 2 つ（検索 0 件・エラー行）は、同期の関数と同じメトリクスに足すもので、鳴るのは §5.8 のアラームと `P1-rag-error-lines`（2026-12-09 に追加。アラームの `P1-rag-stream-throttles` も同じ日に追加）
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 6 つ・メトリクスフィルタ 6 つ・保存クエリ 1 つ（`rag-stream-latency`）を作る。空のままなら作らない。検索 0 件とエラー行の 2 フィルターは同期関数と同じメトリクスに足す
+- メトリクス名前空間の切替: `StreamFirstTextMs`・`StreamAnswerLost` は `EleKnowledge/Rag` から `EleKnowledge/<環境>/Rag` に移す。CloudWatch のメトリクスは名前空間を含む別々の時系列で、旧データは新しい時系列へ移らず、15 か月間新しいデータが無ければ旧時系列は期限切れになる。アラーム名は変えず、同じアラームの参照先を更新するため、過去 30 日以内の状態履歴はアラーム名で確認できる。配備後は両フィルターの出力先とアラームの `Namespace` が同じ環境名になったこと、新しい namespace に値が入りアラームがそれを読むことを確認する。利用者に失敗を意図的に起こして `StreamAnswerLost` を試さない
 - 入れる前に: ロググループ `/aws/lambda/rag-stream-<env>` が要る（関数を 1 回呼べばできる）。無いとスタックの更新が失敗する
 - 数える元: `rag-stream` の `rag_request` 行（`streamed: true`・`statusCode`・`latencyMs`・`firstDeltaMs`）と、Lambda の標準の `Duration`・`Errors`。質問文・回答は行に出ない
 - 最初の確認（上から順に）:
@@ -410,11 +411,13 @@ aws apigateway delete-stage --rest-api-id "${target:?}" --stage-name Stage --pro
 
 ### SAMのデプロイ用ローカル設定
 
-> 最終検証: 2026-10-14 — SAM設定ファイルとAWS公式CLIの`--config-file`・`--resolve-s3`・`--kms-key-id`を照合。AWSバケット設定・組織SCPの再検証は含まない。
+> 最終検証: 2026-12-15 — 監視テンプレートの parameter default / `!If` を tests と cfn-lint で照合し、[CloudFormation のスタック更新](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-direct.html)と[変更セットのパラメータ](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-updating-stacks-changesets-create.html)の説明を確認。AWS 配備・実効値・変更セットは未確認。
 
 `infrastructure/sam/samconfig-monitoring.example.toml`と`samconfig-announcements-monitoring.example.toml`を、それぞれ同じディレクトリの`.local.toml`へコピーし、既存のデプロイ成果物バケット名を各自のローカル設定から記入する。`.local.toml`はGit追跡対象外とし、共有する例には実アカウントID・メール・認証情報を入れない。既存設定を移すときはスタック名・リージョン・パラメータを保持し、バケットを新しく作らない。
 
 `infrastructure/sam`で、`sam deploy --config-file samconfig-monitoring.local.toml --profile <profile>`または`sam deploy --config-file samconfig-announcements-monitoring.local.toml --profile <profile>`を使う。旧ファイル名でのコマンドを使い続けない。`--parameter-overrides`は設定内の一覧全体を置き換えるため、追加値だけでなく維持する値もすべて渡す。
+
+新規スタックで `RagFunctionName` を省略する場合と、既存スタックの値を明示的に空へ変更する場合は、`Environment` に応じて `rag-dev` / `rag-prd` を監視する。既存スタックの更新で `UsePreviousValue` が使われると、テンプレートの `Default: ''` への変更だけでは保存済みの値は変わらない。配備前に `describe-stacks` で実効値と変更セットを確認し、`prd` に `rag-dev` など誤った値が保存されていれば、所有者が正しい関数名または空を明示する。既存の正しい明示値は保つ。テンプレートの既定値だけを見て配備しない。
 
 `resolve_s3 = true`はSAMがデプロイ成果物を置くS3バケットを用意する機能であり、設定値や認証情報を保管する機能ではない。既存の移行記録では組織SCPが`PutBucketPublicAccessBlock`を拒否しているため、今回は既存バケットを維持する。将来の自動作成への移行は組織制御と権限を別途確認する。
 
