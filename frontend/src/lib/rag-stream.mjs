@@ -352,11 +352,8 @@ export async function refreshSessionsWhileWaiting({
     }
   };
 
-  let initialReadError;
-  try { await readIds(); } catch (err) { initialReadError = err; }
-  // 最初の一覧を待っている間に画面を離れたら、成功・失敗どちらでも即時更新しない。
+  // 初回refresh自体が一覧取得と認証切れ確認を兼ねる。送信ごとの余分なID取得は行わない。
   if (!isCurrent()) return { outcome: 'left', refreshes };
-  if (initialReadError && isAuthError(initialReadError)) return { outcome: 'auth', refreshes };
   const firstRefresh = await refreshList(); // すぐ 1 回は画面の一覧を新しくする
   if (firstRefresh === 'auth') return { outcome: 'auth', refreshes };
   refreshNeeded = firstRefresh === 'retry';

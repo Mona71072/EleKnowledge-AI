@@ -723,7 +723,7 @@ test('④ 新しい会話の 504: 直後の一覧に無かった会話が後か�
     isAuthError: () => false,
   });
   assert.deepEqual(result, { outcome: 'finished', refreshes: 2 });
-  assert.equal(reads, 13); // 基準の 1 回と、期限までの 12 回
+  assert.equal(reads, 12); // 期限までの 12 回
   // すぐの 1 回と、新しい会話が出た時の 1 回だけ（途中の確認では画面の一覧を読み込み直さない）
   assert.equal(refreshes, 2);
 });
@@ -772,38 +772,31 @@ test('④ 新しい会話が出ないまま尽きる・別の会話へ移る・�
   }), { outcome: 'finished', refreshes: 1 });
 });
 
-test('項目32: 最初の一覧ID取得中に画面を離れたら、成功しても即時refreshしない', async () => {
-  let release;
-  let current = true;
+test('項目32: 初回refresh前に画面を離れていたらrefreshしない', async () => {
+  let reads = 0;
   let refreshes = 0;
-  const pending = new Promise((resolve) => { release = resolve; });
-  const result = refreshSessionsWhileWaiting({
-    attempts: 3, wait: noWait, isCurrent: () => current,
-    listSessionIds: () => pending,
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 3, wait: noWait, isCurrent: () => false,
+    listSessionIds: async () => { reads += 1; return ['old']; },
     refresh: async () => { refreshes += 1; return ['old']; },
     isAuthError: () => false,
   });
-  await Promise.resolve();
-  current = false;
-  release(['old']);
-  assert.deepEqual(await result, { outcome: 'left', refreshes: 0 });
+  assert.deepEqual(result, { outcome: 'left', refreshes: 0 });
+  assert.equal(reads, 0);
 });
 
-test('項目32: 最初の一覧ID取得中に画面を離れたら、失敗しても即時refreshしない', async () => {
-  let fail;
-  let current = true;
+test('初回refreshで認証切れを検出したら一覧ID取得を始めない', async () => {
+  const events = [];
   let refreshes = 0;
-  const pending = new Promise((_, reject) => { fail = reject; });
-  const result = refreshSessionsWhileWaiting({
-    attempts: 3, wait: noWait, isCurrent: () => current,
-    listSessionIds: () => pending,
-    refresh: async () => { refreshes += 1; return ['old']; },
+  const result = await refreshSessionsWhileWaiting({
+    attempts: 3, wait: noWait, isCurrent: () => true,
+    listSessionIds: async () => { events.push('read'); return ['old']; },
+    refresh: async () => { events.push('refresh'); refreshes += 1; return 'auth'; },
     isAuthError: () => false,
   });
-  await Promise.resolve();
-  current = false;
-  fail(new Error('temporary failure'));
-  assert.deepEqual(await result, { outcome: 'left', refreshes: 0 });
+  assert.deepEqual(result, { outcome: 'auth', refreshes: 1 });
+  assert.deepEqual(events, ['refresh']);
+  assert.equal(refreshes, 1);
 });
 
 test('項目42: 一覧の更新失敗は同じ新規IDを次の回で再試行し、実際に表示したIDだけを既知にする', async () => {
@@ -822,7 +815,7 @@ test('項目42: 一覧の更新失敗は同じ新規IDを次の回で再試行�
     isAuthError: () => false,
   });
   assert.deepEqual(result, { outcome: 'finished', refreshes: 3 });
-  assert.equal(reads, 4);
+  assert.equal(reads, 3);
 });
 
 test('項目42: 初回一覧にあっても画面に反映されなかったIDは、部分更新後も再試行する', async () => {
@@ -839,19 +832,18 @@ test('項目42: 初回一覧にあっても画面に反映されなかったID�
     isAuthError: () => false,
   });
   assert.deepEqual(result, { outcome: 'finished', refreshes: 3 });
-  assert.equal(reads, 3);
+  assert.equal(reads, 2);
 });
 
-test('項目43: 最初の一覧取得が失敗しても、即時表示IDを基準に後から出たIDを拾う', async () => {
-  const lists = [['old', 'visible'], ['old', 'visible', 'new']];
+test('項目43: 最初の再確認が失敗しても、次のID確認で新しい会話を拾う', async () => {
   let reads = 0;
   let refreshes = 0;
   const result = await refreshSessionsWhileWaiting({
-    attempts: 2, wait: noWait, isCurrent: () => true,
+    attempts: 3, wait: noWait, isCurrent: () => true,
     listSessionIds: async () => {
       reads += 1;
-      if (reads === 1) throw new Error('initial list failed');
-      return lists[reads - 2];
+      if (reads === 1) throw new Error('temporary list failure');
+      return reads === 2 ? ['old', 'visible'] : ['old', 'visible', 'new'];
     },
     refresh: async () => {
       refreshes += 1;
@@ -863,16 +855,12 @@ test('項目43: 最初の一覧取得が失敗しても、即時表示IDを基�
   assert.equal(reads, 3);
 });
 
-test('項目43: 最初の一覧取得と即時refreshが空でも、次に出たIDを画面へ反映する', async () => {
+test('項目43: 即時refreshが空でも、次に出たIDを画面へ反映する', async () => {
   let reads = 0;
   let refreshes = 0;
   const result = await refreshSessionsWhileWaiting({
     attempts: 1, wait: noWait, isCurrent: () => true,
-    listSessionIds: async () => {
-      reads += 1;
-      if (reads === 1) throw new Error('initial list failed');
-      return ['new'];
-    },
+    listSessionIds: async () => { reads += 1; return ['new']; },
     refresh: async () => { refreshes += 1; return refreshes === 1 ? [] : ['new']; },
     isAuthError: () => false,
   });
@@ -941,7 +929,7 @@ test('項目43: 別モードでrefreshをskipした場合はseenに加えず、�
     isAuthError: () => false,
   });
   assert.deepEqual(result, { outcome: 'finished', refreshes: 2 });
-  assert.equal(reads, 3);
+  assert.equal(reads, 2);
 });
 
 test('期限直前に始めたID確認は期限後に返っても新規IDを画面へ反映する', async () => {
@@ -982,7 +970,7 @@ test('続き 2: 会話一覧の確認が返らなくても、時間切れで次�
     stepDeadline: noWait,
   });
   assert.deepEqual(result, { outcome: 'finished', refreshes: 4 });
-  assert.equal(reads, 4);
+  assert.equal(reads, 3);
 });
 
 // --- 画面側の計測（POST /chat/client-timing） ---
