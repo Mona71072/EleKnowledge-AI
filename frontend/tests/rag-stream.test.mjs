@@ -609,6 +609,58 @@ test('読み直しの終わり方: 回答が来ないまま尽きる・一時的
   }), 'auth');
 });
 
+test('項目20: 履歴 GET の 401 は、画面離脱後なら認証遷移せず、同一画面なら従来どおり認証切れにする', async () => {
+  const expired = Object.assign(new Error('401'), { status: 401 });
+  let current = true;
+  let authChecks = 0;
+  const isAuthError = (err) => { authChecks += 1; return err === expired; };
+
+  const left = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 1, wait: noWait, isCurrent: () => current,
+    fetchHistory: async () => { current = false; throw expired; },
+    reload: async () => assert.fail('履歴 GET の認証切れで reload しない'),
+    isAuthError,
+  });
+  assert.equal(left, 'left');
+  assert.equal(authChecks, 0);
+
+  current = true;
+  const stillHere = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 1, wait: noWait, isCurrent: () => current,
+    fetchHistory: async () => { throw expired; },
+    reload: async () => assert.fail('履歴 GET の認証切れで reload しない'),
+    isAuthError,
+  });
+  assert.equal(stillHere, 'auth');
+  assert.equal(authChecks, 1);
+});
+
+test('項目20: reload 待機中に画面を離れた後の401も認証遷移扱いにしない', async () => {
+  const expired = Object.assign(new Error('401'), { status: 401 });
+  let current = true;
+  let authChecks = 0;
+  const isAuthError = (err) => { authChecks += 1; return err === expired; };
+  const outcome = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 1, wait: noWait, isCurrent: () => current,
+    fetchHistory: async () => savedAnswer,
+    reload: async () => { current = false; throw expired; },
+    isAuthError,
+  });
+  assert.equal(outcome, 'left');
+  assert.equal(authChecks, 0);
+});
+
+test('項目20: reload が auth を返す前に画面を離れたら left を優先する', async () => {
+  let current = true;
+  const outcome = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 1, wait: noWait, isCurrent: () => current,
+    fetchHistory: async () => savedAnswer,
+    reload: async () => { current = false; return 'auth'; },
+    isAuthError: () => assert.fail('auth 結果だけなら例外判定しない'),
+  });
+  assert.equal(outcome, 'left');
+});
+
 test('続き 1: 読み込み直しが後から開いた会話に追い越された（failed）あと、画面が手放していれば次の回で left になり、もう読み込み直さない', async () => {
   let current = true;
   let reloads = 0;

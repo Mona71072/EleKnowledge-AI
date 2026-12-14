@@ -289,6 +289,29 @@ test('③ fetchSessionMessages は、画面へ反映できたら ok、取得に�
   }
 });
 
+test('復旧時の表示用 GET は、期待する clientRequestId の回答行が無ければ画面を置き換えず failed を返す', async () => {
+  const { context, events } = sessionLoadContext();
+  const requestId = '66666666-6666-4666-8666-666666666666';
+  context.axios = {
+    isAxiosError: axios.isAxiosError,
+    get: async () => ({ data: { messages: [
+      { messageId: 'old-answer', role: 'assistant', content: '古い回答', clientRequestId: '77777777-7777-4777-8777-777777777777', timestamp: '2026-11-26T00:00:00Z' },
+    ] } }),
+  };
+  const fetchSessionMessages = compile(findVariable('fetchSessionMessages'), context);
+  assert.equal(await fetchSessionMessages('A', 'normal', () => true, requestId), 'failed');
+  assert.deepEqual(context.shown, []);
+  assert.equal(context.current, undefined);
+  assert.deepEqual(events.errors, []);
+
+  context.axios.get = async () => ({ data: { messages: [
+    { messageId: 'saved-answer', role: 'assistant', content: '保存された回答', clientRequestId: requestId, timestamp: '2026-11-26T00:00:00Z' },
+  ] } });
+  assert.equal(await fetchSessionMessages('A', 'normal', () => true, requestId), 'ok');
+  assert.deepEqual(context.shown, [['saved-answer']]);
+  assert.equal(context.current, 'A');
+});
+
 function sessionLoadContext() {
   const { context, events } = setup();
   context.detachStream = () => {};
