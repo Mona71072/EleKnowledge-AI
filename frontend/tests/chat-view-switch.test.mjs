@@ -89,7 +89,7 @@ function room({ post, get = async () => ({ data: { messages: [], readOnly: false
     researchPollerRef: { current: { start() {}, stopAll() {} } },
     resumeResearchJob: async () => {}, handleAuthenticationError: () => false,
     getAuthToken: async () => 'synthetic-token', detachStream() {},
-    streamingAllowed: false, runStream: async () => 'fallback', recovering: false,
+    streamingAllowedFor: () => false, runStream: async () => 'fallback', recovering: false,
     recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
     ragMode: 'normal', answerMode: 'normal', researchModeAvailable: true, researchIsRunning: false, loading: false,
     userId: 'synthetic-user', readOnlySession: false, isLoadingSessions: false, input: '会話Aの質問',

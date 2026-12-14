@@ -88,8 +88,8 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-chat-api-5xx** | 履歴・フィードバック API が 5XX | 保存クエリ `chat-error-lines` | DynamoDB 障害が主。チャット本文は RAG API なので、履歴一覧だけ壊れている状態 |
 | **P1-auth-api-5xx** | ログイン系が 5XX | API Gateway 実行ログ `API-Gateway-Execution-Logs_mqsyka1v9j/dev` | Cognito 障害。利用者は全員ログインできない |
 | **P1-app-api-5xx** / **P1-troubleshooting-api-5xx** | お知らせ・メトリクス / トラブルシューティング API が 5XX | 各 Lambda のログ | 業務影響は限定的（お知らせが出ない、管理画面が開かない） |
-| **P1-rag-throttles** / **P1-chat-throttles** / **P1-login-throttles** | Lambda 同時実行の上限 | CloudWatch Lambda メトリクス `ConcurrentExecutions` | 同時利用が想定（20 人）を超えた。アカウントの同時実行上限を確認 |
-| **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない） | 同上の保存クエリ | 5XX アラームと同時に鳴るのが普通。単独で鳴ったらログ本文を読む |
+| **P1-rag-throttles** / **P1-rag-stream-throttles**（未デプロイ） / **P1-chat-throttles** / **P1-login-throttles** | Lambda 同時実行の上限 | CloudWatch Lambda メトリクス `ConcurrentExecutions` | 同時利用が想定（20 人）を超えた。アカウントの同時実行上限を確認 |
+| **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない）。`P1-rag-error-lines` は、ストリームの関数（`rag-stream`）のログのエラー行も数える（2026-12-09 に追加。未デプロイ） | 同上の保存クエリ（`rag-error-lines` は `rag` と `rag-stream` の両方のログを読む。`@log` の列で、どちらの関数の行かが分かる） | 同期の関数（`rag`）の行なら、5XX アラームと同時に鳴るのが普通。ストリームの関数（`rag-stream`）の行は、応答が始まった後の失敗だと HTTP は 200 のままなので 5XX アラームは鳴らない（回答が失われた時に数えるのは `P1-rag-stream-answer-lost`。§5.9）。回答が失われたかは、通知がそろったかではなく、エラー行と同じ `requestId` の `rag_request` 行の `statusCode` が 500 以上かで見る（先に鳴ったままのアラームからは、新しい通知が出ない）。200 なら、回答は返せていて補助の処理だけが失敗している。`requestId` で照らせるのは、`requestId` を持つ行（`rag_error` などの JSON の行）だけ。`[rag] …` の形の行には `requestId` が無く、その行だけでは、どの回答のことかも回答が失われたかも判定できない（時刻は、調べる範囲を絞るのに使うだけにする。同じ時刻の別の回答の行と取り違えない）。ストリーミングの回答が失われたかは、`rag-stream` の `rag_request` 行に `streamed: true` で `statusCode` が 500 以上の行があるかで見る（`P1-rag-stream-answer-lost` が数える行。関数が制限時間で切れた時は `rag_request` 行そのものが出ないので、`P1-rag-stream-errors` と `REPORT` 行の `Status: timeout` も見る。§5.9） |
 | **P2-warning-kb-zero-hit**（未デプロイ・監視スタック） | 検索の not_found（KB 検索 0 件を含む、全モード）が 1 日に 1 件以上 | rag の `rag_request` 行（`responseType`・`mode`）。手順は §5.8 | 早期警告。KB の切替・同期の状態を §5.8 の順で確認 |
 | **P1-kb-zero-hit**（未デプロイ・監視スタック） | 同じ not_found が 1 日に 2 件以上 | 同上。保存クエリ `rag-error-lines` も見る | KB の切替・同期失敗・Retrieve 権限。§5.8 の順で確認 |
 | **P1-rag-stream-answer-lost** / **P1-rag-stream-errors**（未デプロイ・監視スタック） | ストリーミング回答が途中で失敗し、保存されなかった（API Gateway では 200 に見える） | `/aws/lambda/rag-stream-dev` の `rag_request` 行。手順は §5.9 | Bedrock の失敗か、関数の制限時間（120 秒）。利用者の画面には「回答を最後まで受け取れませんでした」と出ている |
@@ -203,11 +203,13 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ### 5.8 KB 0 件アラーム（P2 警告 / P1 インシデント）
 
+> 最終検証: 2026-12-09 — 「場所」「数える元」のストリームの関数の分だけを、監視テンプレート（`RagStreamKbZeroHitFilter`）と `telemetry.py`（`log_request`。同期とストリームで同じ `rag_request` 行）に照合。未デプロイで、実環境での値の入り方・発報は未確認
+
 - 意味: 検索の回答が `responseType=not_found` になった件数を 1 日（86400 秒）で数える。**1 件以上で P2 警告**（件名 `P2-warning-kb-zero-hit`）、**2 件以上で P1 インシデント**（件名 `P1-kb-zero-hit`）。全モード（通常検索と法令モード）を数える。not_found は「検索 0 件」だけでなく「弱い検索ゲートで根拠が足りない」も含む。エラーではないため 5XX のアラームは鳴らない（2026-11-19 の KB 切替では、これが約 2 時間気づかれなかった原因）。
-- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`（MetricFilter `KbZeroHitFilter`、Alarm `KbZeroHitWarningAlarm` / `KbZeroHitAlarm`）。通知先は既存の `AlertTopic`（メール購読）の 1 つだけ。件名はアラーム名で区別する
-- 数える元: rag の `rag_request` 行の `responseType`（`lambda/rag/rag-function/telemetry.py`）。メトリクス `EleKnowledge/Rag` の `KbNotFoundRequests`。閾値はパラメータ `KbZeroHitWarningThreshold`（既定 1）と `KbZeroHitIncidentThreshold`（既定 2）。期間は 1 日で固定
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`（MetricFilter `KbZeroHitFilter` と、ストリームの関数の分の `RagStreamKbZeroHitFilter`、Alarm `KbZeroHitWarningAlarm` / `KbZeroHitAlarm`）。通知先は既存の `AlertTopic`（メール購読）の 1 つだけ。件名はアラーム名で区別する
+- 数える元: rag と rag-stream の `rag_request` 行の `responseType`（`lambda/rag/rag-function/telemetry.py`）。2 つの関数の分を同じメトリクスに足すので、同期の回答とストリーミングの回答を合わせた件数で鳴る（rag-stream の分は、`RagStreamFunctionName` を渡した環境だけ。2026-12-09 に追加。それまでは、ストリーミングで返した回答の not_found は数えていなかった）。メトリクス `EleKnowledge/Rag` の `KbNotFoundRequests`。閾値はパラメータ `KbZeroHitWarningThreshold`（既定 1）と `KbZeroHitIncidentThreshold`（既定 2）。期間は 1 日で固定
 - 最初の確認（上から順に）:
-  1. 直近の `rag_request` 行で `responseType` が `not_found` に偏っているか。質問の内容は見ず、件数と `mode` だけを見る
+  1. 直近の `rag_request` 行で `responseType` が `not_found` に偏っているか。質問の内容は見ず、件数と `mode` だけを見る（通常モードをストリーミングで返す環境では、通常モードの行は `/aws/lambda/rag-stream-<env>` の側にある）
   2. スタックのパラメータ `KnowledgeBaseId` と、共有 KB の現在の ID が一致するか（SSM `/eleknowledge/dev/knowledge-base-id` の値も比べる）。KB を切り替えたのに RAG 側を更新していない、または逆の場合がある
   3. `rag-error-lines` の保存クエリで Retrieve 系のエラー（`stage=retrieve`）が出ていないか。出ていれば権限・KB 状態を確認
   4. KB のデータソース同期が直近で失敗していないか（Bedrock コンソールの Knowledge Base → データソース）
@@ -219,7 +221,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 > 最終検証: 2026-11-24 — 監視テンプレートと `lambda/rag/rag-function/app.py`（`handle_stream_request`）・`telemetry.py` の照合。未デプロイで、実環境での発報は未確認（3. の p90 の鳴り方だけ 2026-12-03 に監視テンプレートと共有 dev の 30 日のアラームの履歴で照合）
 
 - 意味: 通常モードの回答を届いた順に出す経路（`POST /rag/query/stream`、関数 `rag-stream-<env>`）の検知。応答が始まった後の失敗は API Gateway では 200 に見えるので、5XX のアラームには乗らない。設計は [ストリーミングの設計](design-2026-11-20-rag-streaming.md) 6.4
-- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 5 つ・メトリクスフィルタ 4 つ・保存クエリ 1 つ（`rag-stream-latency`）を作る。空のままなら作らない
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 6 つ・メトリクスフィルタ 6 つ・保存クエリ 1 つ（`rag-stream-latency`）を作る。空のままなら作らない。フィルタのうち 2 つ（検索 0 件・エラー行）は、同期の関数と同じメトリクスに足すもので、鳴るのは §5.8 のアラームと `P1-rag-error-lines`（2026-12-09 に追加。アラームの `P1-rag-stream-throttles` も同じ日に追加）
 - 入れる前に: ロググループ `/aws/lambda/rag-stream-<env>` が要る（関数を 1 回呼べばできる）。無いとスタックの更新が失敗する
 - 数える元: `rag-stream` の `rag_request` 行（`streamed: true`・`statusCode`・`latencyMs`・`firstDeltaMs`）と、Lambda の標準の `Duration`・`Errors`。質問文・回答は行に出ない
 - 最初の確認（上から順に）:
@@ -227,6 +229,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
   2. `P1-rag-stream-errors`: 関数が制限時間（`RagStreamLambdaTimeout`、既定 120 秒）で切れたか、起動に失敗したか。`REPORT` 行の `Duration` と `Status: timeout` を見る
   3. `P1-rag-stream-duration-max` / `P2-rag-stream-duration-p90`: §5.2 と同じく Bedrock の `InvocationLatency` を見る。p90 の 2 つは、5 分ごとの p90 が超えた 5 分が直近 1 時間に 3 つ以上で鳴る（2026-12-03。1 件の遅い回答では鳴らない。§1.1）。`P2-rag-stream-duration-p90` が数えた行は、保存クエリ `EleKnowledge/<環境>/rag-stream-latency` で遅い順に見る（通常モードだけ。§5.9.1）
   4. `P2-rag-stream-first-text-p90`: `firstDeltaMs` が大きい行の検索トレースで、KB 検索の時間（`latencyMs`）を見る
+  5. `P1-rag-stream-throttles`: 関数が同時実行の上限で断られた。質問は処理されていない（画面にはエラーが出る）。Lambda の `ConcurrentExecutions` と、アカウントの同時実行の上限を見る（`P1-rag-throttles` と同じ見方）
 - 止めるとき: 画面は `NEXT_PUBLIC_RAG_STREAMING` を外して配信し直すと同期の回答に戻る。サーバーは `RagStreamingEnabled=false` で経路ごと消える（画面は経路が無いと分かると同期でやり直す）
 - 見えないもの: 途中で通信が切れて、画面が履歴から読み直して出せた回答の件数は、サーバーからは分からない（200 で正常に見える）
 - しきい値は 30 問の実測から決めた初期値。オンにして 2 週間の実績で見直す

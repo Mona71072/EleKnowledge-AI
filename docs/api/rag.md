@@ -21,7 +21,7 @@ related-code: lambda/rag/, frontend/src/app/chat/
 
 ## POST /rag/query
 
-> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`filters.modelType` の検索前フィルタの形（`in` 1 個）は 2026-12-04 に app.py と実 KB で照合（未デプロイ）。clientRequestId` は 2026-11-26 に app.py と単体テスト（`tests/unit/test_rag_client_request_id.py`）で照合（develop マージ・SAM デプロイ前）。画面が読み直す間隔・回数・期限（2 秒・30 回・90 秒。履歴の取得と、回答が見つかった後に画面へ出すための読み込み直しは、それぞれ 12 秒まで）は 2026-11-27 に `frontend/src/hooks/useRagStream.ts`・`frontend/src/lib/rag-stream.mjs` と画面のテスト（`frontend/tests/use-rag-stream.test.mjs`・`rag-stream.test.mjs`）で照合。実環境の画面では未確認
+> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`filters.modelType` の検索前フィルタの形（`in` 1 個）は 2026-12-04 に app.py と実 KB で照合（未デプロイ）。clientRequestId` は 2026-11-26 に app.py と単体テスト（`tests/unit/test_rag_client_request_id.py`）で照合（develop マージ・SAM デプロイ前）。画面が読み直す間隔・回数・期限（2 秒・30 回・90 秒。履歴の取得と、回答が見つかった後に画面へ出すための読み込み直しは、それぞれ 12 秒まで）は 2026-11-27 に `frontend/src/hooks/useRagStream.ts`・`frontend/src/lib/rag-stream.mjs` と画面のテスト（`frontend/tests/use-rag-stream.test.mjs`・`rag-stream.test.mjs`）で照合。実環境の画面では未確認。別の会話へ移った後の、新しい会話の一覧の確かめ直し（送信から 120 秒まで・5 秒おき）は 2026-12-11 に `frontend/src/lib/new-conversation-watch.mjs`・`frontend/src/hooks/useRagStream.ts` と画面のテスト（`frontend/tests/new-conversation-watch.test.mjs`・`use-rag-stream.test.mjs`）で照合。実環境の画面では未確認
 
 RAGクエリ実行
 
@@ -48,7 +48,7 @@ RAGクエリ実行
   - 読み直さない場合:
     - 新しい会話（`sessionId` 無し）で、会話の ID が画面に届かなかった時。ID が無いので履歴は引けない。会話の一覧（`GET /chat/sessions`）を一定の間確かめ直し、一覧で確かめるよう案内する
     - 同期の要求が、HTTP の応答を受け取る前に切れた時（504 以外の失敗）。通常のエラーとして表示する
-    - 送信の後に利用者が別の会話へ移っていた時。回答は元の会話に保存され、開き直せば読める
+    - 送信の後に利用者が別の会話へ移っていた時。回答は元の会話に保存され、開き直せば読める。新しい会話の最初の質問だった時は、画面が会話の一覧（`GET /chat/sessions`）を、送信から 120 秒まで 5 秒おきに確かめ直し、新しい会話が出たら画面の一覧を新しくする（会話が出た後も、期限までは確かめ直しを続ける。[設計 5.1](../design-2026-11-20-rag-streaming.md)）
   - ストリーミングの経路（`POST /rag/query/stream`）でも同じ項目・同じ検証・同じ保存。
   - 配備の順番: Lambda（同期とストリーミングの両方）が先、画面が後。画面が先だと、古い Lambda は値を保存しないので、読み直しは回答を見つけられず「開き直して確認」の案内になる（要求そのものは失敗しない）。
 - `mode`: `normal`（標準 RAG）| `spec`（仕様確認モード。非推奨）| `law`（法令モード）。省略・`null`・空文字（`""`）の場合は `normal` として扱う。実装 [app.py](../../lambda/rag/rag-function/app.py) 参照。

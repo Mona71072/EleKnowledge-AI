@@ -948,7 +948,7 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-error-lines
-      AlarmDescription: "rag Lambda logged an error line (catches failures returned as HTTP 500) → 最初に見る場所: ランブック §2 / 保存クエリ rag-error-lines"
+      AlarmDescription: "rag / rag-stream Lambda logged an error line (catches failures returned as HTTP 500) → 最初に見る場所: ランブック §2 / 保存クエリ rag-error-lines"
       Namespace: !Sub ${ProjectName}/Logs
       MetricName: RagErrorLines
       Statistic: Sum
@@ -988,6 +988,7 @@ Resources:
   # WHY: 2026-11-19 の KB 切替では検索が 0 件になってもエラーにならず、5XX・エラー行のアラームは
   # 鳴らなかった。rag_request 行の responseType=not_found（弱い検索ゲート。0 件を含む）を、
   # 全モード（normal / law）で数える。1 日（86400 秒）で 1 件なら警告（P2）、2 件以上ならインシデント（P1）。
+  # ストリームの関数（rag-stream）の回答は RagStreamKbZeroHitFilter が同じメトリクスに足す（2026-12-09）。
   # 通知先は AlertTopic 1 つだけ（警告用の別トピックはテンプレートに無い）。件名はアラーム名で区別する。
   # 件数だけで判定する。「件数 AND 比率」は総数のフィルタと metric math が要るため後続課題。
   # ------------------------------------------------------------------
@@ -1183,6 +1184,64 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
+  # ------------------------------------------------------------------
+  # 同期の関数（rag）だけを見ていた検知を、ストリームの関数（rag-stream）にも向ける（2026-12-09）。
+  # WHY: 通常モードのストリーミングを全員に広げると、通常モードの回答は rag-stream の側で処理される。
+  # 検索 0 件（KbZeroHitFilter）・エラー行（RagErrorLinesFilter）・スロットル（RagThrottlesAlarm）が
+  # rag のログと数字だけを見たままだと、通常モードの分が見えなくなる（2026-11-19 と同じ「検索が 0 件でも鳴らない」に戻る）。
+  # 検索 0 件とエラー行は、同期と同じメトリクスに足す（アラームは今のものがそのまま両方を数える）。条件は同期のフィルターと同じにすること。
+  # ------------------------------------------------------------------
+  RagStreamKbZeroHitFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.responseType = "not_found" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Rag
+          MetricName: KbNotFoundRequests
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  RagStreamErrorLinesFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '?Error ?error ?ERROR ?Exception ?exception ?Traceback ?ThrottlingException'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Logs
+          MetricName: RagErrorLines
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  RagStreamThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasRagStream
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-stream-throttles
+      AlarmDescription: "rag-stream の Lambda が同時実行の上限で断られた（質問は処理されていない） → 最初に見る場所: ランブック §5.9 / Lambda メトリクス ConcurrentExecutions"
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
   # 最初の文字までの時間は Lambda の標準の数字に無いので、rag_request 行の firstDeltaMs から作る。
   # 文字が 1 つも出なかった行（firstDeltaMs が null。対象外の 403・聞き返し等）は数えない。
   # DefaultValue は置かない（0 を混ぜると p90 が下がる）。
@@ -1280,9 +1339,14 @@ Resources:
     Type: AWS::Logs::QueryDefinition
     Properties:
       Name: !Sub ${ProjectName}/${Environment}/rag-error-lines
-      LogGroupNames: [!Sub '/aws/lambda/${RagFunctionName}']
+      # P1-rag-error-lines が数える行と同じ所を読む（ストリームの関数がある環境では、そのロググループも）
+      LogGroupNames: !If
+        - HasRagStream
+        - [!Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/${RagStreamFunctionName}']
+        - [!Sub '/aws/lambda/${RagFunctionName}']
+      # @log で、どちらの関数の行かが分かる
       QueryString: |
-        fields @timestamp, @message
+        fields @timestamp, @log, @message
         | filter @message like /(?i)(error|exception|traceback)/
         | sort @timestamp desc
         | limit 100
