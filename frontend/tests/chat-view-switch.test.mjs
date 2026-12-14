@@ -47,7 +47,7 @@ const fetchSessionMessages = findVariable(chatAst, 'fetchSessionMessages');
 const handleNewSession = findVariable(chatAst, 'handleNewSession');
 
 // 画面の状態。set* は関数の更新（prev => next）も受け付ける
-function room({ post, get = async () => ({ data: { messages: [], readOnly: false } }) }) {
+function room({ post, get = async () => ({ data: { messages: [], readOnly: false } }), getToken = async () => 'synthetic-token' }) {
   const screen = {
     messages: [],
     loading: true, openingSession: false, error: '', input: '', currentSession: null, selectedModel: '', modelPickedFromQuestion: '',
@@ -88,7 +88,7 @@ function room({ post, get = async () => ({ data: { messages: [], readOnly: false
     pendingResearchRequestRef: { current: screen.pendingResearchRequest },
     researchPollerRef: { current: { start() {}, stopAll() {} } },
     resumeResearchJob: async () => {}, handleAuthenticationError: () => false,
-    getAuthToken: async () => 'synthetic-token', detachStream() {},
+    getAuthToken: getToken, detachStream() {},
     streamingAllowedFor: () => false, runStream: async () => 'fallback', recovering: false,
     recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
     ragMode: 'normal', answerMode: 'normal', researchModeAvailable: true, researchIsRunning: false, loading: false,
@@ -406,6 +406,55 @@ test('B: じっくり調べるの送信が、切り替えた後に失敗して�
   context.handleSendMessageFn = compile(handleSendMessage, context);
   await context.handleSendMessageFn();
   assert.deepEqual(screen.sessionsFetched, ['normal']);
+});
+
+test('1: トークン取得中に会話を切り替えたら、古い送信をストリームへ流さず同期 API で保存する', async () => {
+  let releaseToken;
+  const tokenGate = new Promise((resolve) => { releaseToken = resolve; });
+  const requests = [];
+  const { context, screen, switchView } = room({
+    getToken: () => tokenGate,
+    post: async ({ url, body }) => { requests.push({ url, body }); return syncAnswer(); },
+  });
+  let streamCalls = 0;
+  context.streamingAllowedFor = () => true;
+  context.runStream = async () => { streamCalls += 1; return 'fallback'; };
+  context.handleSendMessageFn = compile(handleSendMessage, context);
+
+  const sending = context.handleSendMessageFn();
+  switchView();
+  releaseToken('synthetic-token');
+  await sending;
+
+  assert.equal(streamCalls, 0, 'stale view must not start or overwrite the active stream');
+  assert.equal(requests.length, 1, 'the submitted question still reaches the synchronous save path');
+  assert.match(requests[0].url, /\/rag\/query$/u);
+  assert.equal(requests[0].body.query, '会話Aの質問');
+  assert.deepEqual(screen.messages.map((message) => message.id), ['user-B'], 'A response stays out of B');
+  assert.deepEqual(screen.sessionsFetched, ['normal'], 'refresh the list so the saved conversation remains reachable');
+});
+
+test('2: 同じ会話でのじっくり調べる再試行は同じ ID、新しい会話では新しい ID を使う', async () => {
+  const requestIds = [];
+  let requestNumber = 0;
+  const { context } = room({
+    post: async ({ body }) => {
+      requestIds.push(body.clientRequestId);
+      requestNumber += 1;
+      if (requestNumber === 1) throw httpError(500, {});
+      return researchResponse();
+    },
+  });
+  context.answerMode = 'research';
+  context.crypto.randomUUID = () => `synthetic-${requestNumber}-${requestIds.length}`;
+
+  await context.handleSendMessageFn();
+  await context.handleSendMessageFn(); // 同じ会話で再試行
+  context.handleNewSessionFn();
+  await context.handleSendMessageFn(); // 新しい会話から同じ質問
+
+  assert.equal(requestIds[0], requestIds[1], 'same-view retry preserves the idempotency ID');
+  assert.notEqual(requestIds[1], requestIds[2], 'new chat creates an independent request ID');
 });
 
 test('C: 新しい会話の回答の後、一覧を待つ間に「新しいチャット」を押したら、前の会話を開き直さない', async () => {

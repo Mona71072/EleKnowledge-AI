@@ -642,7 +642,7 @@ export default function ChatPage() {
         clientRequestId: ragClientRequestId,
       };
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
-      if (streamingAllowedFor(ragMode)) {
+      if (streamingAllowedFor(ragMode) && viewEpochRef.current === viewEpoch) {
         const streamed = await runStream(payload, token, userMessage.id);
         // 受け付けられずに終わった時は、同期の失敗と同じく質問を入力欄に戻す
         if (streamed === 'rejected' && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
@@ -744,6 +744,7 @@ export default function ChatPage() {
   const handleNewSession = () => {
     detachStream();
     viewEpochRef.current += 1;
+    pendingResearchRequestRef.current = null; // 新しい会話からの質問は、前の送信の再試行ではない
     setLoading(false); // 待っていた回答は前の会話のもの（表示を残さない）
     sessionLoadRef.current += 1; setOpeningSession(false); // 開いている途中の会話は開かない。送信も止めたままにしない（#303 D）
     researchPollerRef.current?.stopAll();
