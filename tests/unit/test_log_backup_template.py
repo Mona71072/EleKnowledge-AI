@@ -93,7 +93,8 @@ def test_logs_role_can_only_put_to_the_two_streams():
 
 
 def test_backup_can_be_turned_off_per_environment():
-    assert TEMPLATE["Parameters"]["LambdaLogBackup"]["Default"] == "enabled"
+    # 既定は止める。ロググループが無い環境（rag-stream を使っていない prd など）で配備が失敗しないように
+    assert TEMPLATE["Parameters"]["LambdaLogBackup"]["Default"] == "disabled"
     for logical in ("LogBackupDeliveryRole", "LogBackupSubscriptionRole", *STREAMS,
                     *(f"{k}Subscription" for k in STREAMS)):
         assert RES[logical]["Condition"] == "BackupLambdaLogs", logical

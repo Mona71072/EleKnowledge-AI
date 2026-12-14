@@ -266,12 +266,16 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ログは機能の改善と比較に使うので、CloudWatch Logs の保持期間（365 日）より長く残す（2026-12-14 itai 決定）。
 
-- **仕組み:** `/aws/lambda/rag-<env>` と `/aws/lambda/rag-stream-<env>` のサブスクリプション（`eleknowledge-log-backup`、全部の行）→ Firehose（`eleknowledge-log-backup-rag-<env>`・`eleknowledge-log-backup-rag-stream-<env>`）→ S3 アーカイブの `logs/lambda/<関数名>/YYYY/MM/DD/`。定義は `infrastructure/sam/chat-archive-template.yaml`（パラメーター `LambdaLogBackup`。対象のロググループが無い環境では `disabled` で配備する）
-- **形:** gzip の JSON Lines。1 行が CloudWatch Logs のサブスクリプションの 1 件で、`logGroup`・`logStream`・`logEvents`（`id`・`timestamp`・`message`）を持つ。Firehose で展開して 1 行ずつに分け、gzip で圧縮し直す。本文だけの取り出しは使わない（`print` の行には時刻が無く、外すと時刻が消えるため）。届くまでは最大 15 分（バッファ 900 秒）
-- **置き場所の決まり:** `aws/lambda/` には置かない（失敗の通知 `ArchiveFailureEventRule` の対象のため）。`logs/` には移し替え・期限切れの規則を付けない（量が小さく、Glacier では読むたびに戻しの手続きが要るため）。配信の失敗は `logs/errors/<関数名>/` に出る
+- **仕組み:** `/aws/lambda/rag-<env>` と `/aws/lambda/rag-stream-<env>` のサブスクリプション（`eleknowledge-log-backup`、全部の行）→ Firehose（`eleknowledge-log-backup-rag-<env>`・`eleknowledge-log-backup-rag-stream-<env>`）→ S3 アーカイブの `logs/lambda/<関数名>/YYYY/MM/DD/`（日付は Firehose が受け取った UTC の日）。定義は `infrastructure/sam/chat-archive-template.yaml`。パラメーター `LambdaLogBackup` の既定は `disabled` で、2 つのロググループが両方ある環境でだけ `enabled` を渡して配備する（無いロググループへのサブスクリプションの作成は失敗し、スタックの更新が止まる。ロググループは関数が初めてログを書いた時にできる）
+- **形:** gzip の JSON Lines。1 行が CloudWatch Logs のサブスクリプションの 1 件で、`logGroup`・`logStream`・`logEvents`（`id`・`timestamp`・`message`）を持つ。Firehose で展開して 1 行ずつに分け、gzip で圧縮し直す。本文だけの取り出しは使わない（`print` の行には時刻が無く、外すと時刻が消えるため）。ふだんは 15 分ほどで届く（バッファ 900 秒）
+- **置き場所の決まり:** `aws/lambda/` には置かない（失敗の通知 `ArchiveFailureEventRule` の対象のため）。`logs/` には移し替え・期限切れの規則を付けない（量が小さく、Glacier では読むたびに戻しの手続きが要るため）
+- **届かない時の確かめ方:**
+  - 展開などの処理で失敗した行は `logs/errors/<関数名>/<失敗の種類>/` に出る（S3 に書ける時だけ）
+  - S3 に書けない障害（権限・バケットの問題）の時は、`logs/errors/` にも書けない。Firehose は最大 24 時間やり直し、その間に直らなければ、その分は失われる。CloudWatch のメトリクス（名前空間 `AWS/Firehose`、ストリーム名で絞る）の `DeliveryToS3.Success`（1 を下回る）と `DeliveryToS3.DataFreshness`（900 秒を大きく超える）で見る。アラームは付けていない（2026-12-14 時点）
+  - 元のログは CloudWatch Logs に 365 日残るので、24 時間を過ぎて失った分は `backup_lambda_logs.py` と同じ読み方で取り直せる
 - **権限:** Firehose の役割は `logs/*` への書込みだけ。CloudWatch Logs の役割は 2 本の Firehose への `PutRecord(Batch)` だけ
 - **費用:** 東京の Direct PUT は $0.036/GB（1 件ごとに 5KB 単位で切り上げ）、展開は $0.00403/GB、固定費なし（2026-12-14 に Price List API と Firehose の FAQ で確認）。2026-11-14〜12-14 の流入は `rag-dev` 171KB（1,063 件）・`rag-stream-dev` 22KB（117 件）で、最悪でも月 $0.001 未満
-- **サブスクリプションより前の分:** 配備の後に 1 回だけ `python scripts/ops/backup_lambda_logs.py --env dev`（先に `--dry-run`）。サブスクリプションを作った時刻の直前までを、`logs/lambda/<関数名>/backfill/YYYY/MM/DD/` に同じ形で書く（目印 `"backfill": true`）。既にあるキーには書かない。境目の数秒は両方に入ることがあり、イベントの `id` で見分ける
+- **サブスクリプションより前の分:** 配備の後に 1 回だけ `python scripts/ops/backup_lambda_logs.py --env dev`（先に `--dry-run`）。CloudWatch Logs がサブスクリプションを作る前に受け取ったイベント（`ingestionTime` で判定。サブスクリプションは作った後に受け取った分だけを送るため）を、`logs/lambda/<関数名>/backfill/<サブスクリプションを作った時刻>/YYYY/MM/DD/` に同じ形で書く（目印 `"backfill": true`）。既にあるキーには書かず、S3 には「無い時だけ書く」で書く（同時に流しても上書きしない）。サブスクリプションを作り直した時は別のフォルダになるので、止めていた間の分も拾える。重なったイベントは `id` で見分ける
 - **保持期間をそろえる:** `rag-stream-<env>` は `set_log_retention.py` の対象に入れた（365 日）。dev での実行は、バックアップが届くのを確かめてから
 
 ## 7. 生成モデルと推論プロファイル

@@ -36,9 +36,11 @@ Parameters:
     Description: LatestStreamArn of the chatlogs table (NEW_AND_OLD_IMAGES)
   LambdaLogBackup:
     # Lambda のログ（rag・rag-stream）を Firehose でこのバケットの logs/ へ残す（2026-12-14 itai 決定）。
-    # 対象のロググループがまだ無い環境では disabled にして配備する（サブスクリプションの作成が失敗するため）。
+    # 既定は disabled。2 つのロググループ（/aws/lambda/rag-<env>・/aws/lambda/rag-stream-<env>）が両方ある環境でだけ
+    # enabled にして配備する（無いロググループへのサブスクリプションの作成は失敗し、スタックの更新が止まるため。
+    # ロググループは関数が初めてログを書いた時にできる）。
     Type: String
-    Default: enabled
+    Default: disabled
     AllowedValues: [enabled, disabled]
 
 Conditions:

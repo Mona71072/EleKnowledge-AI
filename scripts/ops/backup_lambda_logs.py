@@ -4,12 +4,17 @@
 Firehose（chat-archive-template.yaml の LambdaLogBackup）は、サブスクリプションを作った後のログしか送らない。
 それより前に CloudWatch Logs に残っている分を、同じ置き場所の backfill/ に書く。
 
-- 読む範囲: ロググループの最初から、サブスクリプション（eleknowledge-log-backup）を作った時刻の直前まで。
-  取り込みの遅れで、境目の数秒のイベントが両方に入ることがある。重なりはイベントの id で見分けられる
+- 読む範囲: CloudWatch Logs が受け取った時刻（ingestionTime）が、サブスクリプション（eleknowledge-log-backup）を
+  作った時刻より前のイベント。サブスクリプションは作った後に受け取ったイベントだけを送るので、境目はイベントの時刻
+  （timestamp）ではなく受け取った時刻で切る。イベントの時刻は受け取った時刻より前なので、読む範囲は作った時刻に
+  余裕（BOUNDARY_SLACK_MS）を足したところまでとし、その中から受け取った時刻で選ぶ
 - 書く形: Firehose が書くものと同じ形（CloudWatch Logs のサブスクリプションの 1 件 = JSON 1 行。
   logEvents に id・timestamp・message）。目印に "backfill": true を足す。gzip で圧縮する
-- 置き場所: s3://<bucket>/logs/lambda/<関数名>/backfill/YYYY/MM/DD/<関数名>-YYYY-MM-DD.json.gz（UTC の日ごと）
-- 既にあるキーには書かない（上書きしない）。やり直しても同じ日の分は飛ばす
+- 置き場所: s3://<bucket>/logs/lambda/<関数名>/backfill/<サブスクリプションを作った時刻>/YYYY/MM/DD/<関数名>-YYYY-MM-DD.json.gz
+  （UTC の日ごと）。サブスクリプションを作り直すと別のフォルダになり、止めていた間の分も拾える（前の分と重なった
+  イベントは id で見分ける）
+- 既にあるキーには書かない（上書きしない）。同じサブスクリプションで流し直すと、書いた日は飛ばす。
+  同時に 2 つ流しても上書きしないよう、S3 には「無い時だけ書く」（IfNoneMatch）で書く
 - ログの本文は画面に出さない（件数とキーだけ）
 
 使い方:
@@ -29,6 +34,7 @@ from typing import Any, Iterable, Iterator, Mapping
 FUNCTION_NAMES = ["rag-{env}", "rag-stream-{env}"]
 SUBSCRIPTION_FILTER_NAME = "eleknowledge-log-backup"
 ARCHIVE_STACK = "eleknowledge-chat-archive-{env}"
+BOUNDARY_SLACK_MS = 60 * 60 * 1000  # イベントの時刻が受け取った時刻より遅れて見える分の余裕（読むだけ。選ぶのは ingestionTime）
 EVENTS_PER_RECORD = 1000  # 1 行（1 件）に入れるイベントの数の上限。読む側で 1 行が大きくなりすぎないように
 
 
@@ -45,24 +51,30 @@ def subscription_start_ms(logs, group: str) -> int:
     raise BackfillError(f"{group} にバックアップのサブスクリプションがありません。先にスタックを配備してください。")
 
 
-def read_events(logs, group: str, end_ms: int) -> Iterator[dict[str, Any]]:
-    """end_ms より前のイベントを古い順に返す。FilterLogEvents の endTime はその時刻を含むので 1 引く。"""
+def read_events(logs, group: str, subscribed_ms: int) -> Iterator[dict[str, Any]]:
+    """サブスクリプションを作る前に受け取った（ingestionTime < subscribed_ms）イベントを返す。
+
+    FilterLogEvents はイベントの時刻（timestamp）でしか絞れないので、余裕を足した範囲を読んでから選ぶ。
+    """
     paginator = logs.get_paginator("filter_log_events")
-    for page in paginator.paginate(logGroupName=group, startTime=0, endTime=end_ms - 1):
+    for page in paginator.paginate(logGroupName=group, startTime=0, endTime=subscribed_ms + BOUNDARY_SLACK_MS):
         for e in page.get("events", []):
-            yield e
+            ingested = e.get("ingestionTime")
+            if isinstance(ingested, int) and ingested < subscribed_ms:
+                yield e
 
 
 def day_of(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
-def object_key(function_name: str, day: str) -> str:
+def object_key(function_name: str, subscribed_ms: int, day: str) -> str:
     y, m, d = day.split("-")
-    return f"logs/lambda/{function_name}/backfill/{y}/{m}/{d}/{function_name}-{day}.json.gz"
+    return f"logs/lambda/{function_name}/backfill/{subscribed_ms}/{y}/{m}/{d}/{function_name}-{day}.json.gz"
 
 
-def build_objects(group: str, function_name: str, events: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, bytes]]:
+def build_objects(group: str, function_name: str, subscribed_ms: int,
+                  events: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, bytes]]:
     """UTC の日ごとに、{キー: (イベント数, gzip の中身)} を作る。1 行は 1 つのログストリームのイベントの塊。"""
     by_day: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for e in events:
@@ -89,8 +101,24 @@ def build_objects(group: str, function_name: str, events: Iterable[Mapping[str, 
                     "backfill": True,
                     "logEvents": chunk,
                 }, ensure_ascii=False))
-        out[object_key(function_name, day)] = (count, gzip.compress(("\n".join(lines) + "\n").encode("utf-8")))
+        out[object_key(function_name, subscribed_ms, day)] = (count, gzip.compress(("\n".join(lines) + "\n").encode("utf-8")))
     return out
+
+
+def _error_code(err) -> str:
+    return str(err.response.get("Error", {}).get("Code", ""))
+
+
+def put_if_absent(s3, bucket: str, key: str, body: bytes) -> bool:
+    """キーが無い時だけ書く。既にあれば（同時に流した別の実行が先に書いた時も）False。"""
+    from botocore.exceptions import ClientError
+    try:
+        s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/gzip", IfNoneMatch="*")
+        return True
+    except ClientError as err:
+        if _error_code(err) in ("PreconditionFailed", "412", "ConditionalRequestConflict", "409"):
+            return False
+        raise
 
 
 def key_exists(s3, bucket: str, key: str) -> bool:
@@ -99,7 +127,7 @@ def key_exists(s3, bucket: str, key: str) -> bool:
         s3.head_object(Bucket=bucket, Key=key)
         return True
     except ClientError as err:
-        if err.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+        if _error_code(err) in ("404", "NoSuchKey", "NotFound"):
             return False
         raise
 
@@ -118,9 +146,10 @@ def run(env: str, logs, s3, bucket: str, dry_run: bool, out=print) -> dict[str, 
     for name in FUNCTION_NAMES:
         function_name = name.format(env=env)
         group = f"/aws/lambda/{function_name}"
-        end_ms = subscription_start_ms(logs, group)
-        objects = build_objects(group, function_name, read_events(logs, group, end_ms))
-        out(f"{group}: サブスクリプションの開始 {datetime.fromtimestamp(end_ms / 1000, tz=timezone.utc).isoformat()} より前 / {len(objects)} 日分")
+        subscribed_ms = subscription_start_ms(logs, group)
+        objects = build_objects(group, function_name, subscribed_ms, read_events(logs, group, subscribed_ms))
+        started = datetime.fromtimestamp(subscribed_ms / 1000, tz=timezone.utc).isoformat()
+        out(f"{group}: サブスクリプションの開始 {started} より前に受け取った分 / {len(objects)} 日分")
         for key, (count, body) in objects.items():
             totals["events"] += count
             if key_exists(s3, bucket, key):
@@ -130,7 +159,10 @@ def run(env: str, logs, s3, bucket: str, dry_run: bool, out=print) -> dict[str, 
             if dry_run:
                 out(f"  would write: {key}（{count} 件）")
                 continue
-            s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/gzip")
+            if not put_if_absent(s3, bucket, key, body):
+                totals["skipped"] += 1
+                out(f"  skip（同時に書かれた）: {key}")
+                continue
             totals["written"] += 1
             out(f"  wrote: {key}（{count} 件）")
     out(f"done: events={totals['events']} written={totals['written']} skipped={totals['skipped']}" + ("（dry-run）" if dry_run else ""))
