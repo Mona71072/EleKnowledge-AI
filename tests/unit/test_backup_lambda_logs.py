@@ -303,3 +303,11 @@ def test_default_run_checks_every_subscription_before_writing():
     with pytest.raises(mod.BackfillError):
         mod.run("dev", logs, s3, "bucket", dry_run=False, out=lambda _: None)
     assert s3.puts == []
+
+
+def test_printed_time_can_be_passed_back_as_argument():
+    """表示した時刻を、取り直しの引数にそのまま貼れる（Codex 6 回目の指摘 2）。"""
+    for ms in (SUB_START, SUB_START + 123, SUB_START + 999):
+        printed = mod._iso(ms)
+        assert printed.endswith("Z")
+        assert mod.parse_utc_ms(printed) == ms

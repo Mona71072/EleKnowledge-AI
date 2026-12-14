@@ -38,7 +38,7 @@ import json
 import re
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Iterator, Mapping
 
 FUNCTION_NAMES = ["rag-{env}", "rag-stream-{env}"]
@@ -172,7 +172,9 @@ def archive_bucket(cfn, env: str) -> str:
 
 
 def _iso(ms: int) -> str:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat()
+    """表示する時刻。--ingested-from / --ingested-to にそのまま渡せる形（ミリ秒まで・末尾 Z）にそろえる。"""
+    dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(milliseconds=ms)
+    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 def parse_utc_ms(value: str) -> int:
