@@ -244,7 +244,7 @@ def test_recover_window_selects_by_ingestion_time_without_subscription():
         {},
     )
     s3 = FakeS3()
-    mod.run("dev", logs, s3, "bucket", dry_run=False, out=lambda _: None, recover=(start, end))
+    mod.run("dev", logs, s3, "bucket", dry_run=False, out=lambda _: None, recover=(start, end), now_ms=end + 1)
     assert s3.puts == [f"logs/lambda/rag-dev/backfill/recover-{start}-{end}/2026/12/15/rag-dev-2026-12-15.json.gz"]
     ids = [e["id"] for rec in _read(s3.objects[s3.puts[0]]) for e in rec["logEvents"]]
     assert ids == ["first", "last"]
@@ -254,11 +254,21 @@ def test_recover_window_selects_by_ingestion_time_without_subscription():
 
 def test_recover_window_must_be_in_order():
     with pytest.raises(mod.BackfillError):
-        mod.run("dev", _logs(), FakeS3(), "bucket", dry_run=True, out=lambda _: None, recover=(SUB_START + 1, SUB_START))
+        mod.run("dev", _logs(), FakeS3(), "bucket", dry_run=True, out=lambda _: None, recover=(SUB_START + 1, SUB_START),
+                now_ms=SUB_START + 10)
+
+
+def test_recover_window_must_end_in_the_past():
+    """終わりが今以後だと、流し直した時に区間のイベントが増えて、書いた日を飛ばすと取りこぼす（Codex 3 回目の指摘 1）。"""
+    with pytest.raises(mod.BackfillError):
+        mod.run("dev", _logs(), FakeS3(), "bucket", dry_run=True, out=lambda _: None,
+                recover=(SUB_START, SUB_START + 10), now_ms=SUB_START + 10)
 
 
 def test_times_must_be_utc():
     assert mod.parse_utc_ms("2026-12-15T02:00:00Z") == SUB_START
-    for bad in ("2026-12-15T02:00:00", "2026-12-15T11:00:00+09:00", "あした"):
+    assert mod.parse_utc_ms("2026-12-15T02:00:00.123Z") == SUB_START + 123
+    # ミリ秒より細かい指定は、切り捨てで区間がずれるので断る（Codex 3 回目の指摘 2）
+    for bad in ("2026-12-15T02:00:00", "2026-12-15T11:00:00+09:00", "あした", "2026-12-15T02:00:00.000900Z"):
         with pytest.raises(mod.BackfillError):
             mod.parse_utc_ms(bad)

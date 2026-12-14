@@ -266,7 +266,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ログは機能の改善と比較に使うので、CloudWatch Logs の保持期間（365 日）より長く残す（2026-12-14 itai 決定）。
 
-- **仕組み:** `/aws/lambda/rag-<env>` と `/aws/lambda/rag-stream-<env>` のサブスクリプション（`eleknowledge-log-backup`、全部の行）→ Firehose（`eleknowledge-log-backup-rag-<env>`・`eleknowledge-log-backup-rag-stream-<env>`）→ S3 アーカイブの `logs/lambda/<関数名>/YYYY/MM/DD/`。日付は、そのファイルの中で最も早く Firehose に届いた行の UTC の日で、23:59 と翌 0:01 に届いた行が同じファイルに入ると両方とも前の日のフォルダに置かれる（日で絞って読む時は、前の日のフォルダも見る）。定義は `infrastructure/sam/chat-archive-template.yaml`。パラメーター `LambdaLogBackup` の既定は `disabled` で、2 つのロググループが両方ある環境でだけ `enabled` を渡して配備する（無いロググループへのサブスクリプションの作成は失敗し、スタックの更新が止まる。ロググループは関数が初めてログを書いた時にできる）
+- **仕組み:** `/aws/lambda/rag-<env>` と `/aws/lambda/rag-stream-<env>` のサブスクリプション（`eleknowledge-log-backup`、全部の行）→ Firehose（`eleknowledge-log-backup-rag-<env>`・`eleknowledge-log-backup-rag-stream-<env>`）→ S3 アーカイブの `logs/lambda/<関数名>/YYYY/MM/DD/`。日付は、そのファイルの中で最も早く Firehose に届いた行の UTC の日で、イベントの時刻の日ではない。23:59 と翌 0:01 に届いた行が同じファイルに入ると、両方とも前の日のフォルダに置かれる。届いた日で探す時は前の日のフォルダも見る。イベントの日で探す時は、配信の遅れ（ふだん 15 分ほど。障害の後は最大 24 時間）を見込んで前後の日のフォルダを読み、行の中の `logEvents[].timestamp` で絞る。定義は `infrastructure/sam/chat-archive-template.yaml`。パラメーター `LambdaLogBackup` の既定は `disabled` で、2 つのロググループが両方ある環境でだけ `enabled` を渡して配備する（無いロググループへのサブスクリプションの作成は失敗し、スタックの更新が止まる。ロググループは関数が初めてログを書いた時にできる）
 - **形:** gzip の JSON Lines。1 行が CloudWatch Logs のサブスクリプションの 1 件で、`logGroup`・`logStream`・`logEvents`（`id`・`timestamp`・`message`）を持つ。Firehose で展開して 1 行ずつに分け、gzip で圧縮し直す。本文だけの取り出しは使わない（`print` の行には時刻が無く、外すと時刻が消えるため）。ふだんは 15 分ほどで届く（バッファ 900 秒）
 - **置き場所の決まり:** `aws/lambda/` には置かない（失敗の通知 `ArchiveFailureEventRule` の対象のため）。`logs/` には移し替え・期限切れの規則を付けない（量が小さく、Glacier では読むたびに戻しの手続きが要るため）
 - **届かない時の確かめ方:**

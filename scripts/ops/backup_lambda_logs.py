@@ -179,15 +179,26 @@ def parse_utc_ms(value: str) -> int:
         raise BackfillError(f"時刻の書き方が読めません: {value}（例: 2026-12-20T00:00:00Z）") from err
     if dt.tzinfo is None or dt.utcoffset() != timezone.utc.utcoffset(None):
         raise BackfillError(f"時刻は UTC で書いてください（末尾に Z）: {value}")
-    return int(dt.timestamp() * 1000)
+    if dt.microsecond % 1000:
+        raise BackfillError(f"時刻はミリ秒までで書いてください: {value}")
+    delta = dt - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    return (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
 
 
 def run(env: str, logs, s3, bucket: str, dry_run: bool, out=print,
-        recover: tuple[int, int] | None = None) -> dict[str, int]:
-    """既定はサブスクリプションを作る前の分。recover=(開始, 終わり) なら、その区間に受け取った分（両端を含む）。"""
+        recover: tuple[int, int] | None = None, now_ms: int | None = None) -> dict[str, int]:
+    """既定はサブスクリプションを作る前の分。recover=(開始, 終わり) なら、その区間に受け取った分（両端を含む）。
+
+    取り直しの終わりは過去に限る。過去の区間に受け取ったイベントは後から増えないので、同じ区間で流し直しても
+    書く中身は変わらない（書いた日を飛ばしても取りこぼさない）。
+    """
     totals = {"events": 0, "written": 0, "skipped": 0}
-    if recover is not None and recover[0] > recover[1]:
-        raise BackfillError("--ingested-from が --ingested-to より後です。")
+    if recover is not None:
+        if recover[0] > recover[1]:
+            raise BackfillError("--ingested-from が --ingested-to より後です。")
+        now = now_ms if now_ms is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
+        if recover[1] >= now:
+            raise BackfillError("--ingested-to は今より前にしてください（これから受け取る分は区間に入れられません）。")
     for name in FUNCTION_NAMES:
         function_name = name.format(env=env)
         group = f"/aws/lambda/{function_name}"
