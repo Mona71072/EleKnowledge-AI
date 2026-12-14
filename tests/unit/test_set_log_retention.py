@@ -10,7 +10,7 @@ spec.loader.exec_module(mod)
 
 
 EXISTING = {
-    "/aws/lambda/rag-dev", "/aws/lambda/chat-dev", "/aws/lambda/rag-prd",
+    "/aws/lambda/rag-dev", "/aws/lambda/rag-stream-dev", "/aws/lambda/chat-dev", "/aws/lambda/rag-prd",
     "/aws/lambda/otherapp-worker", "/aws/lambda/EleKnowledge-dev-phase1-DomainGuardFunction-abc123",
     "/aws/apigateway/rag-api-dev", "/aws/apigateway/rag-api-prd",
     "API-Gateway-Execution-Logs_aaaa111111/dev",   # rag-api-dev
@@ -25,6 +25,7 @@ def test_only_eleknowledge_dev_groups_selected():
     targets = dict(mod.select_targets("dev", EXISTING, APIS))
     assert targets == {
         "/aws/lambda/rag-dev": 365,
+        "/aws/lambda/rag-stream-dev": 365,  # ストリーミングの回答（2026-12-14 に追加）
         "/aws/lambda/chat-dev": 365,
         "/aws/lambda/EleKnowledge-dev-phase1-DomainGuardFunction-abc123": 365,
         "/aws/apigateway/rag-api-dev": 90,

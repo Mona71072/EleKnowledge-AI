@@ -256,8 +256,23 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | 会話ログの正本 | 無期限（60 日で IA、180 日で Glacier）。バージョニング有効 | S3 アーカイブ + Athena |
 | 日次 KPI | TTL 無効（2026-09-30 の AWS 観測）。aggregator が書く `ttl` 属性だけでは DynamoDB 項目は削除されない | DynamoDB `metrics-dev` |
 | Lambda ログ | 365 日 | CloudWatch Logs |
+| Lambda ログのバックアップ（`rag`・`rag-stream`） | 無期限（移し替え・期限切れの規則なし）。2026-12-14 追加・未配備 | S3 アーカイブの `logs/lambda/`（§6.1） |
 | API Gateway 実行ログ | 90 日 | CloudWatch Logs |
 | 保持期間の再設定 | `python scripts/ops/set_log_retention.py --env dev`（対象は EleKnowledge の関数名・API 名に限定） | — |
+
+### 6.1 Lambda のログのバックアップ（Firehose）
+
+> 最終検証: 2026-12-14 — `chat-archive-template.yaml` の定義と、AWS の読み取り（2 つのロググループの量・既存のサブスクリプションが無いこと・バケットのライフサイクル）を照合。スタックは未配備
+
+ログは機能の改善と比較に使うので、CloudWatch Logs の保持期間（365 日）より長く残す（2026-12-14 itai 決定）。
+
+- **仕組み:** `/aws/lambda/rag-<env>` と `/aws/lambda/rag-stream-<env>` のサブスクリプション（`eleknowledge-log-backup`、全部の行）→ Firehose（`eleknowledge-log-backup-rag-<env>`・`eleknowledge-log-backup-rag-stream-<env>`）→ S3 アーカイブの `logs/lambda/<関数名>/YYYY/MM/DD/`。定義は `infrastructure/sam/chat-archive-template.yaml`（パラメーター `LambdaLogBackup`。対象のロググループが無い環境では `disabled` で配備する）
+- **形:** gzip の JSON Lines。1 行が CloudWatch Logs のサブスクリプションの 1 件で、`logGroup`・`logStream`・`logEvents`（`id`・`timestamp`・`message`）を持つ。Firehose で展開して 1 行ずつに分け、gzip で圧縮し直す。本文だけの取り出しは使わない（`print` の行には時刻が無く、外すと時刻が消えるため）。届くまでは最大 15 分（バッファ 900 秒）
+- **置き場所の決まり:** `aws/lambda/` には置かない（失敗の通知 `ArchiveFailureEventRule` の対象のため）。`logs/` には移し替え・期限切れの規則を付けない（量が小さく、Glacier では読むたびに戻しの手続きが要るため）。配信の失敗は `logs/errors/<関数名>/` に出る
+- **権限:** Firehose の役割は `logs/*` への書込みだけ。CloudWatch Logs の役割は 2 本の Firehose への `PutRecord(Batch)` だけ
+- **費用:** 東京の Direct PUT は $0.036/GB（1 件ごとに 5KB 単位で切り上げ）、展開は $0.00403/GB、固定費なし（2026-12-14 に Price List API と Firehose の FAQ で確認）。2026-11-14〜12-14 の流入は `rag-dev` 171KB（1,063 件）・`rag-stream-dev` 22KB（117 件）で、最悪でも月 $0.001 未満
+- **サブスクリプションより前の分:** 配備の後に 1 回だけ `python scripts/ops/backup_lambda_logs.py --env dev`（先に `--dry-run`）。サブスクリプションを作った時刻の直前までを、`logs/lambda/<関数名>/backfill/YYYY/MM/DD/` に同じ形で書く（目印 `"backfill": true`）。既にあるキーには書かない。境目の数秒は両方に入ることがあり、イベントの `id` で見分ける
+- **保持期間をそろえる:** `rag-stream-<env>` は `set_log_retention.py` の対象に入れた（365 日）。dev での実行は、バックアップが届くのを確かめてから
 
 ## 7. 生成モデルと推論プロファイル
 
