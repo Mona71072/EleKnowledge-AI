@@ -136,7 +136,7 @@ def main():
             w(f"| {c} | {n:,} |")
         w(f"| **計** | **{len(docs):,}** |")
     w("")
-    w(f"### model_type 統計")
+    w("### model_type 統計")
     w("")
     w(f"- 型: list {mt_list:,} 件 / string {mt_str:,} 件（うちカンマ連結 {len(comma)} 件）。空欄・キー欠落 0 件")
     w(f"- 全機種共通（`*` / `general` のみ）: {common_n} 件")
