@@ -99,12 +99,16 @@ related-code:
 | 429 | `DailyLimitExceeded` / `DailyAttemptLimitExceeded` | JST日次上限 |
 | 503 | `ResearchUnavailable` | 予約・chatlogs保存・worker起動に失敗。または、同じ `clientRequestId` の聞き返しを保存している途中の再送（上の表） |
 
+回数、同時実行ロック、起動回数、冪等キー、job行はDynamoDB `TransactWriteItems` で原子的に確保する。上限は成功10回/日、起動20回/日、同時実行1件。起動失敗・workerタイムアウトは予約日の成功回数を1回だけ返す。
+
+### POST の会話利用不可応答
+
+> 最終検証: 2026-12-16 — POST の会話利用不可の固定理由を `research_api.py` と単体テストで確認。共有 dev では未確認
+
 管理者が有効な環境で POST に既存の `sessionId` を指定し、その会話を利用できない場合は、
 404 `NotFound` に固定の `reason: "ResearchSessionUnavailable"` を付ける。不存在・他人の会話・
 照合中に失われた会話は同じ応答とし、存在や所有者を区別しない。機能off・dev以外の404、
 再送した聞き返しやジョブ取得の404には、この理由を付けない。
-
-回数、同時実行ロック、起動回数、冪等キー、job行はDynamoDB `TransactWriteItems` で原子的に確保する。上限は成功10回/日、起動20回/日、同時実行1件。起動失敗・workerタイムアウトは予約日の成功回数を1回だけ返す。
 
 ## GET /rag/research/{jobId}
 

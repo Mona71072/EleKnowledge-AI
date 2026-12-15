@@ -200,6 +200,7 @@ def test_feature_flag_off_hides_research_endpoints():
     result = research_api.lambda_handler(_event(), None)
 
     assert result["statusCode"] == 404
+    assert json.loads(result["body"]) == {"error": "NotFound"}
 
 
 @patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta", "ENVIRONMENT": "prd"}, clear=False)
@@ -207,6 +208,7 @@ def test_non_dev_environment_cannot_enable_research_api():
     result = research_api.lambda_handler(_event(), None)
 
     assert result["statusCode"] == 404
+    assert json.loads(result["body"]) == {"error": "NotFound"}
 
 
 @patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta"}, clear=False)
