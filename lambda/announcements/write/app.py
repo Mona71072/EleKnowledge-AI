@@ -41,6 +41,7 @@ VALID_STATUS = {'draft', 'scheduled', 'published'}
 
 TITLE_MAX = 120
 BODY_MAX = 20000
+INVALID_TIMESTAMP_MESSAGE = "日時の形式が正しくありません。公開・開始・終了日時を確認してください。"
 
 # 管理一覧のページング（issue #94 R9）。全件 Scan をやめ、status-publishAt-index を状態ごとに Query して併合する
 ADMIN_LIST_STATUSES = ('draft', 'scheduled', 'published')
@@ -75,8 +76,8 @@ def _norm_ts(value) -> Optional[str]:
         return None
     try:
         return normalize_utc_iso(value)
-    except (TypeError, ValueError) as e:
-        raise ValueError(f'invalid timestamp: {value!r}') from e
+    except (TypeError, ValueError):
+        raise ValueError(INVALID_TIMESTAMP_MESSAGE) from None
 
 
 def _response(status: int, body: dict) -> dict:
@@ -140,7 +141,7 @@ def validate(body: dict, partial: bool = False) -> Optional[str]:
         try:
             pub = _norm_ts(body.get('publishAt'))
         except ValueError:
-            return "publishAt must be a valid ISO-8601 timestamp"
+            return INVALID_TIMESTAMP_MESSAGE
         if not pub:
             return "scheduled status requires publishAt"
         if pub <= now_utc_iso():
@@ -155,7 +156,7 @@ def validate(body: dict, partial: bool = False) -> Optional[str]:
             start_n = _norm_ts(start) if start else None
             end_n = _norm_ts(end) if end else None
         except ValueError:
-            return "startAt/endAt must be valid ISO-8601 timestamps"
+            return INVALID_TIMESTAMP_MESSAGE
         if start_n and end_n and start_n >= end_n:
             return "startAt must be before endAt"
     return None
@@ -172,8 +173,8 @@ def create(body: dict, actor: str) -> dict:
         publish_at = _norm_ts(body.get('publishAt')) or now
         start_at = _norm_ts(body.get('startAt'))
         end_at = _norm_ts(body.get('endAt'))
-    except ValueError as e:
-        return _response(400, {'error': 'ValidationError', 'message': str(e)})
+    except ValueError:
+        return _response(400, {'error': 'ValidationError', 'message': INVALID_TIMESTAMP_MESSAGE})
 
     # A future publishAt with published status is treated as scheduled
     if status == 'published' and publish_at > now:
@@ -246,8 +247,8 @@ def update(announcement_id: str, body: dict, actor: str) -> dict:
             merged['startAt'] = _norm_ts(merged['startAt'])
         if merged.get('endAt'):
             merged['endAt'] = _norm_ts(merged['endAt'])
-    except ValueError as e:
-        return _response(400, {'error': 'ValidationError', 'message': str(e)})
+    except ValueError:
+        return _response(400, {'error': 'ValidationError', 'message': INVALID_TIMESTAMP_MESSAGE})
 
     # type を maintenance 以外へ変えたとき、明示指定が無ければ旧メンテ期間を引き継がない
     # （endAt が残ると read 側の期限切れフィルタで告知が黙って消える。issue #94 B4）
