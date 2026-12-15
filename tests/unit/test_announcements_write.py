@@ -107,6 +107,59 @@ def test_create_ids_do_not_collide_in_same_millisecond(table, monkeypatch):
     assert len(table.items) == 2  # R5: 同一ミリ秒でも上書きしない
 
 
+@pytest.mark.parametrize("field", ["publishAt", "startAt", "endAt"])
+def test_create_invalid_timestamp_returns_actionable_message_without_input(table, field):
+    raw = "<script>private-invalid-value</script>"
+    payload = {"type": "notice", "severity": "info", "status": "draft", "title": "t", field: raw}
+    resp = write.create(payload, actor="u")
+    assert resp["statusCode"] == 400
+    assert _body(resp) == {
+        "error": "ValidationError",
+        "message": "日時の形式が正しくありません。公開・開始・終了日時を確認してください。",
+    }
+    assert not table.items
+
+
+@pytest.mark.parametrize("field", ["publishAt", "startAt", "endAt"])
+def test_update_invalid_timestamp_returns_actionable_message_without_input(table, field):
+    item = {
+        "announcementId": "anc_1", "type": "notice", "title": "t", "severity": "info",
+        "status": "draft", "publishAt": "2026-01-01T00:00:00.000Z",
+    }
+    table.put_item(item)
+    resp = write.update("anc_1", {field: "<script>private-invalid-value</script>"}, actor="u")
+    assert resp["statusCode"] == 400
+    assert _body(resp) == {
+        "error": "ValidationError",
+        "message": "日時の形式が正しくありません。公開・開始・終了日時を確認してください。",
+    }
+    assert table.items["anc_1"] == item
+
+
+@pytest.mark.parametrize("payload", [
+    {"type": "notice", "status": "scheduled", "publishAt": "bad"},
+    {"type": "maintenance", "status": "draft", "startAt": "bad", "endAt": "2026-01-01T00:00:00Z"},
+])
+def test_create_invalid_scheduled_or_maintenance_timestamp_is_actionable(table, payload):
+    resp = write.create({"severity": "info", "title": "t", **payload}, actor="u")
+    assert resp["statusCode"] == 400
+    assert _body(resp)["message"] == "日時の形式が正しくありません。公開・開始・終了日時を確認してください。"
+    assert not table.items
+
+
+def test_create_and_update_valid_timestamps_still_normalize_to_utc(table):
+    resp = write.create({
+        "type": "notice", "severity": "info", "status": "draft", "title": "t",
+        "publishAt": "2026-01-01T09:00:00+09:00",
+    }, actor="u")
+    assert resp["statusCode"] == 201
+    aid = _body(resp)["announcementId"]
+    assert table.items[aid]["publishAt"] == "2026-01-01T00:00:00.000Z"
+    resp = write.update(aid, {"endAt": "2026-01-02T09:00:00+09:00"}, actor="u")
+    assert resp["statusCode"] == 200
+    assert table.items[aid]["endAt"] == "2026-01-02T00:00:00.000Z"
+
+
 # ----------------------------------------------------------------- update
 def _maintenance(aid="anc_1"):
     return {
