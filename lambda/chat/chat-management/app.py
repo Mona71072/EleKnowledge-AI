@@ -431,7 +431,7 @@ def owns_session(session_id: str, user_id: str) -> bool:
             ExpressionAttributeValues={':sid': session_id},
             Limit=1
         )
-    except ClientError as e:
+    except ClientError:
         return False
     items = response.get('Items', [])
     return bool(items) and items[0].get('userId') == user_id
@@ -622,7 +622,7 @@ def get_sessions_by_user(user_id: str, limit: int = 50, mode: str = None) -> lis
         
         return sessions[:limit]
         
-    except ClientError as e:
+    except ClientError:
         raise
 
 
@@ -909,7 +909,7 @@ def get_session_messages(session_id: str, limit: int = 100, fetch_all: bool = Fa
 
         return messages
 
-    except ClientError as e:
+    except ClientError:
         raise
 
 
@@ -942,7 +942,7 @@ def delete_session(session_id: str) -> int:
 
         return deleted_count
 
-    except ClientError as e:
+    except ClientError:
         raise
 
 
@@ -1707,7 +1707,7 @@ def lambda_handler(event, context):
                 'statusCode': 200,
                 'headers': headers,
                 'body': json.dumps({
-                    'message': f'Session deleted successfully',
+                    'message': 'Session deleted successfully',
                     'deletedCount': deleted_count
                 })
             }
