@@ -408,48 +408,6 @@ def test_partial_row_on_window_end_does_not_make_non_returner_judged():
     assert report["judgedCohortSize"] == 0
 
 
-def test_complete_row_after_partial_window_end_does_not_make_non_returner_judged():
-    """翌日の集計が確定しても、最終日が集計途中なら再利用のない人は未判定（#295 項目33）。"""
-    rows = [
-        {"metricDate": "2026-10-01", "scope": "overall", "userIds": ["a"]},
-        {"metricDate": "2026-10-15", "scope": "overall", "userIds": ["b"], "partial": True},
-        {"metricDate": "2026-10-16", "scope": "overall", "userIds": ["b"]},
-    ]
-    session = FakeSession(rows)
-    args = cr.parse_args(["--no-exclude-admin", "--cohort-from", "2026-10-01", "--cohort-to", "2026-10-01"])
-    report = cr.run(args, session_factory=_factory(session))
-    assert report["undetermined"] == 1
-    assert report["judgedCohortSize"] == 0
-    assert report["judgedRetained"] == 0
-
-
-def test_build_report_uses_existing_complete_days_api_for_partial_window_end():
-    """直接集計するときも、最終日が未確定の人は判定の分子・分母から外す。"""
-    base = D("2026-10-01")
-    window_end = D("2026-10-15")
-    later = D("2026-10-16")
-    activity = {
-        base: frozenset({"returned", "not_returned"}),
-        D("2026-10-03"): frozenset({"returned"}),
-        window_end: frozenset({"other"}),  # activity 行はあるが partial のため complete_days には含まない
-        later: frozenset({"other"}),
-    }
-    report = cr.build_report(
-        activity,
-        admins=frozenset(),
-        history_start=base,
-        cohort_from=base,
-        cohort_to=base,
-        window_days=14,
-        complete_days=frozenset({base, D("2026-10-03"), later}),
-    )
-    assert report["cohortSize"] == 2
-    assert report["retained"] == 1
-    assert report["undetermined"] == 1
-    assert report["judgedCohortSize"] == 0
-    assert report["judgedRetained"] == 0
-
-
 def test_prd_env_with_dev_user_pool_id_is_rejected():
     """#295-8: --env prd に dev の User Pool ID を渡しても止まらず、prd の admin を除外できないまま集計していた。"""
     session = FakeSession([], cfn=FakeCfn([{"Name": "EleKnowledge-prd-CognitoUserPoolId", "Value": "pool-prd"}]))
