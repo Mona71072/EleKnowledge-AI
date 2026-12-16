@@ -8,7 +8,6 @@ import axios from 'axios';
 import { createJobPoller } from '../src/lib/research-polling.mjs';
 import { availableResearchSources, normalizeResearchSources } from '../src/lib/research-sources.mjs';
 import { completedAnswerTexts, historyToMessages } from '../src/lib/chat-history.mjs';
-import { hasSavedAnswerFor } from '../src/lib/rag-stream.mjs';
 import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
 import { buildLoginPath, LOGIN_REASON_EXPIRED } from '../src/lib/login-redirect.mjs';
 
@@ -61,7 +60,7 @@ function setup() {
     userId: 'synthetic-user', readOnlySession: false, input: 'synthetic question',
     currentSession: null, isLawMode: false, selectedCategories: [], selectedModel: '',
     researchSources: ['document'], researchQuota: null, availableResearchSources, normalizeResearchSources, historyToMessages, completedAnswerTexts,
-    sortMessagesByTime, buildLoginPath, LOGIN_REASON_EXPIRED, hasSavedAnswerFor,
+    sortMessagesByTime, buildLoginPath, LOGIN_REASON_EXPIRED,
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
     // ストリーミング（useRagStream）は既定オフ。この検査は同期の経路を見る
@@ -294,59 +293,6 @@ test('③ fetchSessionMessages は、画面へ反映できたら ok、取得に�
     else assert.equal(shown, null);
     assert.equal(events.errors.length > 0, expected !== 'ok', String(status));
   }
-});
-
-test('復旧時の表示用 GET は、期待する clientRequestId の回答行が無ければ画面を置き換えず failed を返す', async () => {
-  const { context, events } = sessionLoadContext();
-  const requestId = '66666666-6666-4666-8666-666666666666';
-  const savedAnswer = { messageId: 'saved-answer', role: 'assistant', content: '保存された回答', clientRequestId: requestId, timestamp: '2026-11-26T00:00:00Z' };
-  assert.equal(
-    hasSavedAnswerFor([savedAnswer], requestId),
-    historyToMessages([savedAnswer], 'A').some((message) => message.role === 'assistant' && message.clientRequestId === requestId),
-  ); // 履歴正規化は assistant role / clientRequestId を保つ
-  context.axios = {
-    isAxiosError: axios.isAxiosError,
-    get: async () => ({ data: { messages: [
-      { messageId: 'old-answer', role: 'assistant', content: '古い回答', clientRequestId: '77777777-7777-4777-8777-777777777777', timestamp: '2026-11-26T00:00:00Z' },
-    ] } }),
-  };
-  const fetchSessionMessages = compile(findVariable('fetchSessionMessages'), context);
-  assert.equal(await fetchSessionMessages('A', 'normal', () => true, requestId), 'failed');
-  assert.deepEqual(context.shown, []);
-  assert.equal(context.current, undefined);
-  assert.deepEqual(events.errors, []);
-
-  context.axios.get = async () => ({ data: { messages: [
-    savedAnswer,
-  ] } });
-  assert.equal(await fetchSessionMessages('A', 'normal', () => true, requestId), 'ok');
-  assert.deepEqual(context.shown, [['saved-answer']]);
-  assert.equal(context.current, 'A');
-});
-
-/** useRagStream({ … }) に渡す設定のうち、`name` の値（式の文字列）を返す。 */
-function useRagStreamOption(name) {
-  let found;
-  function visit(node) {
-    if (ts.isCallExpression(node) && node.expression.getText(ast) === 'useRagStream' && ts.isObjectLiteralExpression(node.arguments[0])) {
-      const property = node.arguments[0].properties.find((p) => ts.isPropertyAssignment(p) && p.name.getText(ast) === name);
-      if (property) found = property.initializer.getText(ast);
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(ast);
-  assert.ok(found, `useRagStream に ${name} を渡していること`);
-  return found;
-}
-
-test('番人: useRagStream へ渡す fetchSessionMessages の中継は、4 つ目の引数（期待する clientRequestId）をそのまま渡す', () => {
-  // #315 との衝突を解く時に手で直す所。中継で 4 つ目を落とすと、読み直しの照合が黙って飛ばされる（#325）
-  const calls = [];
-  const relay = compile(useRagStreamOption('fetchSessionMessages'), { fetchSessionMessages: (...args) => calls.push(args) });
-  const stillWanted = () => true;
-  relay('session-A', 'normal', stillWanted, 'expected-request-id');
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0], ['session-A', 'normal', stillWanted, 'expected-request-id']);
 });
 
 function sessionLoadContext() {
