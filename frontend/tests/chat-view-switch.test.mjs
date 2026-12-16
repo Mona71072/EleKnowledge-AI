@@ -562,7 +562,7 @@ test('遅いトークン取得後の同期送信が 504 になっても、切替
       return pending;
     },
   };
-  for (const name of ['watchLeftConversations', 'detachStream', 'issueRequestId']) {
+  for (const name of ['watchWaitingConversations', 'watchLeftConversations', 'detachStream', 'issueRequestId']) {
     hookContext[name] = compile(findVariable(hookAst, name), hookContext);
   }
   context.issueRequestId = hookContext.issueRequestId;
