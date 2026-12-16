@@ -2,9 +2,8 @@
 import importlib.util
 import os
 import sys
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime
 
-import pytest
 
 BASE = os.path.join(os.path.dirname(__file__), "../..")
 

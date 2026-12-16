@@ -55,7 +55,7 @@ Parameters:
   # --- 監視対象の名前（既存スタックの命名に合わせる） ---
   RagFunctionName:
     Type: String
-    Default: rag-dev
+    Default: ''
   RagStreamFunctionName:
     Type: String
     Default: ''
@@ -163,6 +163,7 @@ Parameters:
 Conditions:
   HasSecondaryEmail: !Not [!Equals [!Ref AlertEmailSecondary, '']]
   HasRagStream: !Not [!Equals [!Ref RagStreamFunctionName, '']]
+  HasRagFunctionName: !Not [!Equals [!Ref RagFunctionName, '']]
 
 Resources:
 
@@ -464,7 +465,7 @@ Resources:
       AlarmDescription: "rag Lambda throttled (account concurrency limit) → 最初に見る場所: ランブック §2 / Lambda メトリクス ConcurrentExecutions"
       Namespace: AWS/Lambda
       MetricName: Throttles
-      Dimensions: [{ Name: FunctionName, Value: !Ref RagFunctionName }]
+      Dimensions: [{ Name: FunctionName, Value: !If [HasRagFunctionName, !Ref RagFunctionName, !Sub 'rag-${Environment}'] }]
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
@@ -620,7 +621,7 @@ Resources:
   RagRequestLatencyFilter:
     Type: AWS::Logs::MetricFilter
     Properties:
-      LogGroupName: !Sub /aws/lambda/${RagFunctionName}
+      LogGroupName: !If [HasRagFunctionName, !Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/rag-${Environment}']
       FilterPattern: '{ $.event = "rag_request" && $.route = "/rag/query" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
       MetricTransformations:
         - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
@@ -916,7 +917,7 @@ Resources:
   RagErrorLinesFilter:
     Type: AWS::Logs::MetricFilter
     Properties:
-      LogGroupName: !Sub /aws/lambda/${RagFunctionName}
+      LogGroupName: !If [HasRagFunctionName, !Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/rag-${Environment}']
       FilterPattern: '?Error ?error ?ERROR ?Exception ?exception ?Traceback ?ThrottlingException'
       MetricTransformations:
         - MetricNamespace: !Sub ${ProjectName}/Logs
@@ -948,7 +949,7 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-error-lines
-      AlarmDescription: "rag Lambda logged an error line (catches failures returned as HTTP 500) → 最初に見る場所: ランブック §2 / 保存クエリ rag-error-lines"
+      AlarmDescription: "rag / rag-stream Lambda logged an error line (catches failures returned as HTTP 500) → 最初に見る場所: ランブック §2 / 保存クエリ rag-error-lines"
       Namespace: !Sub ${ProjectName}/Logs
       MetricName: RagErrorLines
       Statistic: Sum
@@ -988,13 +989,14 @@ Resources:
   # WHY: 2026-11-19 の KB 切替では検索が 0 件になってもエラーにならず、5XX・エラー行のアラームは
   # 鳴らなかった。rag_request 行の responseType=not_found（弱い検索ゲート。0 件を含む）を、
   # 全モード（normal / law）で数える。1 日（86400 秒）で 1 件なら警告（P2）、2 件以上ならインシデント（P1）。
+  # ストリームの関数（rag-stream）の回答は RagStreamKbZeroHitFilter が同じメトリクスに足す（2026-12-09）。
   # 通知先は AlertTopic 1 つだけ（警告用の別トピックはテンプレートに無い）。件名はアラーム名で区別する。
   # 件数だけで判定する。「件数 AND 比率」は総数のフィルタと metric math が要るため後続課題。
   # ------------------------------------------------------------------
   KbZeroHitFilter:
     Type: AWS::Logs::MetricFilter
     Properties:
-      LogGroupName: !Sub /aws/lambda/${RagFunctionName}
+      LogGroupName: !If [HasRagFunctionName, !Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/rag-${Environment}']
       FilterPattern: '{ $.event = "rag_request" && $.responseType = "not_found" }'
       MetricTransformations:
         - MetricNamespace: !Sub ${ProjectName}/Rag
@@ -1183,6 +1185,64 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
+  # ------------------------------------------------------------------
+  # 同期の関数（rag）だけを見ていた検知を、ストリームの関数（rag-stream）にも向ける（2026-12-09）。
+  # WHY: 通常モードのストリーミングを全員に広げると、通常モードの回答は rag-stream の側で処理される。
+  # 検索 0 件（KbZeroHitFilter）・エラー行（RagErrorLinesFilter）・スロットル（RagThrottlesAlarm）が
+  # rag のログと数字だけを見たままだと、通常モードの分が見えなくなる（2026-11-19 と同じ「検索が 0 件でも鳴らない」に戻る）。
+  # 検索 0 件とエラー行は、同期と同じメトリクスに足す（アラームは今のものがそのまま両方を数える）。条件は同期のフィルターと同じにすること。
+  # ------------------------------------------------------------------
+  RagStreamKbZeroHitFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.responseType = "not_found" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Rag
+          MetricName: KbNotFoundRequests
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  RagStreamErrorLinesFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '?Error ?error ?ERROR ?Exception ?exception ?Traceback ?ThrottlingException'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Logs
+          MetricName: RagErrorLines
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  RagStreamThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasRagStream
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-stream-throttles
+      AlarmDescription: "rag-stream の Lambda が同時実行の上限で断られた（質問は処理されていない） → 最初に見る場所: ランブック §5.9 / Lambda メトリクス ConcurrentExecutions"
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
   # 最初の文字までの時間は Lambda の標準の数字に無いので、rag_request 行の firstDeltaMs から作る。
   # 文字が 1 つも出なかった行（firstDeltaMs が null。対象外の 403・聞き返し等）は数えない。
   # DefaultValue は置かない（0 を混ぜると p90 が下がる）。
@@ -1193,7 +1253,7 @@ Resources:
       LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
       FilterPattern: '{ $.event = "rag_request" && $.streamed IS TRUE && $.firstDeltaMs >= 0 }'
       MetricTransformations:
-        - MetricNamespace: !Sub ${ProjectName}/Rag
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
           MetricName: StreamFirstTextMs
           MetricValue: '$.firstDeltaMs'
           Unit: Milliseconds
@@ -1218,7 +1278,7 @@ Resources:
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-stream-first-text-p90
       AlarmDescription: "ストリーミング回答の最初の文字までの時間の遅い状態が続いている: 5 分ごとの p90 が 10 秒を超えた 5 分が、直近 1 時間に 3 つ以上。検索が遅い状態が続いている疑い（間が空いた後の 1 問目の KB 検索は 14〜17 秒で、1 件では鳴らない） → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（firstDeltaMs）"
-      Namespace: !Sub ${ProjectName}/Rag
+      Namespace: !Sub ${ProjectName}/${Environment}/Rag
       MetricName: StreamFirstTextMs
       ExtendedStatistic: p90
       Period: 300
@@ -1243,7 +1303,7 @@ Resources:
       LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
       FilterPattern: '{ $.event = "rag_request" && $.streamed IS TRUE && $.statusCode >= 500 }'
       MetricTransformations:
-        - MetricNamespace: !Sub ${ProjectName}/Rag
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
           MetricName: StreamAnswerLost
           MetricValue: '1'
           DefaultValue: 0
@@ -1262,7 +1322,7 @@ Resources:
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-stream-answer-lost
       AlarmDescription: "ストリーミング回答が途中で失敗し、保存されなかった（画面が履歴を読み直しても出せない）。API Gateway では 200 に見える → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（statusCode）"
-      Namespace: !Sub ${ProjectName}/Rag
+      Namespace: !Sub ${ProjectName}/${Environment}/Rag
       MetricName: StreamAnswerLost
       Statistic: Sum
       Period: 300
@@ -1280,9 +1340,15 @@ Resources:
     Type: AWS::Logs::QueryDefinition
     Properties:
       Name: !Sub ${ProjectName}/${Environment}/rag-error-lines
-      LogGroupNames: [!Sub '/aws/lambda/${RagFunctionName}']
+      # P1-rag-error-lines が数える行と同じ所を読む（ストリームの関数のロググループも対象にする）
+      LogGroupNames: !If
+        - HasRagStream
+        - - !If [HasRagFunctionName, !Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/rag-${Environment}']
+          - !Sub '/aws/lambda/${RagStreamFunctionName}'
+        - - !If [HasRagFunctionName, !Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/rag-${Environment}']
+      # @log で、どちらの関数の行かが分かる
       QueryString: |
-        fields @timestamp, @message
+        fields @timestamp, @log, @message
         | filter @message like /(?i)(error|exception|traceback)/
         | sort @timestamp desc
         | limit 100
@@ -1302,7 +1368,7 @@ Resources:
     Type: AWS::Logs::QueryDefinition
     Properties:
       Name: !Sub ${ProjectName}/${Environment}/rag-slow-requests
-      LogGroupNames: [!Sub '/aws/lambda/${RagFunctionName}']
+      LogGroupNames: [!If [HasRagFunctionName, !Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/rag-${Environment}']]
       QueryString: |
         filter @type = "REPORT"
         | fields @timestamp, @requestId, @duration, @maxMemoryUsed / 1024 / 1024 as memMB
@@ -1316,7 +1382,7 @@ Resources:
     Type: AWS::Logs::QueryDefinition
     Properties:
       Name: !Sub ${ProjectName}/${Environment}/rag-request-latency
-      LogGroupNames: [!Sub '/aws/lambda/${RagFunctionName}']
+      LogGroupNames: [!If [HasRagFunctionName, !Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/rag-${Environment}']]
       QueryString: |
         filter event = "rag_request" and route = "/rag/query" and (statusCode = 200 or statusCode >= 500) and latencyMs >= 0
         | fields @timestamp, requestId, statusCode, latencyMs, responseType, mode
@@ -1361,7 +1427,7 @@ Resources:
         - !Sub '/aws/apigateway/rag-api-${Environment}'
         - !Sub '/aws/apigateway/chat-api-${Environment}'
         - !Sub '/aws/apigateway/auth-api-${Environment}'
-        - !Sub '/aws/lambda/${RagFunctionName}'
+        - !If [HasRagFunctionName, !Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/rag-${Environment}']
       QueryString: |
         # REPLACE_ME をアクセスログの requestId（= RAG Lambda の構造化行の requestId）に置き換える。
         # 移行期間: デプロイ前の Lambda 行は apiRequestId のみ。RAG Lambda のロググループ保持（365 日、scripts/ops/set_log_retention.py）を過ぎたら apiRequestId を外せる。

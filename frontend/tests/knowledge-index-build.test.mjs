@@ -264,6 +264,23 @@ test('excluded, unconfirmed and note scope values never become search terms', as
   assert.deepEqual(built.modelScope.excludes, ['real cases']);
 });
 
+test('KB publication audit applies the same resolution date check as index building', () => {
+  const base = { ref_type: 'kb_document', kb_verify_status: 'catalog_matched', kb_filename: 'A.pdf' };
+  assert.deepEqual(auditKbPublicationRefs([
+    { ...base, kb_resolved_at: '2026-02-28' },
+    { ...base },
+    { ...base, kb_resolved_at: '2026-02-30' },
+    { ...base, kb_resolved_at: '' },
+    { ...base, kb_resolved_at: '2026/02/28' },
+    { ...base, kb_resolved_at: null },
+  ]), [
+    { referenceIndex: 2, reason: 'kb_resolved_at_invalid' },
+    { referenceIndex: 3, reason: 'kb_resolved_at_invalid' },
+    { referenceIndex: 4, reason: 'kb_resolved_at_invalid' },
+    { referenceIndex: 5, reason: 'kb_resolved_at_invalid' },
+  ]);
+});
+
 test('KB publication audit reports contract violations without changing card data', () => {
   assert.deepEqual(auditKbPublicationRefs([
     { ref_type: 'kb_document', kb_verify_status: 'catalog_matched', kb_filename: 'A.pdf' },

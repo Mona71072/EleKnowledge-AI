@@ -381,7 +381,7 @@ test('law wording says laws and provisions instead of documents', () => {
   // 検索が 5 秒を超えたら、法令にも待ちの案内を足す。法令は未計測なので、秒数を言わない文にする（#307）
   assert.equal(
     streamStatusLabel(markSearchSlow(runAll(LAW_SEQUENCE.slice(0, 3))), undefined, 'law'),
-    '法令を探しています。検索に時間がかかっています',
+    '法令を探しています。検索に時間がかかっています。このタブを開いたままなら、ほかのタブで作業していても検索は続きます',
   );
   assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE.slice(0, 6)), undefined, 'law'), '3 件の条文から回答を作っています');
   assert.equal(streamStatusLabel(runAll(LAW_SEQUENCE), 17.6, 'law'), '3 件の条文を確認・18 秒');
@@ -417,7 +417,7 @@ test('検索の段階が長いときだけ、「資料を探しています」�
   assert.equal(searching.searchSlow, false);
   assert.equal(
     streamStatusLabel(slow),
-    '資料を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります',
+    '資料を探しています。しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります。このタブを開いたままなら、ほかのタブで作業していても検索は続きます',
   );
   // 検索が終わって回答を作り始めたら、案内は消える
   const answering = reduceStreamEvent(reduceStreamEvent(slow, { event: 'stage', data: { key: 'search', state: 'done', count: 3 } }),

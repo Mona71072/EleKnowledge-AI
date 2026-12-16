@@ -72,6 +72,14 @@ const STREAM_SEARCH_SLOW_NOTE = 'しばらく使われていなかったとき�
  */
 const STREAM_SEARCH_SLOW_NOTE_LAW = '検索に時間がかかっています';
 
+/**
+ * 検索が長いときに、上の一文の後ろへ足す一文（通常・法令で同じ）。待つ間にほかのことをしてよいと伝える。
+ * 言うのは「このタブを開いたまま、ほかのタブで作業する」場合だけ（ストリームはそのまま続き、戻れば回答が出ている）。
+ * アプリの中の別の会話・画面へ移る場合は言わない。サーバーは走り切って回答を保存するが（設計 5 章）、
+ * 新しい会話の最初の質問だと、読み込み直すまで会話の一覧に出ない。
+ */
+const STREAM_SEARCH_CONTINUES_NOTE = 'このタブを開いたままなら、ほかのタブで作業していても検索は続きます';
+
 /** 送った直後の状態。 */
 export function initialStreamState() {
   return {
@@ -419,7 +427,7 @@ export function streamStatusLabel(state, elapsedSeconds, mode = 'normal') {
       return '質問を受け付けました';
     case 'searching':
       // 待ちの案内は、検索が長くなった時（searchSlow）だけ足す。法令は秒数を言わない文にする（法令の KB で遅くなるかは未確認。速ければ出ない）
-      return state.searchSlow ? `${words.searching}。${words.slowNote}` : words.searching;
+      return state.searchSlow ? `${words.searching}。${words.slowNote}。${STREAM_SEARCH_CONTINUES_NOTE}` : words.searching;
     case 'answering':
       return typeof count === 'number' && count > 0 ? `${count} 件の${words.unit}から回答を作っています` : '回答を作っています';
     case 'done':

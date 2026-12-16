@@ -150,7 +150,7 @@ def build_report(
     """件数だけの集計結果を作る。利用者 ID は結果に含めない。
 
     complete_days は集計が終わっている日（partial でない行の日）。省略時は activity の全日を集計済みとみなす。
-    窓が終わった人の判定は、窓の終わりを含む集計済みの日があるかで決める（partial の行では窓を閉じない）。
+    窓の最終日の行が集計途中なら、翌日以降に確定した行があっても窓を閉じない。
     """
     first = first_use_dates(activity, history_start)
     days_of: dict[str, set[date]] = defaultdict(set)
@@ -170,7 +170,12 @@ def build_report(
     for uid in cohort:
         start = first[uid]
         end = start + timedelta(days=window_days)
-        finished = last_complete is not None and last_complete >= end
+        # 最終日の行がない場合は従来どおり、後日の確定行で判定できる。
+        finished = (
+            last_complete is not None
+            and last_complete >= end
+            and (end not in activity or end in complete)
+        )
         is_retained = any(start < d <= end for d in days_of[uid])
         if is_retained:
             retained += 1
@@ -279,7 +284,10 @@ def resolve_user_pool_id(cloudformation: Any, env: str, project: str) -> str:
                 return export["Value"]
         token = resp.get("NextToken")
         if not token:
-            raise LookupFailed(f"Export {name} が見つかりません。--user-pool-id で指定してください。")
+            raise LookupFailed(
+                f"CloudFormation Export {name} が見つかりません。"
+                "--env と --project を確認し、対象環境の User Pool ID の Export が作成されていることを確認してください。"
+            )
         kwargs["NextToken"] = token
 
 

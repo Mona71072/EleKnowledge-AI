@@ -58,6 +58,17 @@ def test_stream_latency_uses_the_same_namespace_as_the_sync_latency(resources):
         assert _sub(metric["MetricNamespace"]) == _sub(sync["MetricNamespace"]) == NAMESPACE
 
 
+def test_stream_first_text_and_answer_lost_metrics_are_environment_scoped(resources):
+    for filter_name, alarm_name, metric_name in (
+        ("RagStreamFirstTextFilter", "RagStreamFirstTextP90Alarm", "StreamFirstTextMs"),
+        ("RagStreamAnswerLostFilter", "RagStreamAnswerLostAlarm", "StreamAnswerLost"),
+    ):
+        metric = resources[filter_name]["Properties"]["MetricTransformations"][0]
+        alarm = resources[alarm_name]["Properties"]
+        assert metric["MetricName"] == alarm["MetricName"] == metric_name
+        assert _sub(metric["MetricNamespace"]) == _sub(alarm["Namespace"]) == NAMESPACE
+
+
 def test_stream_p90_alarm_reads_the_normal_mode_metric_only(resources):
     props = resources["RagStreamDurationP90Alarm"]["Properties"]
     metric = resources["RagStreamLatencyFilter"]["Properties"]["MetricTransformations"][0]
