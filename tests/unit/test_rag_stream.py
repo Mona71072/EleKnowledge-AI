@@ -8,6 +8,7 @@ Bedrock・DynamoDB は呼ばない（検索・生成・保存を差し替える�
 """
 import http.client
 import json
+import uuid
 import threading
 from decimal import Decimal
 from http.server import ThreadingHTTPServer
@@ -225,25 +226,314 @@ def test_only_the_stream_passes_on_text(rag_app, monkeypatch, handler_env):
     assert 'on_text' not in calls[-1]
 
 
-def test_law_mode_and_senpai_chat_are_rejected_before_any_event(rag_app, monkeypatch, handler_env):
-    """設計 S8: 法令モード・先輩チャットは同期のまま。入口で断り、途中経過も保存も無い。"""
+def test_senpai_chat_is_rejected_before_any_event_even_when_law_is_open(rag_app, monkeypatch, handler_env):
+    """設計 S8・10.4 L1: 先輩チャットは同期のまま。入口で断り、途中経過も保存も無い。"""
     calls = []
     _pages(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'all')
+    # 先輩チャットの手前の検査（開発環境の管理者だけ）を通す
+    monkeypatch.setattr(rag_app, 'ENVIRONMENT', 'dev')
+    monkeypatch.setattr(rag_app, 'KNOWHOW_ENABLED', True)
+    event = _event(includeKnowhow=True)
+    event['requestContext']['authorizer']['claims']['cognito:groups'] = 'admin'
+    sink = Collector()
+    response = rag_app.handle_rag_request(event, None, 1.0, progress=sink)
+    assert response['statusCode'] == 400
+    assert json.loads(response['body'])['message'] == 'Streaming supports the normal and law modes only'
+    assert sink.events == [] and calls == [] and handler_env == []
+
+
+# --- 法令モード（設計 10 章。第 1 段: API の引用なし・既定オフ） ---
+
+LAW_PARTS = ['建築基準法施行令', '第129条の', '3 によれば…']
+EGOV_URL = 'https://laws.e-gov.go.jp/law/325CO0000000338'
+
+
+def _law_result(provision, score=0.8):
+    return {'score': score, 'content': {'text': '条文の断片'},
+            'metadata': {'x-amz-bedrock-kb-source-uri': f's3://law/{provision}.md',
+                         'source_url': EGOV_URL, 'law_id': '325CO0000000338',
+                         'law_title': '建築基準法施行令', 'law_number': '昭和二十五年政令第三百三十八号',
+                         'effective_date': '2026-04-01', 'provision_type': 'article',
+                         'provision_reference': provision}}
+
+
+def _law(monkeypatch, rag_app, calls=None, results=None):
+    """法令の検索は 2 件返し、全文補完は coverage を付け、生成は on_text があれば LAW_PARTS を順に渡す。"""
     monkeypatch.setattr(rag_app, 'law_rag_is_enabled', lambda *args: True)
-    rejected = 0
-    for body in ({'mode': 'law'}, {'includeKnowhow': True}):
-        sink, response, payload = _stream(rag_app, **body)
-        assert response['statusCode'] != 200, body
-        assert sink.events == [] and calls == [] and handler_env == []
-        if payload.get('message') == 'Streaming supports the normal mode only':
-            rejected += 1
-    assert rejected >= 1  # 法令モードは必ずこの判定で断られる（先輩チャットは設定次第で手前の検査）
-    # 同期の法令モードは今までどおり受ける（途中経過の口が無ければ断らない）
+    found = [_law_result('第百二十九条の三'), _law_result('第百二十九条の四', 0.7)] if results is None else results
+    monkeypatch.setattr(rag_app, 'query_law_knowledge_base', lambda *args, **kwargs: {
+        'retrievalResults': found, '_traceSearch': {'requested': 30, 'returned': len(found)}})
+
+    def prepare(selected, **kwargs):
+        prepared = []
+        for index, result in enumerate(selected):
+            full = index == 0
+            prepared.append({**result, '_lawReferenceCoverage': 'full' if full else 'partial',
+                             '_lawReferenceReason': 'full_text' if full else 'budget'})
+        return prepared
+
+    monkeypatch.setattr(rag_app, 'prepare_law_references', prepare)
+    # 通常の検索を呼んだら失敗させる（法令は法令専用の KB だけを使う）
+    monkeypatch.setattr(rag_app, 'retrieve_for_normal_query',
+                        lambda *args, **kwargs: pytest.fail('normal KB must not be searched in law mode'))
+
+    def generate(*args, **kwargs):
+        if calls is not None:
+            calls.append({'mode': args[3] if len(args) > 3 else kwargs.get('mode'), **kwargs})
+        on_text = kwargs.get('on_text')
+        if on_text is not None:
+            for part in LAW_PARTS:
+                on_text(part)
+        return ''.join(LAW_PARTS)
+
+    monkeypatch.setattr(rag_app, 'generate_response_with_claude', generate)
+
+
+def _law_event(groups=None, **body):
+    event = _event(mode='law', **body)
+    if groups is not None:
+        event['requestContext']['authorizer']['claims']['cognito:groups'] = groups
+    return event
+
+
+@pytest.mark.parametrize('law_audience', ['all', 'off'])
+def test_senpai_tagged_law_request_is_rejected_even_inside_the_law_audience(
+        rag_app, monkeypatch, handler_env, law_audience):
+    """先輩チャットの識別子が付いた法令の要求（includeKnowhow なし）も先輩チャットの要求。法令の対象でも断る。
+
+    対象が off の時も、同期へのやり直しを許す 403 StreamingNotAllowed より先に 400 を返す。
+    """
+    calls = []
+    _law(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', law_audience)
+    monkeypatch.setattr(rag_app, 'ENVIRONMENT', 'dev')
     monkeypatch.setattr(rag_app, 'query_law_knowledge_base',
-                        lambda *args, **kwargs: {'retrievalResults': [_kb_result()]})
-    monkeypatch.setattr(rag_app, 'prepare_law_references', lambda selected, **kwargs: selected)
-    response = rag_app.handle_rag_request(_event(mode='law'), None, 1.0)
+                        lambda *args, **kwargs: pytest.fail('law KB must not be searched'))
+    event = _law_event(groups='admin', senpaiConversationId=str(uuid.uuid4()), senpaiTurnId=str(uuid.uuid4()))
+    sink = Collector()
+    response = rag_app.handle_rag_request(event, None, 1.0, progress=sink)
+    assert response['statusCode'] == 400
+    assert json.loads(response['body'])['message'] == 'Streaming supports the normal and law modes only'
+    assert sink.events == [] and calls == [] and handler_env == []
+
+
+def _rag_request_lines(capsys):
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()
+            if line.startswith('{') and '"rag_request"' in line]
+
+
+def test_law_streaming_is_off_unless_configured(rag_app, monkeypatch):
+    """既定（環境変数が無い）は誰も法令のストリームを使えない。"""
+    import os
+
+    assert 'RAG_STREAMING_LAW_AUDIENCE' not in os.environ
+    assert rag_app.RAG_STREAMING_LAW_AUDIENCE == 'off'
+    for groups in (None, 'admin', ['admin'], 'keyman'):
+        assert rag_app.law_streaming_allowed_for(_law_event(groups)) is False
+
+
+def test_by_default_a_law_stream_is_refused_with_403_before_any_work(
+        rag_app, monkeypatch, handler_env, capsys):
+    """既定では、通常モードのストリームを使える管理者でも、法令は 403 StreamingNotAllowed。
+
+    検索・生成・保存・途中経過のどれも起きない（画面は同期の POST /rag/query で 1 回だけやり直す）。
+    #250 の head ではここが 400 ValidationError だった（API の契約の変更）。
+    """
+    calls = []
+    _law(monkeypatch, rag_app, calls)
+    searched = []
+    monkeypatch.setattr(rag_app, 'query_law_knowledge_base',
+                        lambda *args, **kwargs: searched.append(args) or {'retrievalResults': []})
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', 'admin')
+    sink = Collector()
+    response = rag_app.handle_stream_request(_law_event('admin'), None, sink)
+    assert response['statusCode'] == 403
+    body = json.loads(response['body'])
+    assert body == {'error': 'Forbidden', 'code': 'StreamingNotAllowed',
+                    'message': 'Streaming is not available for this user'}
+    assert response['headers']['Access-Control-Allow-Origin'] == '*'
+    assert sink.events == [] and calls == [] and searched == [] and handler_env == []
+    lines = _rag_request_lines(capsys)
+    assert len(lines) == 1 and lines[0]['streamed'] is True and lines[0]['mode'] == 'law'
+    assert lines[0]['statusCode'] == 403
+    assert QUESTION not in json.dumps(lines[0], ensure_ascii=False)
+
+
+@pytest.mark.parametrize('law_audience', ['off', '', 'on', 'true', 'everyone', 'admins'])
+@pytest.mark.parametrize('groups', [None, 'admin', 'keyman'])
+def test_law_stream_is_refused_for_every_value_but_admin_and_all(
+        rag_app, monkeypatch, handler_env, law_audience, groups):
+    calls = []
+    _law(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', law_audience)
+    sink = Collector()
+    response = rag_app.handle_rag_request(_law_event(groups), None, 1.0, progress=sink)
+    assert response['statusCode'] == 403
+    assert json.loads(response['body'])['code'] == 'StreamingNotAllowed'
+    assert sink.events == [] and calls == [] and handler_env == []
+
+
+@pytest.mark.parametrize('groups', [None, '', 'keyman', 'keyman,viewer', ['keyman']])
+def test_law_audience_admin_refuses_non_admins(rag_app, monkeypatch, handler_env, groups):
+    calls = []
+    _law(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'admin')
+    sink = Collector()
+    response = rag_app.handle_rag_request(_law_event(groups), None, 1.0, progress=sink)
+    assert response['statusCode'] == 403
+    assert json.loads(response['body'])['code'] == 'StreamingNotAllowed'
+    assert sink.events == [] and calls == [] and handler_env == []
+
+
+def test_law_audience_ignores_values_sent_by_the_client(rag_app, monkeypatch, handler_env):
+    """SECURITY: 管理者かどうかは検証済みのクレームだけで決める（本文の groups・isAdmin は見ない）。"""
+    _law(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'admin')
+    event = _law_event('keyman')
+    event['body'] = json.dumps({'query': QUESTION, 'mode': 'law', 'isAdmin': True,
+                                'groups': ['admin'], 'cognito:groups': 'admin'}, ensure_ascii=False)
+    response = rag_app.handle_rag_request(event, None, 1.0, progress=Collector())
+    assert response['statusCode'] == 403
+
+
+@pytest.mark.parametrize('law_audience,groups', [('admin', 'admin'), ('admin', ['keyman', 'admin']),
+                                                 ('all', None), ('all', 'keyman')])
+def test_law_stream_events_in_order_and_deltas_equal_content(
+        rag_app, monkeypatch, handler_env, law_audience, groups):
+    calls = []
+    _law(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', law_audience)
+    sink = Collector()
+    response = rag_app.handle_rag_request(_law_event(groups), None, 1.0, progress=sink)
+    body = json.loads(response['body'])
+    assert response['statusCode'] == 200 and body['responseType'] == 'pages'
+    # 法令には冒頭の注記が無いので、最初の delta は生成した本文
+    assert sink.names() == ['stage', 'context', 'stage', 'stage', 'sources', 'stage',
+                            'delta', 'delta', 'delta']
+    stages = [data for name, data in sink.events if name == 'stage']
+    assert stages[0] == {'key': 'accepted', 'sessionId': body['sessionId']}
+    assert stages[1] == {'key': 'search', 'state': 'start'}
+    assert stages[2] == {'key': 'search', 'state': 'done', 'count': 2}  # 生成に渡す条文の件数
+    assert stages[3] == {'key': 'answer', 'state': 'start'}
+    assert dict(sink.events)['context'] == {'modelFromQuestion': None}
+    assert sink.text() == body['content'] == ''.join(LAW_PARTS)
+    assert handler_env[-1]['content'] == body['content'] and handler_env[-1]['rag_mode'] == 'law'
+    # 生成は法令モードで、ストリーミングの口を渡している（API の引用の設定は渡さない）
+    assert calls[-1]['mode'] == 'law' and calls[-1]['on_text'] is not None
+
+
+def test_law_sources_carry_the_law_citation_and_coverage_of_the_final_response(
+        rag_app, monkeypatch, handler_env):
+    """設計 10.4 L4: sources は条文の全文補完の後に送り、同期の done と同じ出典の項目を持つ。"""
+    _law(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'admin')
+    sink = Collector()
+    response = rag_app.handle_rag_request(_law_event('admin'), None, 1.0, progress=sink)
+    body = json.loads(response['body'])
+    sources = dict(sink.events)['sources']
+    assert sources['pageCandidates'] == [] == body['pageCandidates']
+    assert sources['citations'] == body['citations']
+    streamed_docs = json.loads(json.dumps(sources['sourceDocuments'], default=float))
+    assert streamed_docs == body['sourceDocuments']
+    assert [doc['referenceCoverage'] for doc in streamed_docs] == ['full', 'partial']
+    assert [doc['referenceCoverageReason'] for doc in streamed_docs] == ['full_text', 'budget']
+    assert all(doc['lawCitation']['sourceUrl'] == EGOV_URL for doc in streamed_docs)
+    assert streamed_docs[0]['lawCitation']['provisionReference'] == '第百二十九条の三'
+    # 保存される出典も同じ
+    saved_docs = json.loads(json.dumps(handler_env[-1]['source_documents'], default=float))
+    assert saved_docs == body['sourceDocuments']
+    assert sink.names().index('sources') < sink.names().index('delta')
+
+
+def test_law_stream_matches_the_sync_law_answer(rag_app, monkeypatch, handler_env):
+    """同じ検索・生成なら、ストリームの done は同期の 200 と同じ中身（ID と時刻を除く）。"""
+    _law(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'all')
+    streamed = json.loads(rag_app.handle_rag_request(
+        _law_event(), None, 1.0, progress=Collector())['body'])
+    synced = json.loads(rag_app.handle_rag_request(_law_event(), None, 1.0)['body'])
+    ignore = {'sessionId', 'userMessageId', 'aiMessageId', 'timestamp', 'sessionTitle'}
+    assert {k: v for k, v in streamed.items() if k not in ignore} == {
+        k: v for k, v in synced.items() if k not in ignore}
+
+
+def test_law_not_found_sends_no_deltas_and_no_sources(rag_app, monkeypatch, handler_env):
+    _law(monkeypatch, rag_app, results=[])
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'admin')
+    sink = Collector()
+    response = rag_app.handle_rag_request(_law_event('admin'), None, 1.0, progress=sink)
+    body = json.loads(response['body'])
+    assert body['responseType'] == 'not_found'
+    assert body['content'].startswith('現行法令データから十分な根拠を確認できませんでした')
+    assert sink.names() == ['stage', 'context', 'stage', 'stage']
+    assert [data for name, data in sink.events if name == 'stage'][1:] == [
+        {'key': 'search', 'state': 'start'}, {'key': 'search', 'state': 'done', 'count': 0}]
+
+
+def test_law_feature_unavailable_comes_before_the_streaming_audience(rag_app, monkeypatch, handler_env):
+    """設計 10.4 L3: 法令機能が無効なら、対象の設定に関係なく同期と同じ 403 FeatureUnavailable。
+
+    code が StreamingNotAllowed ではないので、画面は同期へやり直さない（同期でも同じ 403 になる）。
+    """
+    calls = []
+    _law(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'law_rag_is_enabled', lambda *args: False)
+    for law_audience in ('off', 'admin', 'all'):
+        monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', law_audience)
+        sink = Collector()
+        response = rag_app.handle_rag_request(_law_event('admin'), None, 1.0, progress=sink)
+        assert response['statusCode'] == 403
+        body = json.loads(response['body'])
+        assert body['error'] == 'FeatureUnavailable' and 'code' not in body
+        assert sink.events == [] and calls == []
+
+
+def test_law_refusal_order_validation_auth_then_session_then_audience(rag_app, monkeypatch, handler_env):
+    """設計 10.4 L3: 入力の誤り（400）→ 認証（401）→ 会話の所有・モード（404・409）→ 法令の対象の外（403）。"""
+    _law(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'off')
+
+    def status(event):
+        return rag_app.handle_rag_request(event, None, 1.0, progress=Collector())['statusCode']
+
+    assert status(_law_event('admin', query='')) == 400
+    unauthenticated = _law_event()
+    unauthenticated['requestContext']['authorizer'] = {}
+    assert status(unauthenticated) == 401
+    monkeypatch.setattr(rag_app, 'owns_session', lambda session_id, user_id: False)
+    assert status(_law_event('admin', sessionId='session-other')) == 404
+    monkeypatch.setattr(rag_app, 'owns_session', lambda session_id, user_id: True)
+    monkeypatch.setattr(rag_app, 'get_session_rag_mode', lambda session_id: 'normal')
+    assert status(_law_event('admin', sessionId='session-normal')) == 409
+    monkeypatch.setattr(rag_app, 'get_session_rag_mode', lambda session_id: 'law')
+    monkeypatch.setattr(rag_app, 'get_session_senpai_conversation_id', lambda session_id: (False, None))
+    assert status(_law_event('admin', sessionId='session-law')) == 403
+    assert handler_env == []
+
+
+def test_law_audience_does_not_open_the_normal_mode_or_widen_the_stream(
+        rag_app, monkeypatch, handler_env):
+    """法令の対象は通常モードの対象（RAG_STREAMING_AUDIENCE）の内側だけで効く。"""
+    _law(monkeypatch, rag_app)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', 'all')
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_AUDIENCE', 'admin')
+    sink = Collector()
+    response = rag_app.handle_stream_request(_law_event('keyman'), None, sink)
+    assert response['statusCode'] == 403 and sink.events == [] and handler_env == []
+    response = rag_app.handle_stream_request(_law_event('admin'), None, Collector())
+    assert response['statusCode'] == 200
+
+
+@pytest.mark.parametrize('law_audience', ['off', 'admin', 'all'])
+def test_sync_law_route_is_unchanged_by_the_law_audience(rag_app, monkeypatch, handler_env, law_audience):
+    """設計 10.4 L9: 同期の法令の経路は、対象の設定に関係なく今までどおり（ストリーミングの API を使わない）。"""
+    calls = []
+    _law(monkeypatch, rag_app, calls)
+    monkeypatch.setattr(rag_app, 'RAG_STREAMING_LAW_AUDIENCE', law_audience)
+    response = rag_app.handle_rag_request(_law_event(None), None, 1.0)
     assert response['statusCode'] == 200 and 'on_text' not in calls[-1]
+    assert json.loads(response['body'])['content'] == ''.join(LAW_PARTS)
 
 
 # --- 定型文・入力の誤り ---
@@ -561,14 +851,19 @@ def test_template_stream_function_is_off_by_default_and_mirrors_rag():
     env = dict(properties['Environment']['Variables'])
     extra = {name: env.pop(name) for name in (
         'AWS_LAMBDA_EXEC_WRAPPER', 'AWS_LWA_INVOKE_MODE', 'PORT', 'SESSION_TITLE_FUNCTION_NAME',
-        'RAG_STREAMING_AUDIENCE')}
+        'RAG_STREAMING_AUDIENCE', 'RAG_STREAMING_LAW_AUDIENCE')}
     assert env == rag['Environment']['Variables']
     assert extra == {'AWS_LAMBDA_EXEC_WRAPPER': '/opt/bootstrap', 'AWS_LWA_INVOKE_MODE': 'response_stream',
                      'PORT': '8080', 'SESSION_TITLE_FUNCTION_NAME': 'rag-${Environment}',
-                     'RAG_STREAMING_AUDIENCE': 'RagStreamingAudience'}
+                     'RAG_STREAMING_AUDIENCE': 'RagStreamingAudience',
+                     'RAG_STREAMING_LAW_AUDIENCE': 'RagStreamingLawAudience'}
     # 対象は既定で管理者だけ。全員に開くのはパラメータの切り替えで行う
     audience = template['Parameters']['RagStreamingAudience']
     assert audience['Default'] == 'admin' and audience['AllowedValues'] == ['admin', 'all']
+    # 法令モードは既定オフ（設計 10.4 L2）。同期の rag 関数には渡さない（同期は対象の設定を見ない）
+    law_audience = template['Parameters']['RagStreamingLawAudience']
+    assert law_audience['Default'] == 'off' and law_audience['AllowedValues'] == ['off', 'admin', 'all']
+    assert 'RAG_STREAMING_LAW_AUDIENCE' not in rag['Environment']['Variables']
 
 
 def test_template_stream_route_is_post_only_with_streaming_integration():
@@ -626,6 +921,7 @@ STREAM_ALARMS = {
     'RagStreamFirstTextP90Alarm': 'P2-rag-stream-first-text-p90',
     'RagStreamAnswerLostAlarm': 'P1-rag-stream-answer-lost',
     'RagStreamErrorsAlarm': 'P1-rag-stream-errors',
+    'RagStreamThrottlesAlarm': 'P1-rag-stream-throttles',
 }
 
 
@@ -636,7 +932,8 @@ def test_monitoring_stream_alarms_exist_only_where_the_function_name_is_given():
     resources = template['Resources']
     stream_resources = {name for name in resources if name.startswith('RagStream')}
     assert stream_resources == set(STREAM_ALARMS) | {'RagStreamFirstTextFilter', 'RagStreamAnswerLostFilter',
-                                                     'RagStreamLatencyFilter', 'RagStreamLawLatencyFilter'}
+                                                     'RagStreamLatencyFilter', 'RagStreamLawLatencyFilter',
+                                                     'RagStreamKbZeroHitFilter', 'RagStreamErrorLinesFilter'}
     for name in stream_resources:
         assert resources[name]['Condition'] == 'HasRagStream', name
     for name, suffix in STREAM_ALARMS.items():
@@ -679,6 +976,50 @@ def test_monitoring_stream_alarm_thresholds_follow_the_design():
     assert (errors['Namespace'], errors['MetricName'], errors['Statistic'], errors['Period'], errors['Threshold']) == (
         'AWS/Lambda', 'Errors', 'Sum', 300, 1)
     assert errors['Dimensions'] == dimensions and errors['ComparisonOperator'] == 'GreaterThanOrEqualToThreshold'
+
+
+def test_monitoring_sync_only_detections_also_cover_the_stream_function():
+    """同期の関数（rag）だけを見ていた検知が、ストリームの関数（rag-stream）も見る（2026-12-09）。
+
+    通常モードのストリーミングを全員に広げると、通常モードの回答は rag-stream の側で処理される。
+    検索 0 件・エラー行のフィルターは、同期と同じ条件で、同じメトリクスに足す（今のアラームが両方を数える）。
+    スロットルは関数ごとの数字なので、ストリームの関数のアラームを別に持つ。
+    """
+    resources = _phase2_template('monitoring-template.yaml')['Resources']
+    for sync_name, stream_name in (('KbZeroHitFilter', 'RagStreamKbZeroHitFilter'),
+                                   ('RagErrorLinesFilter', 'RagStreamErrorLinesFilter')):
+        sync, stream = resources[sync_name]['Properties'], resources[stream_name]['Properties']
+        assert 'Condition' not in resources[sync_name]
+        assert resources[stream_name]['Condition'] == 'HasRagStream'
+        assert sync['LogGroupName'] == '/aws/lambda/${RagFunctionName}'
+        assert stream['LogGroupName'] == '/aws/lambda/${RagStreamFunctionName}'
+        # 条件と、数字の行き先（名前空間・名前・値・既定値）は同期と同じ
+        assert stream['FilterPattern'] == sync['FilterPattern']
+        assert stream['MetricTransformations'] == sync['MetricTransformations']
+    # 2 つのフィルターが足す先を、今のアラームが見ている
+    zero_hit = resources['KbZeroHitFilter']['Properties']['MetricTransformations'][0]
+    for alarm in ('KbZeroHitWarningAlarm', 'KbZeroHitAlarm'):
+        props = resources[alarm]['Properties']
+        assert (props['Namespace'], props['MetricName']) == (zero_hit['MetricNamespace'], zero_hit['MetricName'])
+    error_lines = resources['RagErrorLinesFilter']['Properties']['MetricTransformations'][0]
+    props = resources['RagErrorLinesAlarm']['Properties']
+    assert (props['Namespace'], props['MetricName']) == (error_lines['MetricNamespace'], error_lines['MetricName'])
+    # エラー行の保存クエリも、ストリームの関数がある環境では両方のロググループを読む
+    # （このテストの読み込みでは、!If は中身の一覧だけになる: 条件・真の時・偽の時）
+    groups = resources['QueryRagErrors']['Properties']['LogGroupNames']
+    assert groups == ['HasRagStream',
+                      ['/aws/lambda/${RagFunctionName}', '/aws/lambda/${RagStreamFunctionName}'],
+                      ['/aws/lambda/${RagFunctionName}']]
+    # どちらの関数の行かが分かるよう、ロググループの列を出す
+    first_line = resources['QueryRagErrors']['Properties']['QueryString'].splitlines()[0]
+    assert first_line.startswith('fields ')
+    assert '@log' in [column.strip() for column in first_line[len('fields '):].split(',')]
+
+    sync, stream = resources['RagThrottlesAlarm']['Properties'], resources['RagStreamThrottlesAlarm']['Properties']
+    assert stream['Dimensions'] == [{'Name': 'FunctionName', 'Value': 'RagStreamFunctionName'}]
+    for key in ('Namespace', 'MetricName', 'Statistic', 'Period', 'EvaluationPeriods', 'Threshold',
+                'ComparisonOperator', 'TreatMissingData'):
+        assert stream[key] == sync[key], key
 
 
 def test_monitoring_stream_log_metrics_read_the_rag_request_line_of_the_stream_function():
@@ -726,6 +1067,16 @@ def test_amplify_turns_streaming_on_for_admins_only():
     assert 'NEXT_PUBLIC_RAG_STREAMING: "admin"' in text
     # 全員に開くのは、サーバー側（RagStreamingAudience=all）と合わせて決めてから
     assert 'NEXT_PUBLIC_RAG_STREAMING: "on"' not in text
+
+
+def test_amplify_keeps_law_streaming_off():
+    """法令モードのストリーミングは、設計の共同確認の合意まで画面でもオフ（設計 10.7 段階 0）。"""
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[2] / 'amplify.yml').read_text(encoding='utf-8')
+    values = re.findall(r'^\s*NEXT_PUBLIC_RAG_STREAMING_LAW:\s*"?([^"\s#]*)"?', text, flags=re.MULTILINE)
+    assert values in ([], ['off'])
 
 
 # --- 注記と生成本文の区別（画面の「生成本文の初文字」計測。設計 §6.5） ---

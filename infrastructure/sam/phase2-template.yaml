@@ -355,6 +355,19 @@ Parameters:
       Who may call POST /rag/query/stream when RagStreamingEnabled is true. admin = only the Cognito
       admin group (others get 403 and keep the sync answer). all = every signed-in user.
 
+  RagStreamingLawAudience:
+    Type: String
+    Default: 'off'
+    AllowedValues:
+      - 'off'
+      - admin
+      - all
+    Description: >-
+      Who may stream law-mode answers (mode law) from POST /rag/query/stream. off = nobody (law
+      stays on the sync POST /rag/query; stream requests get 403 StreamingNotAllowed before any
+      search). admin = only the Cognito admin group. all = every signed-in user. The caller must
+      also be inside RagStreamingAudience. See docs/design-2026-11-20-rag-streaming.md section 10
+
   RagStreamLambdaTimeout:
     Type: Number
     Default: 120
@@ -942,6 +955,8 @@ Resources:
           AWS_LWA_INVOKE_MODE: response_stream
           PORT: '8080'
           RAG_STREAMING_AUDIENCE: !Ref RagStreamingAudience
+          # 法令モードのストリーミングの対象（既定 off。設計 10.4 L2）
+          RAG_STREAMING_LAW_AUDIENCE: !Ref RagStreamingLawAudience
           # 見出しの生成は同期の rag に頼む（この関数は内部の呼び出しを受けられない）
           SESSION_TITLE_FUNCTION_NAME: !Sub rag-${Environment}
           KNOWLEDGE_BASE_ID: !Ref KnowledgeBaseId

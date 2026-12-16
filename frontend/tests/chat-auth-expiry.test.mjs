@@ -60,7 +60,7 @@ function setup() {
     CHAT_API_URL: 'https://chat.invalid', RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
     fetchAuthSession: async () => ({ tokens: { idToken: { toString: () => 'synthetic-token' } } }),
     // ストリーミング（useRagStream）は既定オフ。この検査は同期の経路を見る
-    streamingAllowed: false, runStream: async () => 'fallback', detachStream() {},
+    streamingAllowedFor: () => false, runStream: async () => 'fallback', detachStream() {},
     // じっくり調べるは管理者だけ。既定は管理者として検査する
     isResearchAllowedNow: async () => true,
     // 29 秒の上限で切れた時の読み直し（useRagStream）。既定は「504 ではない」
@@ -189,7 +189,7 @@ test('通常の質問は送信ごとに新しい clientRequestId を作り、ス
   context.crypto = { randomUUID: () => `synthetic-request-${(ids += 1)}` };
   const streamed = [];
   const posted = [];
-  context.streamingAllowed = true;
+  context.streamingAllowedFor = () => true;
   context.runStream = async (payload) => { streamed.push(payload); return 'fallback'; };
   context.axios = { isAxiosError: axios.isAxiosError, post: async (_url, body) => { posted.push(body); return { data: { content: '回答', aiMessageId: 'a1' } }; }, get: async () => ({ data: {} }) };
   context.setStreamingMessageId = () => {};

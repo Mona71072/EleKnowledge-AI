@@ -52,10 +52,32 @@ function parseBlock(block) {
  * @typedef {'waiting' | 'accepted' | 'searching' | 'answering' | 'done' | 'error' | 'interrupted' | 'stopped'} StreamPhase
  */
 
+/**
+ * 検索の段階がこの時間を超えたら、「資料を探しています」に待ちの案内を足す（ミリ秒）。
+ * 速い回の検索は 0.5〜4 秒、共有のナレッジベースが止まった後の最初の検索は 11.7〜20.6 秒
+ * （docs/decisions-2026-11-19-kb-nextgen-switch.md §4、2026-12-03 の dev 集計）。
+ * ストリーミングは検索の段階が画面で分かるので、同期の案内（lib/search-wait-notice.mjs）の
+ * 「10 分以上あいた後」の条件は付けない（PR #285 の問い 2 で itai Yes）。
+ */
+export const STREAM_SEARCH_SLOW_AFTER_MS = 5000;
+
+/**
+ * 検索が長いときに足す一文（通常モード）。「20 秒ほど」は共有のナレッジベースの実測。
+ */
+const STREAM_SEARCH_SLOW_NOTE = 'しばらく使われていなかったときは、最初の検索に 20 秒ほどかかることがあります';
+
+/**
+ * 検索が長いときに足す一文（法令モード）。法令のナレッジベースは、間が空いた後に遅くなるかを
+ * 計っていないので、秒数を言わない（PR #307 で mona、2026-12-09）。
+ */
+const STREAM_SEARCH_SLOW_NOTE_LAW = '検索に時間がかかっています';
+
 /** 送った直後の状態。 */
 export function initialStreamState() {
   return {
     phase: 'waiting',
+    searchSlow: false,
+    searchDone: false,
     sessionId: null,
     modelFromQuestion: null,
     sourceCount: null,
@@ -84,7 +106,14 @@ export function reduceStreamEvent(state, event) {
       }
       if (data.key === 'search' && data.state === 'start') return { ...state, phase: 'searching' };
       if (data.key === 'search' && data.state === 'done') {
-        return { ...state, sourceCount: typeof data.count === 'number' ? data.count : state.sourceCount };
+        // 検索は終わった。画面の段階は、回答を作り始めるまで「資料を探しています」のままだが、
+        // 待ちの案内（検索が遅いことの説明）はここで外し、この後は足さない（該当なしの時は answer start が来ない）
+        return {
+          ...state,
+          searchSlow: false,
+          searchDone: true,
+          sourceCount: typeof data.count === 'number' ? data.count : state.sourceCount,
+        };
       }
       if (data.key === 'answer' && data.state === 'start') return { ...state, phase: 'answering' };
       return state;
@@ -128,6 +157,15 @@ export function markInterrupted(state) {
  */
 export function markUnconfirmed(state) {
   return isFinished(state) ? state : { ...state, phase: 'unconfirmed' };
+}
+
+/**
+ * 検索の段階が長くなった（STREAM_SEARCH_SLOW_AFTER_MS を超えた）。検索の段階でなければ何もしない。
+ * 検索が終わった後（search done を受け取った後）も何もしない。回答を作り始めるまで phase は searching のままなので、
+ * phase だけで見ると、速く終わった検索の後の待ち（順位づけ・履歴の保存）で案内が出てしまう。
+ */
+export function markSearchSlow(state) {
+  return state?.phase === 'searching' && !state.searchDone ? { ...state, searchSlow: true } : state;
 }
 
 /** 利用者が「止める」を押した。届いた分は残す。 */
@@ -272,15 +310,19 @@ export async function recoverSavedAnswer({
  * 今回の会話が後から出たときに拾うため）。途中の確認は listSessionIds で一覧の ID だけを見る
  * （毎回画面の一覧を読み込み直すと「読み込み中」がちらつくため）。
  *
+ * shouldContinue（省ける）は、次の確認を始めてよいか。false なら、次の確認を始めずに finished で終える。
+ * 始めた確認の結果は、その間に false になっても反映する（期限の直前に始めた確認が、期限の後に返った時に捨てないため）。
+ *
  * @param {{ attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
  *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<unknown>,
- *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown> }} options
+ *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown>,
+ *           shouldContinue?: () => boolean }} options
  * @returns {Promise<{ outcome: 'finished' | 'left' | 'auth', refreshes: number }>}
  *   finished は期限まで確かめ終えた、left は画面が別の会話へ移った、auth は認証切れ。
  *   refreshes は画面の一覧を新しくした回数（すぐの 1 回を含む）
  */
 export async function refreshSessionsWhileWaiting({
-  attempts, wait, isCurrent, listSessionIds, refresh, isAuthError, stepDeadline,
+  attempts, wait, isCurrent, listSessionIds, refresh, isAuthError, stepDeadline, shouldContinue,
 }) {
   let seen = null;
   let refreshes = 0;
@@ -302,6 +344,7 @@ export async function refreshSessionsWhileWaiting({
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     await wait();
     if (!isCurrent()) return { outcome: 'left', refreshes };
+    if (shouldContinue && !shouldContinue()) return { outcome: 'finished', refreshes };
     try {
       const ids = await readIds();
       if (!isCurrent()) return { outcome: 'left', refreshes };
@@ -328,27 +371,39 @@ export function isFinished(state) {
 }
 
 /**
- * 進み具合の 1 行（設計 4.4 の文言）。
+ * 進み具合の文言のうち、モードで変わる語（設計 4.4・10.4 L5）。
+ * 法令チャットの画面は条文の一覧を出すので、「資料」ではなく「条文」と言う。ほかの文言は通常と同じ。
+ */
+const STATUS_WORDS = {
+  normal: { searching: '資料を探しています', unit: '資料', slowNote: STREAM_SEARCH_SLOW_NOTE },
+  law: { searching: '法令を探しています', unit: '条文', slowNote: STREAM_SEARCH_SLOW_NOTE_LAW },
+};
+
+/**
+ * 進み具合の 1 行（設計 4.4 の文言。法令モードは 10.4 L5）。
  * @param {ReturnType<typeof initialStreamState>} state
  * @param {number} [elapsedSeconds] 完了したときに添える秒数
+ * @param {'normal' | 'law'} [mode] チャットのモード（既定は通常）
  */
-export function streamStatusLabel(state, elapsedSeconds) {
+export function streamStatusLabel(state, elapsedSeconds, mode = 'normal') {
   const count = state?.sourceCount;
+  const words = STATUS_WORDS[mode] || STATUS_WORDS.normal;
   switch (state?.phase) {
     case 'waiting':
     case 'accepted':
       return '質問を受け付けました';
     case 'searching':
-      return '資料を探しています';
+      // 待ちの案内は、検索が長くなった時（searchSlow）だけ足す。法令は秒数を言わない文にする（法令の KB で遅くなるかは未確認。速ければ出ない）
+      return state.searchSlow ? `${words.searching}。${words.slowNote}` : words.searching;
     case 'answering':
-      return typeof count === 'number' && count > 0 ? `${count} 件の資料から回答を作っています` : '回答を作っています';
+      return typeof count === 'number' && count > 0 ? `${count} 件の${words.unit}から回答を作っています` : '回答を作っています';
     case 'done':
     case 'interrupted':
     case 'stopped': {
       if (typeof count !== 'number' || count === 0) return ''; // 見つからない・聞き返しでは出さない
       const seconds = state.phase === 'done' && Number.isFinite(elapsedSeconds)
         ? `・${Math.max(1, Math.round(elapsedSeconds))} 秒` : '';
-      return `${count} 件の資料を確認${seconds}`;
+      return `${count} 件の${words.unit}を確認${seconds}`;
     }
     default:
       return '';
@@ -449,7 +504,8 @@ export async function readRagStream({ url, token, payload, signal, onEvent, fetc
 }
 
 /**
- * NEXT_PUBLIC_RAG_STREAMING の値から、画面でストリーミングを使う対象を決める（既定はオフ）。
+ * NEXT_PUBLIC_RAG_STREAMING（法令モードは NEXT_PUBLIC_RAG_STREAMING_LAW）の値から、
+ * 画面でストリーミングを使う対象を決める（既定はオフ）。
  * - 'on'    … 全員
  * - 'admin' … 管理者だけ（ほかの利用者は今までの同期の回答）
  * - それ以外 … オフ
@@ -469,20 +525,38 @@ export function canUseStreaming(audience, isAdmin) {
 }
 
 /**
+ * このモードの質問をストリーミングで送るか（設計 10.4 L1・L2）。
+ * - 通常モード … NEXT_PUBLIC_RAG_STREAMING の対象（audiences.normal）
+ * - 法令モード … それに加えて NEXT_PUBLIC_RAG_STREAMING_LAW の対象（audiences.law。未設定はオフ）
+ * - ほかのモード … 使わない
+ * サーバーも同じく「通常の対象」かつ「法令の対象」のときだけ法令のストリームを受ける。
+ * @param {string} mode
+ * @param {{ normal: 'all' | 'admin' | 'off', law: 'all' | 'admin' | 'off' }} audiences
+ * @param {boolean} isAdmin
+ */
+export function canStreamMode(mode, audiences, isAdmin) {
+  if (!canUseStreaming(audiences?.normal, isAdmin)) return false;
+  if (mode === 'normal') return true;
+  if (mode === 'law') return canUseStreaming(audiences?.law, isAdmin);
+  return false;
+}
+
+/**
  * 画面の回答 1 件（Message）に重ねる中身を、いまの状態から作る。
  * 資料の一覧は sources が届いた時点で入り、回答の本文はその上に伸びていく。
  * @param {ReturnType<typeof initialStreamState>} state
  * @param {number} [elapsedSeconds]
  * @param {boolean} [recovering] 途切れた後、履歴から読み直している間
+ * @param {'normal' | 'law'} [mode] チャットのモード（進み具合の文言だけが変わる）
  */
-export function streamMessagePatch(state, elapsedSeconds, recovering = false) {
+export function streamMessagePatch(state, elapsedSeconds, recovering = false, mode = 'normal') {
   const sources = state.sources || {};
   const result = state.result || {};
   const patch = {
     content: state.text,
     stream: {
       phase: state.phase,
-      label: streamStatusLabel(state, elapsedSeconds),
+      label: streamStatusLabel(state, elapsedSeconds, mode),
       notice: streamNotice(state, recovering),
     },
   };
@@ -606,3 +680,6 @@ export function sendClientTiming({ url, token, body, fetchImpl = globalThis.fetc
     // 送れなくても何もしない
   }
 }
+
+// 新しい会話の見張り（全部のチャットに共通）。hook は、ほかの道具と同じくここから取る
+export * from './new-conversation-watch.mjs';

@@ -10,6 +10,10 @@ export interface StreamEvent {
 
 export interface StreamState {
   phase: StreamPhase;
+  /** 検索の段階が長くなった（markSearchSlow） */
+  searchSlow: boolean;
+  /** 検索が終わった（stage search done を受け取った）。この後は searchSlow を立てない */
+  searchDone: boolean;
   sessionId: string | null;
   modelFromQuestion: string | null;
   sourceCount: number | null;
@@ -35,7 +39,9 @@ export type StreamOutcome =
   | { outcome: 'http_error'; status: number; body: any };
 
 export declare function createSseParser(): { feed(chunk: string): StreamEvent[] };
+export declare const STREAM_SEARCH_SLOW_AFTER_MS: number;
 export declare function initialStreamState(): StreamState;
+export declare function markSearchSlow(state: StreamState): StreamState;
 export declare function reduceStreamEvent(state: StreamState, event: StreamEvent): StreamState;
 export declare function markInterrupted(state: StreamState): StreamState;
 export declare function markStopped(state: StreamState): StreamState;
@@ -72,9 +78,14 @@ export declare function refreshSessionsWhileWaiting(options: {
   refresh: () => Promise<unknown>;
   isAuthError: (err: unknown) => boolean;
   stepDeadline?: () => Promise<unknown>;
+  /** 次の確認を始めてよいか。false なら、次の確認を始めずに finished で終える */
+  shouldContinue?: () => boolean;
 }): Promise<{ outcome: 'finished' | 'left' | 'auth'; refreshes: number }>;
 export declare function isFinished(state: StreamState | null | undefined): boolean;
-export declare function streamStatusLabel(state: StreamState, elapsedSeconds?: number): string;
+export type StreamChatMode = 'normal' | 'law';
+export declare function streamStatusLabel(
+  state: StreamState, elapsedSeconds?: number, mode?: StreamChatMode,
+): string;
 export declare function streamNotice(state: StreamState, recovering?: boolean): string;
 export declare function readRagStream(options: {
   url: string;
@@ -100,8 +111,11 @@ export interface StreamMessagePatch {
 export type StreamingAudience = 'all' | 'admin' | 'off';
 export declare function streamingAudience(value: string | undefined): StreamingAudience;
 export declare function canUseStreaming(audience: StreamingAudience, isAdmin: boolean): boolean;
+export declare function canStreamMode(
+  mode: string, audiences: { normal: StreamingAudience; law: StreamingAudience }, isAdmin: boolean,
+): boolean;
 export declare function streamMessagePatch(
-  state: StreamState, elapsedSeconds?: number, recovering?: boolean,
+  state: StreamState, elapsedSeconds?: number, recovering?: boolean, mode?: StreamChatMode,
 ): StreamMessagePatch;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export declare function isStreamRouteMissing(status: number, body: any): boolean;
@@ -141,3 +155,6 @@ export declare function sendClientTiming(options: {
   body: ClientTimingBody;
   fetchImpl?: typeof fetch;
 }): void;
+
+// 新しい会話の見張り（全部のチャットに共通）。hook は、ほかの道具と同じくここから取る
+export * from './new-conversation-watch.mjs';

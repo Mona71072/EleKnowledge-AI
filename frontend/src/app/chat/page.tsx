@@ -38,10 +38,7 @@ import {
   type ResearchSource,
 } from '@/lib/research-sources.mjs';
 import { createJobPoller, type JobPoller, type ResearchJobStatus } from '@/lib/research-polling.mjs';
-import {
-  BadFeedbackReasonId,
-  FEEDBACK_COMMENT_MAX,
-} from '@/lib/chat-failures';
+import { useAnswerFeedback } from '@/hooks/useAnswerFeedback';
 import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/types/chat';
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
 import { RESEARCH_MODE_SETTING, isResearchAllowedNow, useResearchAllowed } from '@/hooks/useResearchAllowed';
@@ -105,10 +102,6 @@ export default function ChatPage() {
   const [modelPickedFromQuestion, setModelPickedFromQuestion] = useState('');
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
-  // 👎 直後に理由ワンタップを出す対象（必須にしない＝スキップ可）
-  const [pendingBadMessageId, setPendingBadMessageId] = useState<string | null>(null);
-  const [pendingBadComment, setPendingBadComment] = useState('');
-  const [feedbackBusyIds, setFeedbackBusyIds] = useState<Record<string, true>>({});
   const [toast, setToast] = useState<ToastState | null>(null);
   const { canOpenOfficialKbGap, openOfficialKbGap } = useOfficialKbGap(
     () => router.push('/admin/knowledge/research'),
@@ -325,6 +318,7 @@ export default function ChatPage() {
 
         // セッション一覧を取得
         await fetchSessions(initialMode);
+        resumeNewConversationWatch(); // 新しい会話の質問を送ったまま画面を離れていたら、その会話が一覧に出るよう、期限まで確かめ直す
       } catch (err) {
         console.error('Initialize error:', err);
         // ログインが無い・切れた時だけログイン画面へ（ログイン画面はサインアウトする）。通信の失敗などはその場で案内する
@@ -404,12 +398,12 @@ export default function ChatPage() {
     return () => clearTimeout(timer);
   }, [streamingMessages, streamingMessageId, messages]);
 
-  // 通常モードの回答を、届いた順に出すか（フラグと、対象が管理者だけのときは利用者のグループで決まる。既定はオフ）
-  const streamingAllowed = useStreamingAllowed();
+  // 回答を届いた順に出すか（モードごと。フラグと管理者かで決まり、既定はオフ。法令は NEXT_PUBLIC_RAG_STREAMING_LAW も要る）
+  const streamingAllowedFor = useStreamingAllowed();
   // 回答を届いた順に出す処理（止める・途切れた時の読み直しを含む）は useRagStream が持つ
   // recovering: 保存された回答を履歴から読み直している間。その間は同じ会話で次の質問を送らせない（#255）
   const {
-    streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId,
+    streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId, resumeNewConversationWatch,
   } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
@@ -648,7 +642,7 @@ export default function ChatPage() {
         clientRequestId: ragClientRequestId,
       };
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
-      if (streamingAllowed && ragMode === 'normal') {
+      if (streamingAllowedFor(ragMode)) {
         const streamed = await runStream(payload, token, userMessage.id);
         // 受け付けられずに終わった時は、同期の失敗と同じく質問を入力欄に戻す
         if (streamed === 'rejected' && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
@@ -801,103 +795,11 @@ export default function ChatPage() {
     setTimeout(() => textareaRef.current?.focus(), 50);
   };
 
-  const handleFeedback = async (
-    messageId: string,
-    feedback: 'good' | 'bad',
-    reason?: BadFeedbackReasonId,
-    comment?: string,
-  ) => {
-    if (!currentSession || feedbackBusyIds[messageId]) return;
-
-    const previous = messages.find((m) => m.id === messageId);
-    const trimmedComment = comment?.trim().slice(0, FEEDBACK_COMMENT_MAX);
-
-    setFeedbackBusyIds((prev) => ({ ...prev, [messageId]: true }));
-    setMessages((prev) => prev.map((m) =>
-      m.id === messageId
-        ? {
-            ...m,
-            feedback,
-            feedbackReason: feedback === 'bad' ? (reason || m.feedbackReason || null) : null,
-            feedbackComment:
-              feedback === 'good'
-                ? null
-                : trimmedComment
-                  ? trimmedComment
-                  : m.feedbackComment,
-          }
-        : m
-    ));
-
-    if (feedback === 'good') {
-      setPendingBadMessageId(null);
-      setPendingBadComment('');
-    } else if (!reason && !trimmedComment) {
-      setPendingBadMessageId(messageId);
-      setPendingBadComment('');
-    } else if (trimmedComment) {
-      setPendingBadMessageId(null);
-      setPendingBadComment('');
-    }
-
-    try {
-      const token = await getAuthToken();
-      const body: Record<string, string> = {
-        sessionId: currentSession,
-        feedback,
-      };
-      if (feedback === 'bad' && reason) {
-        body.reason = reason;
-      }
-      if (feedback === 'bad' && trimmedComment) {
-        body.comment = trimmedComment;
-      }
-      await axios.put(`${CHAT_API_URL}/chat/messages/${messageId}/feedback`, body, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
-      });
-
-      // 👎 初回タップはパネル誘導だけでトーストしない（うるささ防止）
-      if (feedback === 'good') {
-        setToast({ message: 'ありがとうございます。評価を記録しました。', variant: 'success' });
-      } else if (trimmedComment) {
-        setToast({ message: '補足を記録しました。', variant: 'success' });
-      } else if (reason) {
-        setToast({ message: '理由を記録しました。補足があれば続けて書けます。', variant: 'info' });
-      }
-    } catch (err) {
-      console.error('Error submitting feedback:', err);
-      if (previous) {
-        setMessages((prev) => prev.map((m) => (m.id === messageId ? previous : m)));
-      }
-      if (feedback === 'bad' && !reason && !trimmedComment) {
-        setPendingBadMessageId(null);
-      }
-      setToast({ message: '評価の送信に失敗しました。もう一度お試しください。', variant: 'error' });
-    } finally {
-      setFeedbackBusyIds((prev) => {
-        const next = { ...prev };
-        delete next[messageId];
-        return next;
-      });
-    }
-  };
-
-  const handleBadReason = async (messageId: string, reason: BadFeedbackReasonId) => {
-    await handleFeedback(messageId, 'bad', reason, pendingBadComment);
-  };
-
-  const handleBadCommentOnly = async (messageId: string) => {
-    if (!pendingBadComment.trim()) return;
-    await handleFeedback(messageId, 'bad', undefined, pendingBadComment);
-  };
-
-  const openBadReasonPanel = (messageId: string, existingComment?: string | null) => {
-    setPendingBadMessageId(messageId);
-    setPendingBadComment(existingComment || '');
-  };
+  // 回答の評価（👍👎・理由と補足）の状態と送信の処理は useAnswerFeedback が持つ
+  const {
+    pendingBadMessageId, setPendingBadMessageId, pendingBadComment, setPendingBadComment, feedbackBusyIds,
+    handleFeedback, handleBadReason, handleBadCommentOnly, openBadReasonPanel,
+  } = useAnswerFeedback({ currentSession, messages, setMessages, getAuthToken, chatApiUrl: CHAT_API_URL, setToast });
 
   return (
     <div className={ANSWER_FIRST ? 'h-screen bg-ds-ground flex flex-col overflow-hidden' : 'h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex flex-col overflow-hidden'}>
