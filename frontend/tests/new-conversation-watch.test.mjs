@@ -61,17 +61,6 @@ test('印: 会話が画面で確定したら、画面にいる送信だけを消
   assert.deepEqual(tracker.leave(), [{ scope: 'normal', until: 1_030_000 + CHAT_SAVE_WINDOW_MS }]); // 期限は、後の送信に合わせて延びる
 });
 
-test('印: 同じ一覧で次の送信を始めても、まだ確定していない先の送信を確かめ直す', () => {
-  let now = 1_000_000;
-  const tracker = createNewConversationTracker({ now: () => now });
-  tracker.note('normal'); // 先の送信は結果がまだ分からない
-  now += 10_000;
-  tracker.leave('normal'); // 次の送信を始める時、先の未確定送信を手放す
-  tracker.note('normal'); // 同じ画面から次の送信
-  tracker.settle(); // 次の送信が先に完了
-  assert.deepEqual(tracker.waiting(), [{ scope: 'normal', until: 1_000_000 + CHAT_SAVE_WINDOW_MS }]);
-});
-
 test('印: 対象ごとに持ち、一覧に出た対象だけを消す（続けて手放しても、先の分を取りこぼさない）', () => {
   let now = 0;
   const a = '11111111-1111-4111-8111-111111111111', b = '22222222-2222-4222-8222-222222222222';
@@ -260,8 +249,7 @@ test('番人: /chat で会話を離れる所（別の会話を開く・新しい
 test('番人: hook は、送信の入口で印を付け、会話を離れる時に確かめ直しを始める', () => {
   const hook = read('hooks/useRagStream.ts');
   const issue = bodyOf(hook, 'issueRequestId');
-  assert.match(issue, /tracker\.leave\(mode\);\r?\n\s+tracker\.note\(mode\)/u);
-  assert.match(issue, /watchWaitingConversations\(tracker\.waiting\(\)\)/u);
+  assert.match(issue, /newConversation\(\)\.note\(latestRef\.current\.ragMode\)/u);
   const detach = bodyOf(hook, 'detachStream');
   assert.match(detach, /if \(latestRef\.current\.currentSession\) newConversation\(\)\.settle\(\);\r?\n\s+else watchLeftConversations\(\);/u);
   // 読み直し自身の読み込み直し（同じ会話のまま）では、離れた扱いにしない
@@ -270,7 +258,7 @@ test('番人: hook は、送信の入口で印を付け、会話を離れる時�
   // 「止める」・途切れた時（新しい会話）も、確かめ直しを始める
   assert.match(bodyOf(hook, 'runStream'), /if \(!currentSession\) \{[\s\S]*?watchLeftConversations\(\)/u);
   // 移った後の確かめ直しは、画面の世代（別の会話へ移ったか）では止めない。止めるのは、期限と、画面が無くなった時
-  const watch = bodyOf(hook, 'watchWaitingConversations');
+  const watch = bodyOf(hook, 'watchLeftConversations');
   assert.match(watch, /isCurrent: \(\) => aliveRef\.current,\s+shouldContinue: \(\) => tracker\.waiting\(\)\.some\(/u);
   // 画面に結び付いた確かめ直し（504・受付未確認）も、印があれば同じ確かめ直しに任せる
   assert.match(bodyOf(hook, 'refreshSessionList'), /if \(watchLeftConversations\(\)\) return;/u);

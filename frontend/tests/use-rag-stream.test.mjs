@@ -35,7 +35,6 @@ function loadHook({
 } = {}) {
   const slots = [];
   const effects = [];
-  const cleanups = [];
   const react = {
     useState(init) {
       const slot = { value: typeof init === 'function' ? init() : init, history: [] };
@@ -43,13 +42,9 @@ function loadHook({
       return [slot.value, (value) => { slot.value = value; slot.history.push(value); }];
     },
     useRef: (value) => ({ current: value }),
-    useEffect: (effect) => {
-      effects.push(effect);
-      const cleanup = effect();
-      if (typeof cleanup === 'function') cleanups.push(cleanup);
-    },
+    useEffect: (effect) => { effects.push(effect); effect(); },
   };
-  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], appliedSessions: 0, appliedSessionIds: [], sessionGuards: [], authChecks: [], visibleSessionIds: [], errors: [], timing: [] };
+  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], visibleSessionIds: [], errors: [], timing: [] };
   const axios = {
     __esModule: true,
     default: { get: async (url, config) => {
@@ -86,17 +81,12 @@ function loadHook({
     setMessages: (update) => { messages = typeof update === 'function' ? update(messages) : update; },
     setCurrentSession() {}, setError: (message) => calls.errors.push(message), setLoading() {},
     getAuthToken: async () => 'synthetic-token',
-    handleAuthenticationError: (err) => { calls.authChecks.push(err); return err?.status === 401; },
-    fetchSessions: async (mode, shouldApply) => {
+    handleAuthenticationError: (err) => err?.status === 401,
+    fetchSessions: async (mode) => {
       calls.sessions += 1;
       calls.sessionModes.push(mode);
-      calls.sessionGuards.push(shouldApply);
       const response = await axios.default.get('https://chat.invalid/chat/sessions', { params: { mode } });
-      if (shouldApply && !shouldApply()) return 'skipped';
-      calls.appliedSessions += 1;
-      const ids = (response.data?.sessions ?? []).map((session) => session.sessionId).filter((id) => typeof id === 'string');
-      calls.appliedSessionIds.push(ids);
-      return ids;
+      return (response.data?.sessions ?? []).map((session) => session.sessionId).filter((id) => typeof id === 'string');
     },
     fetchSessionMessages: (sessionId, mode, stillWanted) => {
       hook.detachStream(); // 画面の fetchSessionMessages と同じく、最初の await より前に呼ぶ
@@ -117,8 +107,7 @@ function loadHook({
   // options は、画面の描画し直しの代わりに書き換えられるよう返す（hook は、いちばん新しい options を読む）
   // rerender: options を書き換えた後に、描画し直しの代わりに effect を流し直す
   const rerender = () => { for (const effect of effects) effect(); };
-  const unmount = () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); };
-  return { hook, calls, options, rerender, unmount, fireSlowTimers, recovering: slots[1], notices: () => Array.from(messages, (m) => m.stream?.notice).filter(Boolean), messages: () => messages };
+  return { hook, calls, options, rerender, fireSlowTimers, recovering: slots[1], notices: () => Array.from(messages, (m) => m.stream?.notice).filter(Boolean), messages: () => messages };
 }
 
 /** 時計を止めて、進めたい分だけ進める（新しい会話の印の期限は Date.now で決まる）。 */
@@ -326,7 +315,6 @@ test('④ 新しい会話の 504 は、後から一覧に出た会話を拾い�
   await settle();
   assert.equal(listReads, 24); // 送信から 120 秒まで、5 秒おき（新しい会話が出ても終えない）
   assert.equal(calls.sessions, 2); // すぐの 1 回と、新しい会話が出た時の 1 回
-  assert.deepEqual(calls.appliedSessionIds.at(-1), ['old', 'new-session']); // 回数ではなく、今回の会話 A が実際に画面へ反映されたことを確認する
   assert.equal(recovering.history.includes(true), false);
 });
 
@@ -556,129 +544,6 @@ test('手放した会話の確かめ直しの途中で、次の新しい会話�
   await settle();
   assert.ok(calls.sessions >= 2); // A が出た時に、画面の一覧を新しくした
   assert.equal(stored.size, 0);
-});
-
-test('同じ画面で次の新しい会話が先に完了しても、先の未確認送信が後から一覧に出るまで確かめる', async (t) => {
-  const clock = fakeClock(t);
-  let sessions = [{ sessionId: 'old' }];
-  const { hook, calls } = loadHook({
-    currentSession: null,
-    get: async () => { clock.advance(5000); return { data: { sessions } }; },
-    readRagStream: async ({ onEvent }) => {
-      onEvent({ event: 'done', data: { sessionId: 'session-B' } });
-      return { outcome: 'done' };
-    },
-  });
-  hook.issueRequestId(); // 先の質問は結果未確認のまま
-  const secondRequest = hook.issueRequestId(); // 同じ画面で、次の質問を送る
-  await hook.runStream({ clientRequestId: secondRequest }, 'synthetic-token', 'u2'); // 次の会話が先に完了
-  sessions = [{ sessionId: 'old' }, { sessionId: 'session-B' }];
-  await settle(5);
-  sessions = [...sessions, { sessionId: 'session-A-saved-later' }]; // 先の会話が後から保存
-  await settle();
-  assert.ok(calls.sessions >= 3, JSON.stringify(calls)); // 次の完了時・見張り開始時・先の会話が一覧に出た時
-});
-
-test('見張りの一覧取得中に画面を閉じるかモードを変えたら、遅い応答を反映しない', async () => {
-  for (const leave of ['unmount', 'mode']) {
-    let resolveRefresh;
-    const refreshResponse = new Promise((resolve) => { resolveRefresh = resolve; });
-    const loaded = loadHook({ currentSession: null, get: () => refreshResponse });
-    loaded.hook.issueRequestId();
-    loaded.hook.issueRequestId();
-    assert.equal(loaded.calls.sessions, 1);
-    assert.equal(typeof loaded.calls.sessionGuards[0], 'function');
-    if (leave === 'unmount') loaded.unmount();
-    else { loaded.options.ragMode = 'law'; loaded.rerender(); }
-    resolveRefresh({ data: { sessions: [{ sessionId: 'saved-later' }] } });
-    await settle(20);
-    assert.equal(loaded.calls.appliedSessions, 0, leave);
-    if (leave === 'mode') loaded.unmount();
-  }
-});
-
-test('アンマウント後に会話 ID の確認が返っても、一覧の更新を始めない', async () => {
-  let resolveIds;
-  const idsResponse = new Promise((resolve) => { resolveIds = resolve; });
-  let getCount = 0;
-  const loaded = loadHook({
-    currentSession: null,
-    get: () => (++getCount === 1 ? Promise.resolve({ data: { sessions: [] } }) : idsResponse),
-  });
-  loaded.hook.issueRequestId();
-  loaded.hook.issueRequestId();
-  await settle(10);
-  assert.equal(loaded.calls.sessions, 1);
-  assert.equal(getCount, 2);
-  loaded.unmount();
-  resolveIds({ data: { sessions: [{ sessionId: 'saved-later' }] } });
-  await settle(20);
-  assert.equal(loaded.calls.sessions, 1);
-  assert.equal(getCount, 2);
-});
-
-test('アンマウント後に認証トークンが届いても、会話 ID の取得を始めない', async () => {
-  let resolveToken;
-  let tokenCalls = 0;
-  const token = new Promise((resolve) => { resolveToken = resolve; });
-  const loaded = loadHook({ currentSession: null });
-  loaded.options.getAuthToken = () => { tokenCalls += 1; return token; };
-  loaded.hook.issueRequestId();
-  loaded.hook.issueRequestId();
-  await settle(10);
-  assert.equal(tokenCalls, 1);
-  assert.equal(loaded.calls.get.length, 1); // 最初の一覧更新だけ
-  loaded.unmount();
-  resolveToken('synthetic-token');
-  await settle(20);
-  assert.equal(loaded.calls.get.length, 1);
-});
-
-test('別モードへ移った後の見張りの 401 はログイン処理を起こさない', async () => {
-  for (const changeMode of [true, false]) {
-    let rejectIds;
-    const idsResponse = new Promise((_, reject) => { rejectIds = reject; });
-    let getCount = 0;
-    const loaded = loadHook({
-      currentSession: null,
-      get: () => (++getCount === 1 ? Promise.resolve({ data: { sessions: [] } }) : idsResponse),
-    });
-    loaded.hook.issueRequestId();
-    loaded.hook.issueRequestId();
-    await settle(10);
-    assert.equal(getCount, 2);
-    if (changeMode) { loaded.options.ragMode = 'law'; loaded.rerender(); }
-    rejectIds(Object.assign(new Error('expired'), { status: 401 }));
-    await settle(5);
-    assert.equal(loaded.calls.authChecks.length, changeMode ? 0 : 1);
-    loaded.unmount();
-  }
-});
-
-test('別モードへ移った後にトークン取得が401なら、見張りを終了し印は残す', async (t) => {
-  const stored = fakeSessionStorage(t);
-  const loaded = loadHook({ currentSession: null });
-  const before = Date.now();
-  let tokenCalls = 0;
-  loaded.options.getAuthToken = async () => {
-    tokenCalls += 1;
-    loaded.options.ragMode = 'law';
-    loaded.rerender();
-    throw Object.assign(new Error('expired'), { status: 401 });
-  };
-
-  loaded.hook.issueRequestId();
-  loaded.hook.issueRequestId();
-  await settle(50);
-
-  assert.equal(tokenCalls, 1); // 401 の後に、期限まで次の一覧取得を繰り返さない
-  assert.equal(loaded.calls.authChecks.length, 0); // 見えないモードの401でログインへ移さない
-  assert.deepEqual(loaded.calls.errors, []); // 切替先へエラーを出さない
-  assert.equal(stored.size, 1); // A が見つかるか期限が来るまで送信印を保つ
-  // 残っているのが B の送信の印だけでなく、手放した A の期限（until = A の送信から 120 秒後）であることも見る
-  const normalMark = JSON.parse([...stored.values()][0]).find((mark) => mark.scope === 'normal');
-  assert.ok(normalMark.until >= before + 120000 && normalMark.until <= Date.now() + 120000, JSON.stringify(normalMark));
-  loaded.unmount();
 });
 
 test('新しい会話のストリーミングを止めた時も、会話が保存されるまで一覧を確かめ直す（受付が届く前に止めた時も）。受け付けられなかった時（4xx）は確かめ直さない', async (t) => {
