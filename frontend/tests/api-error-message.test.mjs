@@ -175,6 +175,7 @@ test('お知らせの保存: write API の英語の検証の文を、入力値�
     ["invalid timestamp: '<script>synthetic</script>'", '日時の形式が正しくありません'],
     ['publishAt must be a valid ISO-8601 timestamp', '日時の形式が正しくありません'],
     ['startAt/endAt must be valid ISO-8601 timestamps', '日時の形式が正しくありません'],
+    ['日時の形式が正しくありません。公開・開始・終了日時を確認してください。', '日時の形式が正しくありません'],
     ["type must be one of ['maintenance', 'notice', 'update']", 'ページを再読み込み'],
   ];
   for (const [message, expected] of cases) {

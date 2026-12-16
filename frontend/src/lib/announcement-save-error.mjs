@@ -17,6 +17,8 @@ const VALIDATION_MESSAGES = Object.freeze([
   [/^scheduled publishAt must be in the future$/u, () => '予約公開の日時が過ぎています。これから先の日時を指定してから、もう一度保存してください。'],
   [/^maintenance requires startAt and endAt$/u, () => 'メンテナンスには、開始と終了の日時が必要です。両方を入力してから、もう一度保存してください。'],
   [/^startAt must be before endAt$/u, () => 'メンテナンスの開始の日時が、終了の日時より後になっています。開始を終了より前にしてから、もう一度保存してください。'],
+  [/^日時の形式が正しくありません。公開・開始・終了日時を確認してください。$/u,
+    () => '日時の形式が正しくありません。日時を選び直してから、もう一度保存してください。'],
   [/^(?:invalid timestamp: .*|publishAt must be a valid ISO-8601 timestamp|startAt\/endAt must be valid ISO-8601 timestamps)$/su,
     () => '日時の形式が正しくありません。日時を選び直してから、もう一度保存してください。'],
   [/^(?:type|severity|status) must be one of .*$/su, () => '種別・重要度・状態のどれかの値が正しくありません。ページを再読み込みしてから、もう一度保存してください。'],
