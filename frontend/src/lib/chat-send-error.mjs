@@ -139,6 +139,9 @@ export function chatSendErrorMessage(err, options = {}) {
   // 会話が無い時の 404 は rag が error: NotFound・message: Session not found で返す。経路が無い時や、
   // 機能が無効な時の 404（同じ NotFound の名前を使う API がある）は会話の案内にしない
   if (status === 404) {
+    if (serverError === 'NotFound' && data?.reason === 'ResearchSessionUnavailable') {
+      return CHAT_SEND_ERROR_MESSAGES.sessionNotFound;
+    }
     return serverError === 'NotFound' && SESSION_NOT_FOUND.test(serverText)
       ? CHAT_SEND_ERROR_MESSAGES.sessionNotFound
       : CHAT_SEND_ERROR_MESSAGES.unknown;

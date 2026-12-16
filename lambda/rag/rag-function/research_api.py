@@ -321,11 +321,11 @@ def _handle_post(event, headers, user_id: str, jobs_table, dynamodb_client):
     session_id = request.get("sessionId") or rag_app.generate_session_id()
     if request.get("sessionId"):
         if not rag_app.owns_session(session_id, user_id):
-            return _error(404, "NotFound", headers)
+            return _error(404, "NotFound", headers, reason="ResearchSessionUnavailable")
         # 通常の RAG API と同じモードの照合（じっくりの行は ragMode=normal。法令の会話には混ぜない）
         existing_mode = rag_app.get_session_rag_mode(session_id)
         if existing_mode is None:
-            return _error(404, "NotFound", headers)
+            return _error(404, "NotFound", headers, reason="ResearchSessionUnavailable")
         if existing_mode != "normal":
             return _error(409, "SessionModeMismatch", headers,
                           message="このチャットモードでは既存セッションを再利用できません")

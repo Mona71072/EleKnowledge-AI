@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import os
+import random
 import re
 import time
 import unicodedata
@@ -40,6 +41,11 @@ MAX_CLAIMS = 50
 MAX_CLAIM_CHARS = 2000
 MAX_UNKNOWN_POINTS = 20
 JOB_RUNTIME_SECONDS = 180
+# claim が TransactionConflict で取り消され、読み直してもまだ queued の時のやり直し（回数と待ちの単位）
+# 待ちは 0.2〜0.4 秒、次が 0.4〜0.8 秒。この表の TransactWriteItems は実測で最大 73 ミリ秒（itai の環境・2026-12-16 までの 60 日・237 回）
+# なので、相手のトランザクションが終わるのを待つには足りる。揺らぎは、同時に取り消された 2 つのワーカーが同時にやり直さないため
+CLAIM_CONFLICT_RETRIES = 2
+CLAIM_CONFLICT_WAIT_SECONDS = 0.2
 CLAIM_PREFIX = "research-"  # 2026-11-14 より前の回答の行の ID（research-<jobId>）
 MESSAGE_ID_SUFFIX = "_research"
 
@@ -572,6 +578,35 @@ def _log(event, **fields):
     # F9: 受付の requestId でワーカーのログを相関させる（本文・利用者 ID は出さない）
     record = {"event": event, **_LOG_CONTEXT, **fields}
     print(json.dumps(record, separators=(",", ":"), ensure_ascii=False))
+
+
+def _is_condition_failure_race(error, expected_condition_indexes=None):
+    """Only a confirmed condition that represents a lost state race is expected."""
+    if not isinstance(error, ClientError):
+        return False
+    response = error.response or {}
+    code = response.get("Error", {}).get("Code")
+    if code == "ConditionalCheckFailedException":
+        return expected_condition_indexes is None
+    if code != "TransactionCanceledException":
+        return False
+    reasons = response.get("CancellationReasons")
+    if not isinstance(reasons, list) or not reasons:
+        return False
+    reason_codes = []
+    for reason in reasons:
+        if not isinstance(reason, dict):
+            return False
+        reason_code = reason.get("Code")
+        if reason_code not in ("None", "ConditionalCheckFailed"):
+            return False
+        reason_codes.append(reason_code)
+    if expected_condition_indexes is None:
+        expected_condition_indexes = range(len(reason_codes))
+    return any(
+        0 <= index < len(reason_codes) and reason_codes[index] == "ConditionalCheckFailed"
+        for index in expected_condition_indexes
+    )
 
 
 def _model_client(app, deadline):
@@ -1420,18 +1455,49 @@ def run_research(app, question, filters, *, progress, deadline, previous_rows=No
     return finish(content, research, citations, source_documents, used_ids, evidence)
 
 
+def _is_claim_transaction_conflict(error):
+    """取り消しの理由に TransactionConflict があり、ほかは条件の結果だけ（同じジョブの claim が重なった）。"""
+    response = error.response or {}
+    if response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        return False
+    codes = [reason.get("Code") if isinstance(reason, dict) else None
+             for reason in response.get("CancellationReasons") or []]
+    return "TransactionConflict" in codes and all(
+        code in ("None", "ConditionalCheckFailed", "TransactionConflict") for code in codes)
+
+
+def _job_still_queued(client, table_name, job_id):
+    item = client.get_item(
+        TableName=table_name, Key={"pk": {"S": f"JOB#{job_id}"}}, ConsistentRead=True,
+        ProjectionExpression="#status", ExpressionAttributeNames={"#status": "status"},
+    ).get("Item") or {}
+    return (item.get("status") or {}).get("S") == "queued"
+
+
 def _claim_job(client, table_name, job, lease_token, now):
-    try:
-        job_store.claim_research_job(
-            client, table_name=table_name, user_id=job["userId"],
-            job_id=job["jobId"], lease_token=lease_token, now=now,
-            running_seconds=JOB_RUNTIME_SECONDS,
-        )
-        return True
-    except ClientError as error:
-        if error.response.get("Error", {}).get("Code") == "TransactionCanceledException":
-            return False
-        raise
+    for attempt in range(CLAIM_CONFLICT_RETRIES + 1):
+        try:
+            job_store.claim_research_job(
+                client, table_name=table_name, user_id=job["userId"],
+                job_id=job["jobId"], lease_token=lease_token, now=now,
+                running_seconds=JOB_RUNTIME_SECONDS,
+            )
+            return True
+        except ClientError as error:
+            if _is_condition_failure_race(error):
+                return False
+            if not _is_claim_transaction_conflict(error):
+                raise
+            # 重複起動などで claim が重なった。強整合で読み直し、もう queued でなければ負けた競合として終える
+            if not _job_still_queued(client, table_name, job["jobId"]):
+                return False
+            if attempt == CLAIM_CONFLICT_RETRIES:
+                raise
+            time.sleep(CLAIM_CONFLICT_WAIT_SECONDS * (attempt + 1) * random.uniform(1.0, 2.0))
+            if int(job.get("dispatchDeadline", 0)) < int(_now().timestamp()):
+                # 待つ間に起動の期限を過ぎた。古い時刻のまま claim して開始せず、期限切れの扱い（失敗と返金）にする
+                _fail_queued(client, table_name, job, "DispatchTimeout")
+                return False
 
 
 def _fail_queued(client, table_name, job, error_code):
@@ -1441,7 +1507,10 @@ def _fail_queued(client, table_name, job, error_code):
             quota_day=job.get("quotaDay"), now=_now(), error_code=error_code,
         )
     except ClientError as error:
-        _log("research_queued_failure_race", errorType=type(error).__name__)
+        if _is_condition_failure_race(error, expected_condition_indexes=(0,)):
+            _log("research_queued_failure_race", errorType=type(error).__name__)
+            return
+        raise
 
 
 def answer_message_id(job):
@@ -1497,7 +1566,10 @@ def _fail_running(client, table_name, job, lease_token, error_code):
             now=_now(), error_code=error_code,
         )
     except ClientError as error:
-        _log("research_failure_race", errorType=type(error).__name__)
+        if _is_condition_failure_race(error, expected_condition_indexes=(0,)):
+            _log("research_failure_race", errorType=type(error).__name__)
+            return
+        raise
 
 
 def _previous_context(chatlogs, s3, bucket, job, now, store_enabled, current_question=""):
@@ -1618,6 +1690,8 @@ def _process(job_id, context):
 
 
 def lambda_handler(event, context):
+    # Lambda may reuse this process. Clear correlation data before validation or any fallible AWS call.
+    _LOG_CONTEXT.clear()
     job_id = event.get("jobId") if isinstance(event, dict) else None
     try:
         if not isinstance(job_id, str) or str(uuid.UUID(job_id)) != job_id:
@@ -1626,6 +1700,8 @@ def lambda_handler(event, context):
         return None
     try:
         _process(job_id, context)
+        return None
     except Exception as error:
         _log("research_worker_unhandled", errorType=type(error).__name__)
-    return None
+    # Raise outside the except block so the source exception is not retained as __context__.
+    raise RuntimeError("Research worker failed") from None

@@ -105,6 +105,19 @@ related-code:
 
 回数、同時実行ロック、起動回数、冪等キー、job行はDynamoDB `TransactWriteItems` で原子的に確保する。上限は成功10回/日、起動20回/日、同時実行1件。起動失敗・workerタイムアウトは予約日の成功回数を1回だけ返す。
 
+### POST の会話利用不可応答
+
+> 最終検証: 2026-12-16 — POST の会話利用不可の固定理由を `research_api.py` と単体テストで確認。所有者の確認とモードの照合で、削除済み・期限切れの行の扱いが違う点は `app.py` の `owns_session`・`get_session_rag_mode` を読んで確認。共有 dev では未確認
+
+管理者が有効な環境で POST に既存の `sessionId` を指定し、その会話を利用できない場合は、
+404 `NotFound` に固定の `reason: "ResearchSessionUnavailable"` を付ける。不存在・他人の会話・
+照合の途中で行が無くなった会話は同じ応答とし、存在や所有者を区別しない。機能off・dev以外の404、
+再送した聞き返しやジョブ取得の404には、この理由を付けない。
+
+所有者の確認（`owns_session`）は削除済み・期限切れの行を除くが、その後のモードの照合
+（`get_session_rag_mode`）は除かない。所有者の確認の直後に会話が論理削除・期限切れになった時は、
+残った行からモードを読むので、404 にならず受付が続く（以前からの動き。この応答の追加では変えていない）。
+
 ## GET /rag/research/{jobId}
 
 > 最終検証: 2026-12-06 — 完了時の `message` の扱い（削除済み・期限切れの回答を含めない）を、#251 の `e037da57` の `research_api.py`（`_job_response`・`_is_live_message`）と照合。それ以外は 2026-12-03 のまま: #253 の指摘で、例の `pollAfterMs` と決まり方を `85fd16bc` と照合（行番号は `85fd16bc` のもの）。`research_api.py` の `_job_response`（209〜214 行）、`research_worker.py` の `_set_progress`（616〜623 行）と各段階の呼び出し（searching 1088 行、checking 1341 行）。共有 dev への配備は前で、実環境では未確認
@@ -156,9 +169,16 @@ related-code:
 
 ## Worker
 
+> 最終検証: 2026-12-16 — 下の「#295 項目31」の、失敗先に届く失敗と、受付で `Invoke` が拒否された時の検知の書き分けだけを、`research_api.py`（`dispatch_failed`・503）と `research-template.yaml`（`ResearchWorker` の `OnFailure`・`P1-research-api-5xx`）と照合。Worker のほかの記述は照合していない。実環境では未確認
+
 固定手順で計画、並列検索、根拠選定、統合、照合を行う。検索は最大8回、根拠はscore 0.3以上・1資料3件まで・合計20件・各2,000文字まで。根拠0件では作文しない。計画・統合・照合の各JSONはスキーマと根拠IDを検査する。
 
 workerはqueued状態・dispatch期限・ACTIVEロックを条件付きトランザクションでclaimし、以後の進捗・完了・失敗更新は自分のleaseTokenが一致する場合だけ受理する。回答assistantメッセージ保存、job完了、ACTIVEロック解除は1つのトランザクションで行う。非同期起動は再試行0回、最大イベント経過120秒、失敗記録は専用SQSへ送る。
+
+**#295 項目31の受け入れ条件（設計 [§4.3](../design-2026-09-24-rag-two-modes.md) に沿う。監視アラームは未配備）**
+
+- 既存処理で扱い済みの失敗は現在の `failed` 化・状態回収・返金を変えない。未処理例外は固定の汎用例外として Lambda の関数エラーにする。OnFailure の失敗記録には、非同期の起動が受け付けられた後の失敗（関数エラー・タイムアウトなど）が届き、同じ警報の対象になる。受付の Lambda で `Invoke` 自体が拒否された時（`DispatchFailed`・`503 ResearchUnavailable`）は、非同期のイベントが受け付けられていないので失敗先には届かない。既存の調査 API の 5XX の P1（`P1-research-api-5xx`）と受付のログ `dispatch_failed` で見る。
+- SQS は失敗記録の保管先とし、自動消費・再送・再実行はしない。例外本文やイベント内容などの機密データをログ・通知・文書へ出さない。
 
 ## 回答の安全の関門（段階 1'）
 

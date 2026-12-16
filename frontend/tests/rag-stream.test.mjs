@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   STREAM_SEARCH_SLOW_AFTER_MS, createSseParser, initialStreamState, isFinished, markInterrupted, markSearchSlow,
   markStopped, markUnconfirmed, readRagStream, reduceStreamEvent, streamNotice, streamStatusLabel,
@@ -8,6 +9,7 @@ import {
 // サーバー（lambda/rag/rag-function/stream_events.py の format_event）と同じ形
 const sse = (name, data) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`;
 const PING = ': ping\n\n';
+const streamHookSource = readFileSync(new URL('../src/hooks/useRagStream.ts', import.meta.url), 'utf8');
 
 const SEQUENCE = [
   ['stage', { key: 'accepted', sessionId: 's1' }],
@@ -32,6 +34,10 @@ test('parser joins events split across chunks and skips keep-alive lines', () =>
   for (let i = 0; i < text.length; i += 7) got.push(...parser.feed(text.slice(i, i + 7)));
   assert.deepEqual(got.map((e) => e.event), SEQUENCE.map(([name]) => name));
   assert.deepEqual(got.at(-1).data, SEQUENCE.at(-1)[1]);
+});
+
+test('復旧時の表示用読み直しには、履歴確認に使った clientRequestId を渡す', () => {
+  assert.match(streamHookSource, /options\.fetchSessionMessages\(sessionId, mode, stillWanted, clientRequestId\)/u);
 });
 
 test('parser keeps newlines inside the text and tolerates CRLF and a broken event', () => {
@@ -607,6 +613,58 @@ test('読み直しの終わり方: 回答が来ないまま尽きる・一時的
   assert.equal(await recoverSavedAnswer({
     ...base, fetchHistory: async () => { throw expired; }, isAuthError: (err) => err === expired,
   }), 'auth');
+});
+
+test('項目20: 履歴 GET の 401 は、画面離脱後なら認証遷移せず、同一画面なら従来どおり認証切れにする', async () => {
+  const expired = Object.assign(new Error('401'), { status: 401 });
+  let current = true;
+  let authChecks = 0;
+  const isAuthError = (err) => { authChecks += 1; return err === expired; };
+
+  const left = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 1, wait: noWait, isCurrent: () => current,
+    fetchHistory: async () => { current = false; throw expired; },
+    reload: async () => assert.fail('履歴 GET の認証切れで reload しない'),
+    isAuthError,
+  });
+  assert.equal(left, 'left');
+  assert.equal(authChecks, 0);
+
+  current = true;
+  const stillHere = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 1, wait: noWait, isCurrent: () => current,
+    fetchHistory: async () => { throw expired; },
+    reload: async () => assert.fail('履歴 GET の認証切れで reload しない'),
+    isAuthError,
+  });
+  assert.equal(stillHere, 'auth');
+  assert.equal(authChecks, 1);
+});
+
+test('項目20: reload 待機中に画面を離れた後の401も認証遷移扱いにしない', async () => {
+  const expired = Object.assign(new Error('401'), { status: 401 });
+  let current = true;
+  let authChecks = 0;
+  const isAuthError = (err) => { authChecks += 1; return err === expired; };
+  const outcome = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 1, wait: noWait, isCurrent: () => current,
+    fetchHistory: async () => savedAnswer,
+    reload: async () => { current = false; throw expired; },
+    isAuthError,
+  });
+  assert.equal(outcome, 'left');
+  assert.equal(authChecks, 0);
+});
+
+test('項目20: reload が auth を返す前に画面を離れたら left を優先する', async () => {
+  let current = true;
+  const outcome = await recoverSavedAnswer({
+    clientRequestId: ANSWER_ID, attempts: 1, wait: noWait, isCurrent: () => current,
+    fetchHistory: async () => savedAnswer,
+    reload: async () => { current = false; return 'auth'; },
+    isAuthError: () => assert.fail('auth 結果だけなら例外判定しない'),
+  });
+  assert.equal(outcome, 'left');
 });
 
 test('続き 1: 読み込み直しが後から開いた会話に追い越された（failed）あと、画面が手放していれば次の回で left になり、もう読み込み直さない', async () => {
