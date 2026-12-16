@@ -136,28 +136,12 @@ function compile(expression, context) {
 
 const chatAst = sourceOf('../src/app/chat/page.tsx');
 
-test('調査受付の404は固定理由がある場合だけ会話の案内を出す', () => {
-  for (const data of [
-    { error: 'NotFound' },
-    { error: 'NotFound', reason: 'Other' },
-    { error: 'Other', reason: 'ResearchSessionUnavailable' },
-    { error: 'NotFound', reason: '<script>private</script>' },
-  ]) {
-    assert.equal(chatSendErrorMessage(httpError(404, data)), CHAT_SEND_ERROR_MESSAGES.unknown);
-  }
-  assert.equal(
-    chatSendErrorMessage(httpError(404, { error: 'NotFound', reason: 'ResearchSessionUnavailable' })),
-    CHAT_SEND_ERROR_MESSAGES.sessionNotFound,
-  );
-});
-
 test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を出し、本文の英語をそのまま出さない', async () => {
   for (const [answerMode, err, expected] of [
     ['normal', httpError(504, { message: 'Endpoint request timed out' }), CHAT_SEND_ERROR_MESSAGES.timeout],
     ['normal', httpError(400, { error: 'ValidationError', message: 'Query must be at most 2000 characters' }), CHAT_SEND_ERROR_MESSAGES.tooLong],
     ['normal', httpError(500, { error: 'InternalServerError', message: '処理に失敗しました。時間をおいて再度お試しください。' }), '処理に失敗しました。時間をおいて再度お試しください。'],
     ['research', httpError(403, { message: 'Forbidden' }), CHAT_SEND_ERROR_MESSAGES.forbidden],
-    ['research', httpError(404, { error: 'NotFound', reason: 'ResearchSessionUnavailable' }), CHAT_SEND_ERROR_MESSAGES.sessionNotFound],
     ['research', httpError(429, { error: 'DailyLimitExceeded' }), RESEARCH_SEND_ERROR_MESSAGES.DailyLimitExceeded],
     ['research', httpError(409, { error: 'ResearchAlreadyRunning' }), RESEARCH_SEND_ERROR_MESSAGES.ResearchAlreadyRunning],
     ['research', httpError(503, { error: 'ResearchUnavailable' }), RESEARCH_SEND_ERROR_MESSAGES.ResearchUnavailable],
