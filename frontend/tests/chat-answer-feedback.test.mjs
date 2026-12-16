@@ -59,7 +59,7 @@ function compile(expression, context) {
 function feedbackContext({ put }) {
   const original = { id: 'a1', role: 'assistant', content: '回答', feedback: null, feedbackReason: null, feedbackComment: null };
   const other = { id: 'b1', role: 'assistant', content: '別の回答', feedback: null, feedbackReason: null, feedbackComment: null };
-  const state = { messages: [original], busy: {}, pendingId: 'none', pendingComment: 'none', toasts: [], puts: [] };
+  const state = { messages: [original, other], busy: {}, pendingId: 'none', pendingComment: 'none', toasts: [], puts: [] };
   const apply = (value, current) => (typeof value === 'function' ? value(current) : value);
   const context = {
     console: { error() {} },
@@ -123,7 +123,12 @@ test('useAnswerFeedback: 👎A の送信失敗は、後から開いた 👎B の
   rejectA(Object.assign(new Error('failed'), { response: { status: 500 } }));
   await requestA;
 
-  assert.equal(state.pendingId, 'b1');
+  // 理由欄が画面に出る条件は、その回答の評価が 👎 で、かつ開いている ID がその回答であること
+  // （ChatMessageFeedback の feedback === 'bad' && panelOpen。panelOpen は pendingBadMessageId === message.id）
+  const panelShown = (id) => state.messages.find((m) => m.id === id)?.feedback === 'bad' && state.pendingId === id;
+  assert.equal(panelShown('b1'), true);
+  // 戻すのは失敗した A の行だけ
+  assert.equal(state.messages.find((m) => m.id === 'a1').feedback, null);
 });
 
 test('useAnswerFeedback: 送れなかった時は評価の前の行へ戻し、失敗を案内する（401 でもログイン画面へ移らない）', async () => {
