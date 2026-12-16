@@ -173,9 +173,8 @@ Parameters:
     Type: String
     Default: ''
     Description: >-
-      SNS topic for the P1 alarms: Research API 5XX, worker OnFailure events, and worker destination
-      delivery failures. Pass the monitoring stack's export <ProjectName>-<Environment>-AlertTopicArn.
-      Empty = the alarms are created without notifications.
+      SNS topic for the P1 alarm of this API (AGENTS.md "API の追加と監視"). Pass the monitoring stack's
+      export <ProjectName>-<Environment>-AlertTopicArn. Empty = the alarm is created without notifications.
 
 Conditions:
   ResearchEnabled: !And
@@ -806,62 +805,6 @@ Resources:
       Namespace: AWS/ApiGateway
       MetricName: 5XXError
       Dimensions: [{ Name: ApiName, Value: !Sub 'rag-research-api-${StackSuffix}' }]
-      Statistic: Sum
-      Period: 300
-      EvaluationPeriods: 1
-      Threshold: 1
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
-      OKActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
-
-  # P1: async worker failures are sent directly to the OnFailure SQS destination. Alert on new sends,
-  # not queue backlog/redrive; the queue is retained for operational investigation and is not consumed.
-  ResearchWorkerFailureAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Condition: ResearchEnabled
-    Properties:
-      Tags:
-        - Key: gyoumu012Project
-          Value: !Ref CostProjectName
-        - Key: gyoumu012Component
-          Value: monitoring
-        - Key: gyoumu012Usage
-          Value: !Ref CostUsage
-        - Key: Purpose
-          Value: !Ref PurposeTag
-      AlarmName: !Sub ${ProjectName}-${StackSuffix}-P1-research-worker-failures
-      AlarmDescription: !Sub "じっくり調べるワーカーの、非同期の起動が受け付けられた後の失敗（未処理例外・タイムアウトなど）を検知。受付で起動が拒否された時は届かない（P1-research-api-5xx と dispatch_failed） → 最初に見る場所: /aws/lambda/rag-research-worker-${StackSuffix} の research_worker_unhandled と SQS rag-research-failures-${StackSuffix}"
-      Namespace: AWS/SQS
-      MetricName: NumberOfMessagesSent
-      Dimensions: [{ Name: QueueName, Value: !GetAtt ResearchFailureQueue.QueueName }]
-      Statistic: Sum
-      Period: 300
-      EvaluationPeriods: 1
-      Threshold: 1
-      ComparisonOperator: GreaterThanOrEqualToThreshold
-      TreatMissingData: notBreaching
-      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
-      OKActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
-
-  ResearchWorkerDeliveryFailureAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Condition: ResearchEnabled
-    Properties:
-      Tags:
-        - Key: gyoumu012Project
-          Value: !Ref CostProjectName
-        - Key: gyoumu012Component
-          Value: monitoring
-        - Key: gyoumu012Usage
-          Value: !Ref CostUsage
-        - Key: Purpose
-          Value: !Ref PurposeTag
-      AlarmName: !Sub ${ProjectName}-${StackSuffix}-P1-research-worker-delivery-failures
-      AlarmDescription: !Sub "OnFailure先への配信失敗（LambdaのCloudWatch指標 DestinationDeliveryFailures） → 最初に見る場所: SQS rag-research-failures-${StackSuffix} と worker role の sqs:SendMessage 権限"
-      Namespace: AWS/Lambda
-      MetricName: DestinationDeliveryFailures
-      Dimensions: [{ Name: FunctionName, Value: !Ref ResearchWorker }]
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
