@@ -522,10 +522,10 @@ test('遅いトークン取得後の同期送信が 504 になっても、切替
     return { promise, resolve };
   };
   const token = deferred(), postStarted = deferred(), postResult = deferred();
-  const watchWait = deferred(), watchDone = deferred();
+  const watchStarted = deferred(), watchWait = deferred(), watchDone = deferred();
   const tracker = createNewConversationTracker();
   const view = createViewTracker(() => 'request-A');
-  let ids = [], alive = true, streamCalls = 0, listReads = 0;
+  let ids = [], alive = true, streamCalls = 0;
   const displayedLists = [];
   const { context, screen } = room({
     getToken: () => token.promise,
@@ -540,13 +540,22 @@ test('遅いトークン取得後の同期送信が 504 になっても、切替
     view, newConversation: () => tracker, setStreamActive() {}, setRecovering() {},
     ownReloadRef: { current: false }, latestRef: { current: { currentSession: null, ragMode: 'normal',
       handleAuthenticationError: () => false,
-      fetchSessions: async () => { displayedLists.push([...ids]); if (ids.length) alive = false; },
+      fetchSessions: async () => {
+        const appliedIds = [...ids];
+        displayedLists.push(appliedIds);
+        if (appliedIds.length) alive = false;
+        return appliedIds;
+      },
     } },
     aliveRef: { get current() { return alive; } }, watchingRef: { current: new Set() },
     runRef: { current: null }, recoveryRef: { current: null }, abortRef: { current: null },
     NEW_CONVERSATION_WATCH_MAX_ATTEMPTS: 2, NEW_CONVERSATION_WATCH_INTERVAL_MS: 5000, STEP_TIMEOUT_MS: 12000,
-    sleep: (ms) => ms === 5000 ? watchWait.promise : new Promise(() => {}),
-    listSessionIds: async () => { listReads += 1; return [...ids]; },
+    sleep: (ms) => {
+      if (ms !== 5000) return new Promise(() => {});
+      watchStarted.resolve();
+      return watchWait.promise;
+    },
+    listSessionIds: async () => [...ids],
     refreshSessionsWhileWaiting: (options) => {
       const pending = refreshSessionsWhileWaiting(options);
       pending.then(watchDone.resolve);
@@ -578,11 +587,12 @@ test('遅いトークン取得後の同期送信が 504 になっても、切替
   assert.equal(screen.input, '');
   assert.equal(screen.loading, true);
   assert.equal(screen.streamingMessageId, null);
+  await watchStarted.promise; // 初回の一覧更新が終わってから保存される
+  assert.deepEqual(displayedLists, [[]]);
   ids = ['session-A']; // Lambda が 504 の後に保存した
   watchWait.resolve();
   await watchDone.promise;
-  assert.ok(listReads >= 2, '一覧を再確認する');
-  assert.deepEqual(displayedLists.at(-1), ['session-A'], '後から保存された会話を一覧に出す');
+  assert.deepEqual(displayedLists, [[], ['session-A']], '後から保存された会話を一覧に出す');
   assert.equal(screen.error, '');
   assert.equal(screen.loading, true);
 });
