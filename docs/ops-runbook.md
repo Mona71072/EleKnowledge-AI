@@ -80,7 +80,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ## 2. アラーム一覧と最初に見る場所
 
-> 最終検証: 2026-10-05 — 2026-09-30 の AWS 読み取り専用観測記録と develop の監視テンプレートを照合（rag の遅延・ストリーミングの p90 の行だけ 2026-12-03 に監視テンプレートと照合）
+> 最終検証: 2026-10-05 — 2026-09-30 の AWS 読み取り専用観測記録と develop の監視テンプレートを照合（rag の遅延・ストリーミングの p90 の行だけ 2026-12-03 に監視テンプレートと照合。`P1-research-worker-failures` の行の「受付で起動が拒否された時は届かない」だけ 2026-12-16 に `research_api.py` と `research-template.yaml` と照合）
 
 | アラーム名（`EleKnowledge-dev-` 以下） | 意味 | 最初に見る場所 | 典型的な原因と対処 |
 |---|---|---|---|
@@ -100,6 +100,8 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | P2-rag-duration-p90（2026-11-24 に計算の元を、2026-12-03 に鳴る条件を変更。未デプロイ） | 同期の回答の遅い状態が続いている: 5 分ごとの p90 が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上。質問の 1 行（`rag_request` の `latencyMs`。200 と 500 以上）から計算する。1 件の遅い質問では鳴らない | 保存クエリ `rag-request-latency`（アラームと同じ行を遅い順に出す）、Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock / KB の遅延が続いている。実際に 504 になった時は `P1-rag-api-5xx` が鳴る。続くなら代替モデル切替（§7）を検討 |
 | （外した）P1-rag-duration-max → P2-rag-duration-max | 1 回の同期の回答が 25 秒超。2026-12-03 に外した（1 件ごとに鳴り、p90 と 2 本そろって鳴っていた。§1.1） | 当時の遅い行は保存クエリ `rag-slow-requests` | 配備するとアラームは消える。アラームの履歴は、消した後も保持期間の中なら名前を指定して読める（`aws cloudwatch describe-alarm-history --alarm-name EleKnowledge-dev-P1-rag-duration-max`。文書「DescribeAlarmHistory」: 削除したアラームの履歴も保持される）。コンソールのアラーム一覧からは見えなくなる |
 | P2-metrics-aggregator-errors / P2-metrics-schedule-failed | 日次・毎時集計の失敗 | `/aws/lambda/metrics-aggregator-dev` | 管理画面の数字が止まる。翌日 02:00 の再実行で埋まるか、手動再実行（`{"date": "YYYY-MM-DD"}` で invoke） |
+| **P1-research-worker-failures**（未配備・#295） | OnFailure 失敗記録の新規到着（起動が受け付けられた後の未処理例外・タイムアウトなど、5 分に 1 件以上。受付で起動が拒否された時は届かず、`P1-research-api-5xx`） | `AWS/SQS` `NumberOfMessagesSent`（調査失敗キュー） | §5.10。処理済みの失敗や状態回収の通知ではない |
+| **P1-research-worker-delivery-failures**（未配備・#295） | Lambda が失敗記録を SQS へ送れない（5 分に 1 件以上） | `AWS/Lambda` `DestinationDeliveryFailures`（調査ワーカー） | §5.10。失敗記録の配信先・権限を確認 |
 | P2-announcements-publisher-errors | 予約公開の昇格失敗 | `/aws/lambda/announcements-publisher-dev` | 予約した告知が「予約」のまま。read 側は期限到来分を表示するので利用者影響は小さい |
 | P2-chatlogs-read/write-throttle / P2-sessions-write-throttle | DynamoDB スロットル | DynamoDB コンソールのメトリクス | オンデマンドのため通常は起きない。起きたら急激な負荷 |
 | **P1-cognito-email-errors** | Cognito のサインアップ・再送・再設定が上限 / 配信失敗 / スロットルで失敗（CloudTrail 経由） | SNS 本文（API 名・エラーコード・本文） | §5.6 |
@@ -248,6 +250,15 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
   - `mode` の無い行は、どちらにも入らない（`!=` では数えない）。今のサーバーは `rag_request` 行に必ず `normal` か `law` を出す（`law` 以外の値・本文を読めない時は `normal`）。この前提が変わる時はフィルターも見直す
 - モードで分けないもの: `P1-rag-stream-duration-max`（関数の最大時間。制限時間の手前の検知なので法令も含めて見る）・`P1-rag-stream-errors`・`P1-rag-stream-answer-lost`・`P2-rag-stream-first-text-p90`
 - 法令の時間を見る時: 保存クエリ `rag-stream-latency` の `mode = "normal"` を `mode = "law"` に替えて流す
+
+### 5.10 じっくり調査ワーカーの失敗記録（#295、未配備）
+
+> 最終検証: 2026-12-16 — 失敗先に届く失敗と、受付で `Invoke` が拒否された時の検知の書き分けだけを、`research_api.py`（`dispatch_failed`・503）と `research-template.yaml`（`ResearchWorker` の `OnFailure`・`P1-research-api-5xx`）と照合。ほかは 2026-12-13 に設計 `docs/design-2026-09-24-rag-two-modes.md` §4.3 と監視テンプレートのアラーム条件を照合したまま。アラームの配備・発報は未確認。
+
+- `P1-research-worker-failures` は、非同期の起動が受け付けられた後の失敗（未処理例外だけでなく Lambda のタイムアウトなど）の OnFailure 失敗記録の新規到着を `AWS/SQS` `NumberOfMessagesSent` で検知する。受付の Lambda で `Invoke` 自体が拒否された時（`DispatchFailed`・503）は、非同期のイベントが受け付けられていないので失敗先には届かない。既存の `P1-research-api-5xx` と受付のログ `dispatch_failed`（`/aws/lambda/` の調査 API の関数）で見る。`P1-research-worker-delivery-failures` は `AWS/Lambda` `DestinationDeliveryFailures` で SQS への配信失敗を検知する。どちらも 5 分に 1 件以上で発報し、`ResearchEnabled` の場合に限り作成、`AlertTopicArn` 指定時だけ通知する。処理済みの失敗、GET 時の `queued` / `running` 回収、既存の返金条件は変えない。
+- 通知後は `/aws/lambda/rag-research-worker-<環境>` と Lambda の `Errors`・`Duration`・`Throttles`、`REPORT` 行の終了状態を確認する。`research_worker_unhandled` は実行中の未処理例外の記録であり、起動前の失敗やタイムアウトでは出ない場合がある。配信失敗では SQS 宛先と worker role の `sqs:SendMessage` 権限を確認する。SQS の失敗記録本文やイベント内容は取得・開示・コピーしない。
+- SQS は記録専用で、自動消費・再送・再実行をしない。ジョブ状態と返金は既存の受付時・GET 時の条件付き回収で確認し、アラームを理由に手動更新しない。
+- `OK` は、新しい失敗記録が無い場合だけでなく、`TreatMissingData: notBreaching` により評価期間のデータ欠測でも表示される。ジョブの復旧やキューが空であることは示さない。
 
 ## 6. データ保全と保持期間
 
