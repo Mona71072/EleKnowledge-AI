@@ -42,6 +42,7 @@ import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/ty
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
 import { RESEARCH_MODE_SETTING, isResearchAllowedNow, useResearchAllowed } from '@/hooks/useResearchAllowed';
 import { useRagStream, type SessionLoadResult } from '@/hooks/useRagStream';
+import type { SessionListRefreshResult } from '@/lib/rag-stream.mjs';
 import { useProductWish } from '@/hooks/useProductWish';
 
 interface ToastState {
@@ -76,6 +77,8 @@ export default function ChatPage() {
     userMessageId: string;
   } | null>(null);
   const [currentSession, setCurrentSession] = useState<string | null>(null);
+  const sessionListLoadRef = useRef(0);
+  const sessionListModeRef = useRef<ChatMode>('normal');
   // 会話を開く・新規チャットのたびに進める番号。送信の応答を待つ間に切り替えたかを、失敗の時に確かめる（古い送信の質問を別の会話の入力欄へ戻さない）
   const viewEpochRef = useRef(0);
   // admin が失敗一覧から他ユーザーのセッションを開いたとき true（閲覧のみ・送信不可）
@@ -289,6 +292,7 @@ export default function ChatPage() {
   useEffect(() => {
     const initializeChat = async () => {
       const initialMode: ChatMode = resolveInitialChatMode(window.location.search);
+      sessionListModeRef.current = initialMode;
       setRagMode(initialMode);
 
       // 開発モード: 認証をスキップする場合
@@ -333,6 +337,7 @@ export default function ChatPage() {
     if (!userId) return;
     const params = new URLSearchParams(window.location.search);
     const initialMode: ChatMode = resolveInitialChatMode(window.location.search);
+    sessionListModeRef.current = initialMode;
     setRagMode(initialMode);
     const q = params.get('q');
     const sessionId = params.get('session');
@@ -405,7 +410,7 @@ export default function ChatPage() {
   } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
-    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
+    fetchSessions: (mode, shouldApply) => fetchSessions(mode, shouldApply), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
       if (model) {
@@ -455,10 +460,15 @@ export default function ChatPage() {
     setShowScrollButton(false);
   };
 
-  const fetchSessions = async (mode: ChatMode = ragMode) => {
+  const fetchSessions = async (mode: ChatMode = ragMode, shouldApply?: () => boolean): Promise<SessionListRefreshResult> => {
+    if (mode !== sessionListModeRef.current) return 'skipped';
+    const call = (sessionListLoadRef.current += 1);
+    const isLatest = () => call === sessionListLoadRef.current && mode === sessionListModeRef.current;
+    const isCurrent = () => isLatest() && (!shouldApply || shouldApply());
     try {
       setIsLoadingSessions(true);
       const token = await getAuthToken();
+      if (!isCurrent()) return 'skipped';
       
       // userId はサーバー側で ID トークンのクレームから決まるため送らない
       const response = await axios.get(`${CHAT_API_URL}/chat/sessions`, {
@@ -468,10 +478,17 @@ export default function ChatPage() {
           'Content-Type': 'application/json'
         }
       });
-      setSessions(response.data.sessions || []);
+      if (!isCurrent()) return 'skipped';
+      const nextSessions = Array.isArray(response.data?.sessions) ? response.data.sessions : [];
+      setSessions(nextSessions);
       setSessionsLoadFailed(false);
+      setError((current) => current === CHAT_PAGE_MESSAGES.listFailed || current === CHAT_PAGE_MESSAGES.listNetwork ? '' : current);
+      return nextSessions
+        .map((session: Session | null) => session?.sessionId)
+        .filter((sessionId: unknown): sessionId is string => typeof sessionId === 'string');
     } catch (err: any) {
-      if (handleAuthenticationError(err)) return;
+      if (!isCurrent()) return 'skipped';
+      if (handleAuthenticationError(err)) return 'auth';
       // err.config は headers.Authorization（ID トークン）を含むためログに出さない
       console.error('Error fetching sessions:', {
         message: err.message,
@@ -481,8 +498,9 @@ export default function ChatPage() {
       });
       setSessionsLoadFailed(true);
       setError(chatLoadErrorMessage('list', err));
+      return 'failed';
     } finally {
-      setIsLoadingSessions(false);
+      if (isLatest()) setIsLoadingSessions(false);
     }
   };
 

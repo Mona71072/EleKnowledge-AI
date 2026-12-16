@@ -72,7 +72,11 @@ function chatContext(overrides) {
   const context = {
     console: { error() {} }, window: { confirm: () => true },
     getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false,
-    setError: (value) => { if (value) events.errors.push(value); },
+    errorState: '',
+    setError: (value) => {
+      context.errorState = typeof value === 'function' ? value(context.errorState) : value;
+      if (context.errorState) events.errors.push(context.errorState);
+    },
     setToast: (value) => events.toasts.push(value),
     setIsLoadingSessions() {}, setSessionsLoadFailed: (value) => events.loadFailed.push(value),
     setSessions: (value) => events.sessions.push(value),
@@ -85,6 +89,7 @@ function chatContext(overrides) {
     CHAT_PAGE_MESSAGES, chatLoadErrorMessage, viewEpochRef: { current: 0 },
     detachStream() {}, // 届いた順に出す処理の切り離し（#250）
     sessionLoadRef: { current: 0 }, // 会話の読み込みの通し番号（#255）
+    sessionListLoadRef: { current: 0 }, sessionListModeRef: { current: 'normal' },
     ...overrides,
   };
   return { context, events };

@@ -30,7 +30,7 @@ async function settle(rounds = 400) {
  * timingFetch に差し替えて calls.timing に記録する。
  */
 function loadHook({
-  get, reloadResults = ['ok'], currentSession = 'session-A', readRagStream, clientTiming, ragMode = 'normal',
+  get = async () => ({ data: { sessions: [] } }), reloadResults = ['ok'], currentSession = 'session-A', readRagStream, clientTiming, ragMode = 'normal',
   timingFetch = async () => ({ ok: true, status: 200 }), onSleep,
 } = {}) {
   const slots = [];
@@ -44,10 +44,15 @@ function loadHook({
     useRef: (value) => ({ current: value }),
     useEffect: (effect) => { effects.push(effect); effect(); },
   };
-  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], errors: [], timing: [] };
+  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], visibleSessionIds: [], errors: [], timing: [] };
   const axios = {
     __esModule: true,
-    default: { get: async (url, config) => { calls.get.push(url); calls.configs.push(config); return get(url, config); } },
+    default: { get: async (url, config) => {
+      calls.get.push(url); calls.configs.push(config);
+      const response = await get(url, config);
+      if (Array.isArray(response?.data?.sessions)) calls.visibleSessionIds = response.data.sessions.map((session) => session.sessionId);
+      return response;
+    } },
   };
   const slowTimers = [];
   const lib = {
@@ -77,7 +82,12 @@ function loadHook({
     setCurrentSession() {}, setError: (message) => calls.errors.push(message), setLoading() {},
     getAuthToken: async () => 'synthetic-token',
     handleAuthenticationError: (err) => err?.status === 401,
-    fetchSessions: async (mode) => { calls.sessions += 1; calls.sessionModes.push(mode); },
+    fetchSessions: async (mode) => {
+      calls.sessions += 1;
+      calls.sessionModes.push(mode);
+      const response = await axios.default.get('https://chat.invalid/chat/sessions', { params: { mode } });
+      return (response.data?.sessions ?? []).map((session) => session.sessionId).filter((id) => typeof id === 'string');
+    },
     fetchSessionMessages: (sessionId, mode, stillWanted) => {
       hook.detachStream(); // 画面の fetchSessionMessages と同じく、最初の await より前に呼ぶ
       calls.reloads.push(sessionId);
@@ -132,7 +142,8 @@ test('① 会話 A で送った同期の質問が、会話 B へ移った後に 
   assert.equal(hook.recoverTimedOut(504, sentInA), true); // エラーにはしない
   await settle(20);
   assert.equal(messages(), before); // 案内を足さない
-  assert.deepEqual(calls.get, []); // 読み直さない
+  assert.ok(calls.get.every((url) => url.endsWith('/chat/sessions'))); // 一覧は更新しても、回答履歴は読み直さない
+  assert.equal(calls.get.length, 1);
   assert.deepEqual(calls.reloads, []); // A を開き直さない
   assert.equal(calls.sessions, 1); // 会話の一覧だけ読み込み直す
   assert.equal(recovering.history.includes(true), false);
@@ -258,7 +269,7 @@ test('法令モード: 新しい会話で受付まで届いて途切れたら、
   assert.equal(await hook.runStream({ clientRequestId: id, mode: 'law' }, 'synthetic-token', 'u1'), 'handled');
   assert.ok(calls.sessionModes.length >= 1);
   assert.deepEqual(calls.sessionModes, calls.sessionModes.map(() => 'law'));
-  assert.ok(calls.get.every((url) => url.includes('/chat/sessions/session-new/messages')));
+  assert.ok(calls.get.filter((url) => url.includes('/messages')).every((url) => url.includes('/chat/sessions/session-new/messages')));
   assert.deepEqual(calls.configs.map((config) => config.params.mode), calls.configs.map(() => 'law'));
   assert.deepEqual(calls.reloads, ['session-new']); // 画面に出すための読み込み直しも、受付で分かった会話
   assert.deepEqual(calls.reloadModes, ['law']);
@@ -338,7 +349,7 @@ test('期限の直前に始めた確認が、期限の後に新しい会話を�
   hook.issueRequestId();
   hook.detachStream();
   await settle();
-  assert.deepEqual(starts, [0, 59_000, 118_000]); // 121 秒の後は、次の確認を始めない
+  assert.deepEqual(starts, [0, 59_000, 118_000, 121_000]); // 121 秒に返った ID 確認の一覧反映は行う。次のID確認は始めない
   assert.equal(calls.sessions, 2); // すぐの 1 回と、期限をまたいで返った会話の分
 });
 
@@ -595,7 +606,9 @@ test('続き 2: 履歴の GET が応答もエラーも返さなくても、時�
   assert.deepEqual(notices(), [TIMED_OUT_GAVE_UP]);
   assert.equal(recovering.value, false);
   // hook が自分で出す GET には上限を付ける
-  assert.ok(calls.configs.every((config) => config.timeout === 10000));
+  const boundedListReads = calls.configs.filter((config) => config.timeout !== undefined);
+  assert.ok(boundedListReads.length > 0);
+  assert.ok(boundedListReads.every((config) => config.timeout === 10000));
 });
 
 test('続き 2: 画面に出すための読み込み直しが返らなくても、時間切れで次の回へ進む', async () => {
@@ -631,7 +644,9 @@ test('続き 3: 新しい会話の 504 の後、別のタブの会話 B が先�
   await settle();
   assert.equal(calls.sessions, 3); // すぐの 1 回・B が出た時・A が出た時
   assert.equal(listReads, 24);
-  assert.ok(calls.configs.every((config) => config.timeout === 10000));
+  const boundedListReads = calls.configs.filter((config) => config.timeout !== undefined);
+  assert.ok(boundedListReads.length > 0);
+  assert.ok(boundedListReads.every((config) => config.timeout === 10000));
 });
 
 test('続き 4: 画面に出すための GET が認証切れなら、読み直しはその場で終わり、もう取りに行かない', async () => {

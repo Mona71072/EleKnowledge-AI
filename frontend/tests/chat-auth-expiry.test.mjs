@@ -47,7 +47,11 @@ function setup() {
     researchPollerRef: { current: { stopAll: () => { events.stopped += 1; } } },
     pendingResearchRequestRef: { current: null },
     searchWait: { text: '', recordAnswer() {} },
-    setError: (error) => events.errors.push(error),
+    errorState: '',
+    setError: (value) => {
+      context.errorState = typeof value === 'function' ? value(context.errorState) : value;
+      events.errors.push(context.errorState);
+    },
     setLoading() {}, setIsLoadingSessions() {}, setResearchJob() {}, setResearchRateLimited() {},
     setMessages() {}, setInput() {}, textareaRef: { current: null },
     ragMode: 'normal', answerMode: 'research', researchModeAvailable: true,
@@ -68,6 +72,7 @@ function setup() {
     recovering: false,
     // fetchSessionMessages の呼び出しの通し番号（最後に呼ばれたものだけを画面に出す）
     sessionLoadRef: { current: 0 },
+    sessionListLoadRef: { current: 0 }, sessionListModeRef: { current: 'normal' },
   };
   // 送信ごとの ID は useRagStream の issueRequestId が作る（送信の時点の画面と対で覚える。#255 レビュー ①）
   context.issueRequestId = () => context.crypto.randomUUID();
@@ -122,7 +127,7 @@ for (const name of ['handleSendMessage', 'fetchSessions', 'fetchSessionMessages'
         post: async () => { events.requests += 1; throw unauthorized; },
       };
       if (missingToken) context.fetchAuthSession = async () => ({});
-      await compile(findVariable(name), context)('synthetic-session');
+      await compile(findVariable(name), context)(name === 'fetchSessions' ? undefined : 'synthetic-session');
       assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
       assert.equal(events.requests, missingToken ? 0 : 1);
     }
