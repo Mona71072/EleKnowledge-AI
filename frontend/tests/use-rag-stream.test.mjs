@@ -658,6 +658,7 @@ test('別モードへ移った後の見張りの 401 はログイン処理を起
 test('別モードへ移った後にトークン取得が401なら、見張りを終了し印は残す', async (t) => {
   const stored = fakeSessionStorage(t);
   const loaded = loadHook({ currentSession: null });
+  const before = Date.now();
   let tokenCalls = 0;
   loaded.options.getAuthToken = async () => {
     tokenCalls += 1;
@@ -674,6 +675,9 @@ test('別モードへ移った後にトークン取得が401なら、見張り�
   assert.equal(loaded.calls.authChecks.length, 0); // 見えないモードの401でログインへ移さない
   assert.deepEqual(loaded.calls.errors, []); // 切替先へエラーを出さない
   assert.equal(stored.size, 1); // A が見つかるか期限が来るまで送信印を保つ
+  // 残っているのが B の送信の印だけでなく、手放した A の期限（until = A の送信から 120 秒後）であることも見る
+  const normalMark = JSON.parse([...stored.values()][0]).find((mark) => mark.scope === 'normal');
+  assert.ok(normalMark.until >= before + 120000 && normalMark.until <= Date.now() + 120000, JSON.stringify(normalMark));
   loaded.unmount();
 });
 
