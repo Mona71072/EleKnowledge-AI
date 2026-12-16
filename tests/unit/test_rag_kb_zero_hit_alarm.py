@@ -82,13 +82,7 @@ def test_zero_hit_metric_filter_counts_all_modes_not_found_on_rag_log_group():
     res = _monitoring()["Resources"]["KbZeroHitFilter"]
     assert res["Type"] == "AWS::Logs::MetricFilter"
     props = res["Properties"]
-    assert props["LogGroupName"] == {
-        "Fn::If": [
-            "HasRagFunctionName",
-            {"Fn::Sub": "/aws/lambda/${RagFunctionName}"},
-            {"Fn::Sub": "/aws/lambda/rag-${Environment}"},
-        ]
-    }
+    assert props["LogGroupName"] == {"Fn::Sub": "/aws/lambda/${RagFunctionName}"}
     # 全モードを数える（mode で絞らない）
     assert props["FilterPattern"] == '{ $.event = "rag_request" && $.responseType = "not_found" }'
     metric = props["MetricTransformations"][0]

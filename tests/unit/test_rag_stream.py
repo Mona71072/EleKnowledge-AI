@@ -991,11 +991,7 @@ def test_monitoring_sync_only_detections_also_cover_the_stream_function():
         sync, stream = resources[sync_name]['Properties'], resources[stream_name]['Properties']
         assert 'Condition' not in resources[sync_name]
         assert resources[stream_name]['Condition'] == 'HasRagStream'
-        assert sync['LogGroupName'] == [
-            'HasRagFunctionName',
-            '/aws/lambda/${RagFunctionName}',
-            '/aws/lambda/rag-${Environment}',
-        ]
+        assert sync['LogGroupName'] == '/aws/lambda/${RagFunctionName}'
         assert stream['LogGroupName'] == '/aws/lambda/${RagStreamFunctionName}'
         # 条件と、数字の行き先（名前空間・名前・値・既定値）は同期と同じ
         assert stream['FilterPattern'] == sync['FilterPattern']
@@ -1011,16 +1007,9 @@ def test_monitoring_sync_only_detections_also_cover_the_stream_function():
     # エラー行の保存クエリも、ストリームの関数がある環境では両方のロググループを読む
     # （このテストの読み込みでは、!If は中身の一覧だけになる: 条件・真の時・偽の時）
     groups = resources['QueryRagErrors']['Properties']['LogGroupNames']
-    rag_log_group = [
-        'HasRagFunctionName',
-        '/aws/lambda/${RagFunctionName}',
-        '/aws/lambda/rag-${Environment}',
-    ]
-    assert groups == [
-        'HasRagStream',
-        [rag_log_group, '/aws/lambda/${RagStreamFunctionName}'],
-        [rag_log_group],
-    ]
+    assert groups == ['HasRagStream',
+                      ['/aws/lambda/${RagFunctionName}', '/aws/lambda/${RagStreamFunctionName}'],
+                      ['/aws/lambda/${RagFunctionName}']]
     # どちらの関数の行かが分かるよう、ロググループの列を出す
     first_line = resources['QueryRagErrors']['Properties']['QueryString'].splitlines()[0]
     assert first_line.startswith('fields ')

@@ -28,11 +28,7 @@ def _sub(value):
 
 def test_latency_metric_reads_answered_and_failed_requests_from_the_rag_log(resources):
     props = resources["RagRequestLatencyFilter"]["Properties"]
-    assert props["LogGroupName"] == [
-            "HasRagFunctionName",
-            "/aws/lambda/${RagFunctionName}",
-            "/aws/lambda/rag-${Environment}",
-        ]
+    assert _sub(props["LogGroupName"]) == "/aws/lambda/${RagFunctionName}"
     # 入力の誤りなどの 4xx は速いので入れない。回答した 200 と、失敗した 500 以上だけ
     assert props["FilterPattern"] == (
         '{ $.event = "rag_request" && $.route = "/rag/query" '
@@ -107,7 +103,7 @@ def test_the_saved_query_shows_the_same_rows_the_alarms_count(resources):
     """アラームの説明が案内する保存クエリは、フィルターと同じ条件の行を出す。"""
     query = resources["QueryRagRequestLatency"]["Properties"]
     assert _sub(query["Name"]) == "${ProjectName}/${Environment}/rag-request-latency"
-    assert query["LogGroupNames"] == [resources["RagRequestLatencyFilter"]["Properties"]["LogGroupName"]]
+    assert [_sub(name) for name in query["LogGroupNames"]] == ["/aws/lambda/${RagFunctionName}"]
     text = query["QueryString"]
     for condition in ('event = "rag_request"', 'route = "/rag/query"', "statusCode = 200", "statusCode >= 500",
                       "latencyMs >= 0"):
