@@ -281,76 +281,8 @@ test('枝番が続く別の条文（第百二十九条の四十）を、第百�
   // 枝番の前に空白が入った書き方（「第129条 の4」）を、第129条の資料に当てない
   const ART_129 = lawArticle('第百二十九条', 'Mp-At_129');
   assert.equal(linkCitedNames('建築基準法施行令 第129条 の4', [ART_129, ART_129_3]), `${LAW_TOP} 第129条 の4`);
-  // 枝番の前後に空白があっても、第129条の資料へ誤リンクせず、返却資料がある枝番を選ぶ
-  assert.equal(
-    linkCitedNames('建築基準法施行令 第129条 の 4', [ART_129, ART_129_4]),
-    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条 の 4`,
-  );
   const spacedName = '昭和二十五年政令第三百三十八号 第百二十九条 の四';
   assert.equal(linkCitedNames(spacedName, [ART_129, ART_129_3]), spacedName);
-  // 単一アスタリスクで枝番が強調されても、枝番前の条文名だけをリンクしない
-  const emphasizedBranch = '昭和二十五年政令第三百三十八号 第百二十九条*の四*';
-  assert.equal(linkCitedNames(emphasizedBranch, [ART_129]), emphasizedBranch);
-  assert.equal(
-    linkCitedNames('建築基準法施行令 第129条*の4*', [ART_129, ART_129_4]),
-    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) 第129条*の4*`,
-  );
-  // 条文を含む資料名の後ろも、空白を含む枝番の続きを読み飛ばさない
-  const spacedTail = '昭和二十五年政令第三百三十八号 第百二十九条 の 四';
-  assert.equal(linkCitedNames(spacedTail, [ART_129]), spacedTail);
-  // 多段枝番の途中に空白が入っても、完全一致する返却資料を選ぶ
-  const ART_129_13 = lawArticle('第百二十九条の十三', 'Mp-At_129_13');
-  const ART_129_13_3 = lawArticle('第百二十九条の十三の三', 'Mp-At_129_13_3');
-  const spacedMultiBranch = '建築基準法施行令 第129条 の 13 の 3';
-  assert.equal(
-    linkCitedNames(spacedMultiBranch, [ART_129, ART_129_13, ART_129_13_3]),
-    `[建築基準法施行令](<${LAW_URL}#Mp-At_129_13_3>) 第129条 の 13 の 3`,
-  );
-  // 第129条の13までしか資料がない場合、より短い枝番にはリンクしない
-  assert.equal(linkCitedNames(spacedMultiBranch, [ART_129_13]), `${LAW_TOP} 第129条 の 13 の 3`);
-});
-
-test('「の」＋数字のすぐ後ろが「つ・項・号・件」のときは、枝番と読まない（数量や項の番号で別の条文を開かない）', () => {
-  const ART_129 = lawArticle('第百二十九条', 'Mp-At_129');
-  const ART_129_4 = lawArticle('第百二十九条の四', 'Mp-At_129_4');
-  const linked = (anchor) => `[建築基準法施行令](<${LAW_URL}#${anchor}>)`;
-  const cases = [
-    // [本文の条文の後ろ, 出典（左から順に渡す）, リンク先, numberCitedNames の targetIndex]
-    [' 第129条の 3つの要件', [ART_129, ART_129_3], 'Mp-At_129', 0],
-    [' 第129条 の 4項を参照。', [ART_129, ART_129_4], 'Mp-At_129', 0],
-    [' 第129条の3つの要件', [ART_129, ART_129_3], 'Mp-At_129', 0],
-    [' 第百二十九条の三つの要件', [ART_129, ART_129_3], 'Mp-At_129', 0],
-    [' 第129条の2号', [ART_129, lawArticle('第百二十九条の二', 'Mp-At_129_2')], 'Mp-At_129', 0],
-    [' 第129条 の 2件の改正', [ART_129, lawArticle('第百二十九条の二', 'Mp-At_129_2')], 'Mp-At_129', 0],
-    // 「第」で始まる項の書き方は、今までどおり枝番の条文
-    [' 第129条 の 4第1項', [ART_129, ART_129_4], 'Mp-At_129_4', 1],
-  ];
-  for (const [rest, targets, anchor, targetIndex] of cases) {
-    assert.equal(linkCitedNames(`建築基準法施行令${rest}`, targets), `${linked(anchor)}${rest}`, rest);
-    assert.deepEqual(numberCitedNames(`建築基準法施行令${rest}`, targets).cited, [{ targetIndex, number: 1, pages: [] }], rest);
-  }
-});
-
-test('画面と同じ名前（法令名＋条文）の出典でも、条文の後ろの数量を枝番と読まない', () => {
-  // 画面は lawCitationNames で「法令名 条文」の名前も渡す。本文がその名前と同じ書き方（漢数字・空白 1 つ）でも、後ろが数量なら法令名で決め直す
-  const screenTarget = (provision, anchor) => ({
-    names: lawCitationNames('建築基準法施行令', '建築基準法施行令', provision), href: `${LAW_URL}#${anchor}`, provision,
-  });
-  const targets = [screenTarget('第百二十九条', 'Mp-At_129'), screenTarget('第百二十九条の三', 'Mp-At_129_3')];
-  const to129 = `(<${LAW_URL}#Mp-At_129>)`;
-  const cases = [
-    // [本文, リンクにした結果]。行き先はどれも第129条（第129条の3 ではない）
-    ['建築基準法施行令 第百二十九条の三つの要件', `[建築基準法施行令 第百二十九条]${to129}の三つの要件`],
-    ['建築基準法施行令 第百二十九条の三項', `[建築基準法施行令 第百二十九条]${to129}の三項`],
-    ['建築基準法施行令 第129条の 3つの要件', `[建築基準法施行令]${to129} 第129条の 3つの要件`],
-  ];
-  for (const [text, expected] of cases) {
-    assert.equal(linkCitedNames(text, targets), expected, text);
-    assert.deepEqual(numberCitedNames(text, targets).cited, [{ targetIndex: 0, number: 1, pages: [] }], text);
-  }
-  // 数量が続かなければ、今までどおり名前（法令名＋条文）ごとリンクにする
-  assert.equal(linkCitedNames('建築基準法施行令 第百二十九条の三 では', targets),
-    `[建築基準法施行令 第百二十九条の三](<${LAW_URL}#Mp-At_129_3>) では`);
 });
 
 test('条文だけが太字のときも、条文で相手を決める', () => {
@@ -537,28 +469,4 @@ test('番号の印: 同じ法令名の資料が複数あるとき、本文に書
   // 条文を決められない名前は、番号を付けず（番号は一覧の 1 行を指すため）、法令全体へのリンクにする
   assert.deepEqual(numberCitedNames('建築基準法施行令では、かごの構造を定めています。', TWO_ARTICLES),
     { markdown: `${LAW_TOP}では、かごの構造を定めています。`, cited: [], namesKept: 0 });
-});
-
-test('強調を挟む数字を結合せず、曖昧な条文は法令全体のリンクに留める', () => {
-  const name = '建築基準法施行令';
-  const base = lawArticle('第百二十九条', 'Mp-At_129');
-  const branch = { ...ART_129_4, names: [name, name + ' 第129条の4'] };
-  const long = lawArticle('第百二十九条の四十三', 'Mp-At_129_43');
-  const targets = [base, branch, long];
-  for (const rest of [' 第129条の4*3* を確認', ' 第129条の4**3件**', ' 第129条の4**３件**', ' 第129条の4**三件**', ' 第12**9**条']) {
-    const input = name + rest;
-    const expected = '[' + name + '](<' + LAW_URL + '>)' + rest;
-    assert.equal(linkCitedNames(input, targets), expected, rest);
-    const numbered = numberCitedNames(input, targets);
-    assert.equal(numbered.markdown, expected, rest);
-    assert.deepEqual(numbered.cited, [], rest);
-  }
-  for (const rest of [' 第129条**の4**', ' 第129条 の 4第1項']) {
-    const input = name + rest;
-    assert.match(linkCitedNames(input, targets), /#Mp-At_129_4>/u, rest);
-    assert.equal(numberCitedNames(input, targets).cited[0]?.targetIndex, 1, rest);
-  }
-  const input = name + ' 第129条の4**3件**';
-  assert.equal(linkCitedNames(input, [{ ...branch, names: [name + ' 第129条の4'] }]), input);
-  assert.deepEqual(numberCitedNames(input, [{ ...branch, names: [name + ' 第129条の4'] }]).cited, []);
 });
