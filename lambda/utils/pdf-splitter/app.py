@@ -180,7 +180,7 @@ def lambda_handler(event, context):
             
             # If file is under limit, no action needed
             if file_size <= MAX_FILE_SIZE_BYTES:
-                print("File size OK, no splitting needed")
+                print(f"File size OK, no splitting needed")
                 continue
             
             # File exceeds limit - split it

@@ -181,6 +181,6 @@ if __name__ == '__main__':
     for func_name, dir_name in FUNCTIONS:
         print(f'\n[{func_name}]')
         deploy(func_name, dir_name)
-    print('\n[troubleshooting-authorizer]')
+    print(f'\n[troubleshooting-authorizer]')
     deploy_authorizer()
     print('\n=== 完了 ===')

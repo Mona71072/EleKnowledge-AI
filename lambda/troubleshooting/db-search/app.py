@@ -2,9 +2,10 @@
 トラブルシューティング エージェント Action 1: DB Search Lambda
 DynamoDB から現場情報と設置機器情報を取得
 """
+import json
 import logging
 import os
-from typing import Dict, Any
+from typing import Dict, Any, List
 import boto3
 
 # ロギング設定
