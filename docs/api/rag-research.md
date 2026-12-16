@@ -101,6 +101,19 @@ related-code:
 
 回数、同時実行ロック、起動回数、冪等キー、job行はDynamoDB `TransactWriteItems` で原子的に確保する。上限は成功10回/日、起動20回/日、同時実行1件。起動失敗・workerタイムアウトは予約日の成功回数を1回だけ返す。
 
+### POST の会話利用不可応答
+
+> 最終検証: 2026-12-16 — POST の会話利用不可の固定理由を `research_api.py` と単体テストで確認。所有者の確認とモードの照合で、削除済み・期限切れの行の扱いが違う点は `app.py` の `owns_session`・`get_session_rag_mode` を読んで確認。共有 dev では未確認
+
+管理者が有効な環境で POST に既存の `sessionId` を指定し、その会話を利用できない場合は、
+404 `NotFound` に固定の `reason: "ResearchSessionUnavailable"` を付ける。不存在・他人の会話・
+照合の途中で行が無くなった会話は同じ応答とし、存在や所有者を区別しない。機能off・dev以外の404、
+再送した聞き返しやジョブ取得の404には、この理由を付けない。
+
+所有者の確認（`owns_session`）は削除済み・期限切れの行を除くが、その後のモードの照合
+（`get_session_rag_mode`）は除かない。所有者の確認の直後に会話が論理削除・期限切れになった時は、
+残った行からモードを読むので、404 にならず受付が続く（以前からの動き。この応答の追加では変えていない）。
+
 ## GET /rag/research/{jobId}
 
 > 最終検証: 2026-12-06 — 完了時の `message` の扱い（削除済み・期限切れの回答を含めない）を、#251 の `e037da57` の `research_api.py`（`_job_response`・`_is_live_message`）と照合。それ以外は 2026-12-03 のまま: #253 の指摘で、例の `pollAfterMs` と決まり方を `85fd16bc` と照合（行番号は `85fd16bc` のもの）。`research_api.py` の `_job_response`（209〜214 行）、`research_worker.py` の `_set_progress`（616〜623 行）と各段階の呼び出し（searching 1088 行、checking 1341 行）。共有 dev への配備は前で、実環境では未確認
