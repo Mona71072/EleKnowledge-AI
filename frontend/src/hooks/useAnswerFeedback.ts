@@ -132,7 +132,7 @@ export function useAnswerFeedback({
         setMessages((prev) => prev.map((m) => (m.id === messageId ? previous : m)));
       }
       if (feedback === 'bad' && !reason && !trimmedComment) {
-        setPendingBadMessageId((pendingId) => (pendingId === messageId ? null : pendingId));
+        setPendingBadMessageId(null);
       }
       setToast({ message: '評価の送信に失敗しました。もう一度お試しください。', variant: 'error' });
     } finally {
