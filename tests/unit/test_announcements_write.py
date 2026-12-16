@@ -136,6 +136,42 @@ def test_update_invalid_timestamp_returns_actionable_message_without_input(table
     assert table.items["anc_1"] == item
 
 
+OUT_OF_RANGE_TIMESTAMPS = ["0001-01-01T00:00:00+10:00", "9999-12-31T23:59:59-10:00"]
+
+
+@pytest.mark.parametrize("raw", OUT_OF_RANGE_TIMESTAMPS)
+@pytest.mark.parametrize("field", ["publishAt", "startAt", "endAt"])
+def test_create_out_of_range_year_returns_actionable_message_without_input(table, field, raw):
+    # UTC へ直すと年の範囲を外れる値（OverflowError）も、500 ではなく同じ 400 にする
+    payload = {"type": "notice", "severity": "info", "status": "draft", "title": "t", field: raw}
+    resp = write.create(payload, actor="u")
+    assert resp["statusCode"] == 400
+    assert _body(resp) == {
+        "error": "ValidationError",
+        "message": "日時の形式が正しくありません。公開・開始・終了日時を確認してください。",
+    }
+    assert raw not in resp["body"]
+    assert not table.items
+
+
+@pytest.mark.parametrize("raw", OUT_OF_RANGE_TIMESTAMPS)
+@pytest.mark.parametrize("field", ["publishAt", "startAt", "endAt"])
+def test_update_out_of_range_year_returns_actionable_message_without_input(table, field, raw):
+    item = {
+        "announcementId": "anc_1", "type": "notice", "title": "t", "severity": "info",
+        "status": "draft", "publishAt": "2026-01-01T00:00:00.000Z",
+    }
+    table.put_item(item)
+    resp = write.update("anc_1", {field: raw}, actor="u")
+    assert resp["statusCode"] == 400
+    assert _body(resp) == {
+        "error": "ValidationError",
+        "message": "日時の形式が正しくありません。公開・開始・終了日時を確認してください。",
+    }
+    assert raw not in resp["body"]
+    assert table.items["anc_1"] == item
+
+
 @pytest.mark.parametrize("payload", [
     {"type": "notice", "status": "scheduled", "publishAt": "bad"},
     {"type": "maintenance", "status": "draft", "startAt": "bad", "endAt": "2026-01-01T00:00:00Z"},
@@ -444,6 +480,18 @@ def test_active_list_treats_legacy_timestamp_formats_by_value(monkeypatch):
     monkeypatch.setattr(write, "table", fake)
     ids = [it["announcementId"] for it in _body(write.list_active(NOW))["announcements"]]
     assert ids == ["legacy_ok"]
+
+
+def test_active_list_treats_out_of_range_saved_timestamps_like_broken_ones(monkeypatch):
+    # 保存済みの値が UTC へ直すと年の範囲を外れても（OverflowError）、一覧全体を 500 にしない
+    rows = [
+        _active_row("ok_end_overflow", "published", "2026-05-01T00:00:00.000Z", end_at="9999-12-31T23:59:59-10:00"),
+        _active_row("ng_publish_overflow", "published", "0001-01-01T00:00:00+10:00"),
+    ]
+    fake = GsiTable(rows)
+    monkeypatch.setattr(write, "table", fake)
+    ids = [it["announcementId"] for it in _body(write.list_active(NOW))["announcements"]]
+    assert ids == ["ok_end_overflow"]  # 壊れた endAt は終了扱いにせず、壊れた publishAt は開始扱いにしない
 
 
 def test_active_list_is_query_only_and_routed_by_handler(monkeypatch):

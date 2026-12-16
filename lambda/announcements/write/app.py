@@ -76,7 +76,8 @@ def _norm_ts(value) -> Optional[str]:
         return None
     try:
         return normalize_utc_iso(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: 1 年・9999 年に時差の付いた値は、UTC へ直すと年の範囲を外れる
         raise ValueError(INVALID_TIMESTAMP_MESSAGE) from None
 
 
@@ -398,7 +399,7 @@ def list_all(query: Optional[dict] = None) -> dict:
 def _is_ended(item: dict, now_iso: str) -> bool:
     try:
         end = normalize_utc_iso(item.get('endAt'))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False  # 壊れた endAt は終了扱いにしない（画面で見えるように残す）
     return end is not None and end < now_iso
 
@@ -406,7 +407,7 @@ def _is_ended(item: dict, now_iso: str) -> bool:
 def _is_started(item: dict, now_iso: str) -> bool:
     try:
         pub = normalize_utc_iso(item.get('publishAt'))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     return pub is not None and pub <= now_iso
 
