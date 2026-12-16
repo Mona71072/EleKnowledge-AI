@@ -749,6 +749,30 @@ def test_claim_transaction_conflict_still_queued_after_retries_is_raised(monkeyp
     assert "research_job_not_claimed" not in output
 
 
+def test_claim_retry_does_not_start_a_job_whose_dispatch_deadline_passed_while_waiting(monkeypatch, capsys):
+    """やり直しを待つ間に起動の期限を過ぎたら、古い時刻のまま claim せず、期限切れ（失敗と返金）にする。"""
+    from datetime import datetime, timezone
+
+    conflict = _worker_client_error("TransactionCanceledException", [
+        {"Code": "TransactionConflict"}, {"Code": "None"},
+    ])
+    job_id, client, claims = _claim_conflict_handler(monkeypatch, [conflict], "queued")
+    # 受け付けた時は期限（2100-01-01）の前、待った後は期限の後
+    times = iter([datetime(2099, 12, 31, 23, 59, 59, tzinfo=timezone.utc)])
+    after_deadline = datetime(2100, 1, 1, 0, 0, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(research_worker, "_now", lambda: next(times, after_deadline))
+    failures = []
+    monkeypatch.setattr(research_worker.job_store, "fail_queued_research_job",
+                        lambda _client, **failure: failures.append(failure))
+
+    assert research_worker.lambda_handler({"jobId": job_id}, SimpleNamespace()) is None
+    assert len(claims) == 1  # 期限を過ぎた後は claim をやり直さない
+    assert [failure["error_code"] for failure in failures] == ["DispatchTimeout"]
+    output = capsys.readouterr().out
+    assert '"event":"research_job_not_claimed"' in output
+    assert "research_worker_unhandled" not in output
+
+
 def test_claim_cancelled_by_throttling_is_raised_without_rereading(monkeypatch, capsys):
     """スロットリングを含む取り消しは、今までどおり読み直さずに関数エラーにする。"""
     throttled = _worker_client_error("TransactionCanceledException", [

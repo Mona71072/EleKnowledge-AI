@@ -1494,6 +1494,10 @@ def _claim_job(client, table_name, job, lease_token, now):
             if attempt == CLAIM_CONFLICT_RETRIES:
                 raise
             time.sleep(CLAIM_CONFLICT_WAIT_SECONDS * (attempt + 1) * random.uniform(1.0, 2.0))
+            if int(job.get("dispatchDeadline", 0)) < int(_now().timestamp()):
+                # 待つ間に起動の期限を過ぎた。古い時刻のまま claim して開始せず、期限切れの扱い（失敗と返金）にする
+                _fail_queued(client, table_name, job, "DispatchTimeout")
+                return False
 
 
 def _fail_queued(client, table_name, job, error_code):
