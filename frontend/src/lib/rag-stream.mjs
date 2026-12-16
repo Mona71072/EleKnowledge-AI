@@ -72,6 +72,14 @@ const STREAM_SEARCH_SLOW_NOTE = 'しばらく使われていなかったとき�
  */
 const STREAM_SEARCH_SLOW_NOTE_LAW = '検索に時間がかかっています';
 
+/**
+ * 検索が長いときに、上の一文の後ろへ足す一文（通常・法令で同じ）。待つ間にほかのことをしてよいと伝える。
+ * 言うのは「このタブを開いたまま、ほかのタブで作業する」場合だけ（ストリームはそのまま続き、戻れば回答が出ている）。
+ * アプリの中の別の会話・画面へ移る場合は言わない。サーバーは走り切って回答を保存するが（設計 5 章）、
+ * 新しい会話の最初の質問だと、読み込み直すまで会話の一覧に出ない。
+ */
+const STREAM_SEARCH_CONTINUES_NOTE = 'このタブを開いたままなら、ほかのタブで作業していても検索は続きます';
+
 /** 送った直後の状態。 */
 export function initialStreamState() {
   return {
@@ -305,57 +313,82 @@ export async function recoverSavedAnswer({
 /**
  * 新しい会話の回答が画面に届かなかったとき、会話の一覧を一定の間確かめ直す（#255 レビュー ④）。
  *
- * 新しい会話の ID は画面に無いので、どの会話かは当てにいかない。確認のたびに、それまでに見た一覧に無かった
- * 会話が出たら画面の一覧を新しくし、見た会話に加えて、期限まで確認を続ける（別のタブで作った会話が先に出ても、
+ * 新しい会話の ID は画面に無いので、どの会話かは当てにいかない。確認のたびに、画面へ反映していない
+ * 会話が出たら画面の一覧を新しくし、実際に画面へ反映した ID を記録して、期限まで確認を続ける（別のタブで作った会話が先に出ても、
  * 今回の会話が後から出たときに拾うため）。途中の確認は listSessionIds で一覧の ID だけを見る
  * （毎回画面の一覧を読み込み直すと「読み込み中」がちらつくため）。
+ * refresh は画面に反映した ID の配列を返す。'failed' / 'skipped'・例外・時間切れは次の回で再試行し、'auth' は終了する。
  *
  * shouldContinue（省ける）は、次の確認を始めてよいか。false なら、次の確認を始めずに finished で終える。
  * 始めた確認の結果は、その間に false になっても反映する（期限の直前に始めた確認が、期限の後に返った時に捨てないため）。
  *
  * @param {{ attempts: number, wait: () => Promise<unknown>, isCurrent: () => boolean,
- *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<unknown>,
+ *           listSessionIds: () => Promise<unknown[]>, refresh: () => Promise<readonly string[] | 'failed' | 'auth' | 'skipped'>,
  *           isAuthError: (err: unknown) => boolean, stepDeadline?: () => Promise<unknown>,
  *           shouldContinue?: () => boolean }} options
  * @returns {Promise<{ outcome: 'finished' | 'left' | 'auth', refreshes: number }>}
  *   finished は期限まで確かめ終えた、left は画面が別の会話へ移った、auth は認証切れ。
- *   refreshes は画面の一覧を新しくした回数（すぐの 1 回を含む）
+ *   refreshes は画面の一覧を更新しようとした回数（すぐの 1 回を含む）
  */
 export async function refreshSessionsWhileWaiting({
   attempts, wait, isCurrent, listSessionIds, refresh, isAuthError, stepDeadline, shouldContinue,
 }) {
-  let seen = null;
+  // seen は画面へ実際に反映した ID だけにする。部分更新・失敗した ID は次の回でも拾う。
+  const seen = new Set();
+  let refreshNeeded = false;
   let refreshes = 0;
   const readIds = async () => {
     const ids = await raceStep(listSessionIds(), stepDeadline);
     if (ids === STEP_TIMED_OUT) throw new Error('session list timed out');
-    return Array.isArray(ids) ? ids : [];
+    return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : [];
   };
   const refreshList = async () => {
     refreshes += 1;
-    await raceStep(refresh(), stepDeadline);
+    try {
+      const result = await raceStep(refresh(), stepDeadline);
+      if (result === STEP_TIMED_OUT || result === 'failed' || result === 'skipped') return 'retry';
+      if (result === 'auth') return 'auth';
+      if (!Array.isArray(result)) return 'retry';
+      for (const id of result) {
+        if (typeof id !== 'string') continue;
+        seen.add(id);
+      }
+      return 'refreshed';
+    } catch (err) {
+      if (isAuthError(err)) return 'auth';
+      return 'retry';
+    }
   };
-  try {
-    seen = new Set(await readIds());
-  } catch (err) {
-    if (isAuthError(err)) return { outcome: 'auth', refreshes };
-  }
-  await refreshList(); // すぐ 1 回は画面の一覧を新しくする（それまでに保存されていれば、ここで出る）
+
+  // 初回refresh自体が一覧取得と認証切れ確認を兼ねる。送信ごとの余分なID取得は行わない。
+  if (!isCurrent()) return { outcome: 'left', refreshes };
+  const firstRefresh = await refreshList(); // すぐ 1 回は画面の一覧を新しくする
+  if (firstRefresh === 'auth') return { outcome: 'auth', refreshes };
+  refreshNeeded = firstRefresh === 'retry';
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     await wait();
     if (!isCurrent()) return { outcome: 'left', refreshes };
     if (shouldContinue && !shouldContinue()) return { outcome: 'finished', refreshes };
+    let ids;
     try {
-      const ids = await readIds();
-      if (!isCurrent()) return { outcome: 'left', refreshes };
-      if (seen === null) {
-        seen = new Set(ids); // 最初の確認が失敗していたときは、ここから数える
-      } else if (ids.some((id) => !seen.has(id))) {
-        for (const id of ids) seen.add(id);
-        await refreshList();
-      }
+      ids = await readIds();
     } catch (err) {
+      if (!isCurrent()) return { outcome: 'left', refreshes };
       if (isAuthError(err)) return { outcome: 'auth', refreshes };
+      // 一覧が一時的に失敗しても、画面更新自体に失敗していれば次の回で再試行する。
+      if (refreshNeeded) {
+        const refreshed = await refreshList();
+        if (refreshed === 'auth') return { outcome: 'auth', refreshes };
+        refreshNeeded = refreshed === 'retry';
+      }
+      continue;
+    }
+    if (!isCurrent()) return { outcome: 'left', refreshes };
+    const foundUnseenId = ids.some((id) => !seen.has(id));
+    if (refreshNeeded || foundUnseenId) {
+      const refreshed = await refreshList();
+      if (refreshed === 'auth') return { outcome: 'auth', refreshes };
+      refreshNeeded = refreshed === 'retry';
     }
   }
   return { outcome: isCurrent() ? 'finished' : 'left', refreshes };
@@ -394,7 +427,7 @@ export function streamStatusLabel(state, elapsedSeconds, mode = 'normal') {
       return '質問を受け付けました';
     case 'searching':
       // 待ちの案内は、検索が長くなった時（searchSlow）だけ足す。法令は秒数を言わない文にする（法令の KB で遅くなるかは未確認。速ければ出ない）
-      return state.searchSlow ? `${words.searching}。${words.slowNote}` : words.searching;
+      return state.searchSlow ? `${words.searching}。${words.slowNote}。${STREAM_SEARCH_CONTINUES_NOTE}` : words.searching;
     case 'answering':
       return typeof count === 'number' && count > 0 ? `${count} 件の${words.unit}から回答を作っています` : '回答を作っています';
     case 'done':

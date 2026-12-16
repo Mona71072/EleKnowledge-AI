@@ -7,7 +7,6 @@ AWS には接続しない。Cognito / DynamoDB を最小の偽物に置き換え
 import csv
 import importlib.util
 import os
-import sys
 import types
 
 import pytest

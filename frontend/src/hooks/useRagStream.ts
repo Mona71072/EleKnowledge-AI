@@ -12,6 +12,7 @@ import {
   markTimedOut, markUnconfirmed,
   readRagStream, recoverSavedAnswer, reduceStreamEvent, refreshSessionsWhileWaiting, streamMessagePatch,
   type NewConversationTracker, type SessionLoadResult,
+  type SessionListRefreshResult,
 } from '@/lib/rag-stream.mjs';
 import { chatStreamErrorEventMessage, chatStreamHttpErrorMessage } from '@/lib/chat-send-error.mjs';
 
@@ -51,7 +52,7 @@ export interface RagStreamOptions {
   setLoading: (loading: boolean) => void;
   getAuthToken: () => Promise<string>;
   handleAuthenticationError: (err: unknown) => boolean;
-  fetchSessions: (mode?: ChatMode) => Promise<void>;
+  fetchSessions: (mode?: ChatMode, shouldApply?: () => boolean) => Promise<SessionListRefreshResult>;
   /**
    * 会話を読み込み直す。画面へ反映できたら 'ok'、反映しなかったら 'failed'（失敗・後の呼び出しに追い越された）、
    * 認証切れは 'auth'（画面がログインへ進める）。
@@ -138,7 +139,10 @@ export function useRagStream(options: RagStreamOptions) {
         shouldContinue: () => tracker.waiting().some((item) => item.scope === mode),
         listSessionIds: () => listSessionIds(mode),
         // 画面が別のモードの一覧を出している間は、一覧を入れ替えない（モードを戻した時に、画面が読み込み直す）
-        refresh: async () => { if (latestRef.current.ragMode === mode) await latestRef.current.fetchSessions(mode); },
+        refresh: async () => {
+          if (latestRef.current.ragMode !== mode) return 'skipped';
+          return latestRef.current.fetchSessions(mode);
+        },
         isAuthError: (err) => latestRef.current.handleAuthenticationError(err),
         stepDeadline: () => sleep(STEP_TIMEOUT_MS),
       }).catch(() => undefined).finally(() => { watchingRef.current.delete(mode); });
@@ -253,7 +257,7 @@ export function useRagStream(options: RagStreamOptions) {
       wait: () => sleep(SESSION_LIST_REFRESH_INTERVAL_MS),
       isCurrent: () => view.generation() === generation,
       listSessionIds: () => listSessionIds(mode),
-      refresh: () => options.fetchSessions(mode),
+      refresh: () => options.fetchSessions(mode, () => view.generation() === generation),
       isAuthError: options.handleAuthenticationError,
       stepDeadline: () => sleep(STEP_TIMEOUT_MS),
     });
