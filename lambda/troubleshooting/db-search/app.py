@@ -40,12 +40,13 @@ def query_dynamodb(construction_number: str) -> Dict[str, Any]:
             Key={'constructionNumber': construction_number}
         )
         item = response.get('Item')
-        if not item:
-            raise DBSearchError("該工事番号の現場情報が見つかりません")
-        return item
     except Exception as e:
         logger.error(f"DynamoDBエラー: {str(e)}")
-        raise DBSearchError("データベース接続に失敗しました")
+        raise DBSearchError("データベース接続に失敗しました") from e
+
+    if not item:
+        raise DBSearchError("該当工事番号の現場情報が見つかりません")
+    return item
 
 
 def format_response(site_info: Dict[str, Any]) -> str:
