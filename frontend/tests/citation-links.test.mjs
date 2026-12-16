@@ -538,3 +538,27 @@ test('番号の印: 同じ法令名の資料が複数あるとき、本文に書
   assert.deepEqual(numberCitedNames('建築基準法施行令では、かごの構造を定めています。', TWO_ARTICLES),
     { markdown: `${LAW_TOP}では、かごの構造を定めています。`, cited: [], namesKept: 0 });
 });
+
+test('強調を挟む数字を結合せず、曖昧な条文は法令全体のリンクに留める', () => {
+  const name = '建築基準法施行令';
+  const base = lawArticle('第百二十九条', 'Mp-At_129');
+  const branch = { ...ART_129_4, names: [name, name + ' 第129条の4'] };
+  const long = lawArticle('第百二十九条の四十三', 'Mp-At_129_43');
+  const targets = [base, branch, long];
+  for (const rest of [' 第129条の4*3* を確認', ' 第129条の4**3件**', ' 第129条の4**３件**', ' 第129条の4**三件**', ' 第12**9**条']) {
+    const input = name + rest;
+    const expected = '[' + name + '](<' + LAW_URL + '>)' + rest;
+    assert.equal(linkCitedNames(input, targets), expected, rest);
+    const numbered = numberCitedNames(input, targets);
+    assert.equal(numbered.markdown, expected, rest);
+    assert.deepEqual(numbered.cited, [], rest);
+  }
+  for (const rest of [' 第129条**の4**', ' 第129条 の 4第1項']) {
+    const input = name + rest;
+    assert.match(linkCitedNames(input, targets), /#Mp-At_129_4>/u, rest);
+    assert.equal(numberCitedNames(input, targets).cited[0]?.targetIndex, 1, rest);
+  }
+  const input = name + ' 第129条の4**3件**';
+  assert.equal(linkCitedNames(input, [{ ...branch, names: [name + ' 第129条の4'] }]), input);
+  assert.deepEqual(numberCitedNames(input, [{ ...branch, names: [name + ' 第129条の4'] }]).cited, []);
+});

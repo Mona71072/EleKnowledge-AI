@@ -71,6 +71,9 @@ const BRANCH_BEFORE_ARTICLE = /第(\d+)((?:の\d+)+)条/gu;
 // 強調の印は、比べる前にすべて取る。条文の途中や括弧の中に印があっても（「**第129条**の4」）、別の条文に当てないため。
 // 条文のすぐ後ろに強調された数字が続くと番号の続きに見えるが、そのときはリンクにしない側に倒れる
 const EMPHASIS_MARK = /\*+/gu;
+// 数字の間に強調があるときは、印を消して別の条文番号に結合しない。
+const MARKED_ARTICLE = /^(?:附則[ 　*]*)?第[\d*]+条(?:[ 　*]*の[ 　*]*[\d*]+)*/u;
+const SPLIT_ARTICLE_NUMBER = /\d\*+\d/u;
 const LOOKAHEAD_LENGTH = 120;
 
 function kanjiToNumber(run) {
@@ -145,7 +148,8 @@ function lawTopOf(candidates) {
  * - 条文が書かれていなければ、資料が 1 件のときはその資料、複数あるときは法令全体。
  */
 function pickTarget(candidates, name, whole, afterName) {
-  const next = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH).replace(EMPHASIS_MARK, '');
+  const rawNext = whole.slice(afterName, afterName + LOOKAHEAD_LENGTH);
+  const next = rawNext.replace(EMPHASIS_MARK, '');
   const normalizedNext = normalizeBranchSpacing(normalizeNumbers(next));
   if (LAW_NAME_CONTINUES.test(next)) return undefined;
   if (!candidates.some((candidate) => candidate.provision)) return candidates[0];
@@ -156,7 +160,15 @@ function pickTarget(candidates, name, whole, afterName) {
     return hrefs.size === 1 ? { lawTop: candidates[0].href } : lawTopOf(candidates);
   };
   const normalizedName = normalizeProvision(name);
-  if (ARTICLE_TAIL.test(normalizedName)) {
+  const articleName = normalizedName.match(ARTICLE_TAIL)?.[0];
+  const marked = articleName
+    ? articleName + normalizeNumbers(rawNext)
+    : textAfterName(rawNext.replace(/^[ 　*]*/u, ''));
+  if (SPLIT_ARTICLE_NUMBER.test(marked.match(MARKED_ARTICLE)?.[0] ?? '')) {
+    // 条文まで含む名前に一致したときも、法令名で決め直す。法令を特定できなければリンクしない。
+    return articleName ? SHORTER_NAME : lawTopOf(candidates);
+  }
+  if (articleName) {
     // 「法令名 第百二十九条の三」の名前が本文の「…第百二十九条の三つの要件」に当たった時は、短い名前（法令名）で決め直す
     if (BRANCH_TAIL.test(normalizedName) && COUNT_FOLLOWS.test(normalizedNext)) return SHORTER_NAME;
     return ARTICLE_CONTINUES.test(normalizedNext) ? SHORTER_NAME : onlyOneDestination();
