@@ -40,6 +40,9 @@ MAX_CLAIMS = 50
 MAX_CLAIM_CHARS = 2000
 MAX_UNKNOWN_POINTS = 20
 JOB_RUNTIME_SECONDS = 180
+# claim が TransactionConflict で取り消され、読み直してもまだ queued の時のやり直し（回数と待ちの単位）
+CLAIM_CONFLICT_RETRIES = 2
+CLAIM_CONFLICT_WAIT_SECONDS = 0.2
 CLAIM_PREFIX = "research-"  # 2026-11-14 より前の回答の行の ID（research-<jobId>）
 MESSAGE_ID_SUFFIX = "_research"
 
@@ -1449,18 +1452,45 @@ def run_research(app, question, filters, *, progress, deadline, previous_rows=No
     return finish(content, research, citations, source_documents, used_ids, evidence)
 
 
+def _is_claim_transaction_conflict(error):
+    """取り消しの理由に TransactionConflict があり、ほかは条件の結果だけ（同じジョブの claim が重なった）。"""
+    response = error.response or {}
+    if response.get("Error", {}).get("Code") != "TransactionCanceledException":
+        return False
+    codes = [reason.get("Code") if isinstance(reason, dict) else None
+             for reason in response.get("CancellationReasons") or []]
+    return "TransactionConflict" in codes and all(
+        code in ("None", "ConditionalCheckFailed", "TransactionConflict") for code in codes)
+
+
+def _job_still_queued(client, table_name, job_id):
+    item = client.get_item(
+        TableName=table_name, Key={"pk": {"S": f"JOB#{job_id}"}}, ConsistentRead=True,
+        ProjectionExpression="#status", ExpressionAttributeNames={"#status": "status"},
+    ).get("Item") or {}
+    return (item.get("status") or {}).get("S") == "queued"
+
+
 def _claim_job(client, table_name, job, lease_token, now):
-    try:
-        job_store.claim_research_job(
-            client, table_name=table_name, user_id=job["userId"],
-            job_id=job["jobId"], lease_token=lease_token, now=now,
-            running_seconds=JOB_RUNTIME_SECONDS,
-        )
-        return True
-    except ClientError as error:
-        if _is_condition_failure_race(error):
-            return False
-        raise
+    for attempt in range(CLAIM_CONFLICT_RETRIES + 1):
+        try:
+            job_store.claim_research_job(
+                client, table_name=table_name, user_id=job["userId"],
+                job_id=job["jobId"], lease_token=lease_token, now=now,
+                running_seconds=JOB_RUNTIME_SECONDS,
+            )
+            return True
+        except ClientError as error:
+            if _is_condition_failure_race(error):
+                return False
+            if not _is_claim_transaction_conflict(error):
+                raise
+            # 重複起動などで claim が重なった。強整合で読み直し、もう queued でなければ負けた競合として終える
+            if not _job_still_queued(client, table_name, job["jobId"]):
+                return False
+            if attempt == CLAIM_CONFLICT_RETRIES:
+                raise
+            time.sleep(CLAIM_CONFLICT_WAIT_SECONDS * (attempt + 1))
 
 
 def _fail_queued(client, table_name, job, error_code):

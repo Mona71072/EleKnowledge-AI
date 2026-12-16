@@ -589,8 +589,8 @@ def test_claim_job_only_treats_confirmed_condition_failure_as_already_claimed(mo
     monkeypatch.setattr(research_worker.job_store, "claim_research_job", fail_with(direct_condition_race))
     assert research_worker._claim_job(object(), "jobs", {"userId": "u", "jobId": "j"}, "lease", None) is False
 
+    # TransactionConflict の取り消しは読み直して決める（下の lambda_handler のテスト）
     for error in (
-        _worker_client_error("TransactionCanceledException", [{"Code": "TransactionConflict"}]),
         _worker_client_error("TransactionCanceledException"),
         _worker_client_error("TransactionConflictException"),
         _worker_client_error("ProvisionedThroughputExceededException"),
@@ -666,3 +666,92 @@ def test_lambda_handler_keeps_missing_job_as_processed_noop(monkeypatch, capsys)
         {"jobId": "11111111-1111-4111-8111-111111111111"}, SimpleNamespace()
     ) is None
     assert '"event":"research_job_missing"' in capsys.readouterr().out
+
+
+def _claim_conflict_handler(monkeypatch, claim_errors, status_after_conflict):
+    """claim の手前まで進む lambda_handler の試験台。claim は claim_errors を順に投げ、読み直しは status を返す。"""
+    job_id = "11111111-1111-4111-8111-111111111111"
+    job = {"jobId": job_id, "userId": "u", "sessionId": "s", "userMessageId": "m",
+           "status": "queued", "dispatchDeadline": 4102444800}
+    question = {"userId": "u", "role": "user", "content": "質問"}
+
+    class FakeTable:
+        def __init__(self, item):
+            self.item = item
+
+        def get_item(self, **_kwargs):
+            return {"Item": dict(self.item)}
+
+    class FakeResource:
+        def Table(self, name):
+            return FakeTable(job if name == "jobs" else question)
+
+    class FakeClient:
+        def __init__(self):
+            self.reads = []
+
+        def get_item(self, **kwargs):
+            self.reads.append(kwargs)
+            return {"Item": {"status": {"S": status_after_conflict}}}
+
+    client = FakeClient()
+    claims = []
+
+    def claim(*_args, **_kwargs):
+        claims.append(_kwargs)
+        raise claim_errors[min(len(claims), len(claim_errors)) - 1]
+
+    monkeypatch.setenv("RESEARCH_JOBS_TABLE", "jobs")
+    monkeypatch.setenv("CHATLOGS_TABLE", "chatlogs")
+    monkeypatch.setattr(research_worker.boto3, "resource", lambda *_args, **_kwargs: FakeResource())
+    monkeypatch.setattr(research_worker.boto3, "client", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(research_worker.job_store, "claim_research_job", claim)
+    monkeypatch.setattr(research_worker.time, "sleep", lambda _seconds: None)
+    return job_id, client, claims
+
+
+def test_claim_transaction_conflict_lost_to_another_worker_ends_quietly(monkeypatch, capsys):
+    """同じジョブの重複起動で claim が TransactionConflict になっても、相手が claim 済みなら失敗にしない。"""
+    conflict = _worker_client_error("TransactionCanceledException", [
+        {"Code": "TransactionConflict"}, {"Code": "None"},
+    ])
+    job_id, client, claims = _claim_conflict_handler(monkeypatch, [conflict], "running")
+
+    assert research_worker.lambda_handler({"jobId": job_id}, SimpleNamespace()) is None
+    assert len(claims) == 1
+    assert client.reads[0]["ConsistentRead"] is True
+    assert client.reads[0]["Key"] == {"pk": {"S": f"JOB#{job_id}"}}
+    output = capsys.readouterr().out
+    assert '"event":"research_job_not_claimed"' in output
+    assert "research_worker_unhandled" not in output
+    assert "private request and question details" not in output
+
+
+def test_claim_transaction_conflict_still_queued_after_retries_is_raised(monkeypatch, capsys):
+    """読み直してもまだ queued で、やり直しても TransactionConflict なら、本当の異常として関数エラーにする。"""
+    conflict = _worker_client_error("TransactionCanceledException", [
+        {"Code": "TransactionConflict"}, {"Code": "None"},
+    ])
+    job_id, client, claims = _claim_conflict_handler(monkeypatch, [conflict], "queued")
+
+    with pytest.raises(RuntimeError, match="Research worker failed"):
+        research_worker.lambda_handler({"jobId": job_id}, SimpleNamespace())
+    assert len(claims) == research_worker.CLAIM_CONFLICT_RETRIES + 1
+    assert len(client.reads) == research_worker.CLAIM_CONFLICT_RETRIES + 1
+    output = capsys.readouterr().out
+    assert '"event":"research_worker_unhandled"' in output
+    assert "research_job_not_claimed" not in output
+
+
+def test_claim_cancelled_by_throttling_is_raised_without_rereading(monkeypatch, capsys):
+    """スロットリングを含む取り消しは、今までどおり読み直さずに関数エラーにする。"""
+    throttled = _worker_client_error("TransactionCanceledException", [
+        {"Code": "TransactionConflict"}, {"Code": "ThrottlingError"},
+    ])
+    job_id, client, claims = _claim_conflict_handler(monkeypatch, [throttled], "running")
+
+    with pytest.raises(RuntimeError, match="Research worker failed"):
+        research_worker.lambda_handler({"jobId": job_id}, SimpleNamespace())
+    assert len(claims) == 1
+    assert client.reads == []
+    assert '"event":"research_worker_unhandled"' in capsys.readouterr().out
