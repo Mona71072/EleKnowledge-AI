@@ -58,18 +58,19 @@ function compile(expression, context) {
 
 function feedbackContext({ put }) {
   const original = { id: 'a1', role: 'assistant', content: '回答', feedback: null, feedbackReason: null, feedbackComment: null };
-  const state = { messages: [original], busy: {}, pendingId: 'none', pendingComment: 'none', toasts: [], puts: [] };
+  const other = { id: 'b1', role: 'assistant', content: '別の回答', feedback: null, feedbackReason: null, feedbackComment: null };
+  const state = { messages: [original, other], busy: {}, pendingId: 'none', pendingComment: 'none', toasts: [], puts: [] };
   const apply = (value, current) => (typeof value === 'function' ? value(current) : value);
   const context = {
     console: { error() {} },
-    currentSession: 'synthetic-session', messages: [original], feedbackBusyIds: {},
+    currentSession: 'synthetic-session', messages: [original, other], feedbackBusyIds: {},
     FEEDBACK_COMMENT_MAX: 200, chatApiUrl: 'https://chat.invalid',
     getAuthToken: async () => 'synthetic-token',
-    axios: { put: async (url, body, config) => { state.puts.push({ url, body, auth: config.headers.Authorization }); return put(); } },
+    axios: { put: async (url, body, config) => { state.puts.push({ url, body, auth: config.headers.Authorization }); return put(url, body, config); } },
     setMessages: (value) => { state.messages = apply(value, state.messages); },
     setFeedbackBusyIds: (value) => { state.busy = apply(value, state.busy); },
-    setPendingBadMessageId: (value) => { state.pendingId = value; },
-    setPendingBadComment: (value) => { state.pendingComment = value; },
+    setPendingBadMessageId: (value) => { state.pendingId = apply(value, state.pendingId); },
+    setPendingBadComment: (value) => { state.pendingComment = apply(value, state.pendingComment); },
     setToast: (value) => state.toasts.push(value),
   };
   return { context, state, original };
@@ -102,6 +103,32 @@ test('useAnswerFeedback: 👎 の初回は理由の欄を開くだけで案内�
   });
   assert.equal(withComment.state.pendingId, null);
   assert.deepEqual(JSON.parse(JSON.stringify(withComment.state.toasts)), [{ message: '補足を記録しました。', variant: 'success' }]);
+});
+
+test('useAnswerFeedback: 👎A の送信失敗は、後から開いた 👎B の理由欄を閉じない', async () => {
+  let rejectA;
+  const { context, state } = feedbackContext({
+    put: (url, body) => body.feedback === 'bad' && state.puts.length === 1
+      ? new Promise((resolve, reject) => { rejectA = reject; })
+      : Promise.resolve({}),
+  });
+  const handleFeedback = compile(findVariable('handleFeedback'), context);
+  const requestA = handleFeedback('a1', 'bad');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(state.pendingId, 'a1');
+
+  await handleFeedback('b1', 'bad');
+  assert.equal(state.pendingId, 'b1');
+  rejectA(Object.assign(new Error('failed'), { response: { status: 500 } }));
+  await requestA;
+
+  // 理由欄が画面に出る条件は、その回答の評価が 👎 で、かつ開いている ID がその回答であること
+  // （ChatMessageFeedback の feedback === 'bad' && panelOpen。panelOpen は pendingBadMessageId === message.id）
+  const panelShown = (id) => state.messages.find((m) => m.id === id)?.feedback === 'bad' && state.pendingId === id;
+  assert.equal(panelShown('b1'), true);
+  // 戻すのは失敗した A の行だけ
+  assert.equal(state.messages.find((m) => m.id === 'a1').feedback, null);
 });
 
 test('useAnswerFeedback: 送れなかった時は評価の前の行へ戻し、失敗を案内する（401 でもログイン画面へ移らない）', async () => {
