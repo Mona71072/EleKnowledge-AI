@@ -15,14 +15,12 @@
 """
 from __future__ import annotations
 
-import ast
 import importlib.util
 import json
 import re
 import unicodedata
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]

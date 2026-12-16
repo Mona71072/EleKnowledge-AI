@@ -991,7 +991,11 @@ def test_monitoring_sync_only_detections_also_cover_the_stream_function():
         sync, stream = resources[sync_name]['Properties'], resources[stream_name]['Properties']
         assert 'Condition' not in resources[sync_name]
         assert resources[stream_name]['Condition'] == 'HasRagStream'
-        assert sync['LogGroupName'] == '/aws/lambda/${RagFunctionName}'
+        assert sync['LogGroupName'] == [
+            'HasRagFunctionName',
+            '/aws/lambda/${RagFunctionName}',
+            '/aws/lambda/rag-${Environment}',
+        ]
         assert stream['LogGroupName'] == '/aws/lambda/${RagStreamFunctionName}'
         # 条件と、数字の行き先（名前空間・名前・値・既定値）は同期と同じ
         assert stream['FilterPattern'] == sync['FilterPattern']
@@ -1007,9 +1011,16 @@ def test_monitoring_sync_only_detections_also_cover_the_stream_function():
     # エラー行の保存クエリも、ストリームの関数がある環境では両方のロググループを読む
     # （このテストの読み込みでは、!If は中身の一覧だけになる: 条件・真の時・偽の時）
     groups = resources['QueryRagErrors']['Properties']['LogGroupNames']
-    assert groups == ['HasRagStream',
-                      ['/aws/lambda/${RagFunctionName}', '/aws/lambda/${RagStreamFunctionName}'],
-                      ['/aws/lambda/${RagFunctionName}']]
+    rag_log_group = [
+        'HasRagFunctionName',
+        '/aws/lambda/${RagFunctionName}',
+        '/aws/lambda/rag-${Environment}',
+    ]
+    assert groups == [
+        'HasRagStream',
+        [rag_log_group, '/aws/lambda/${RagStreamFunctionName}'],
+        [rag_log_group],
+    ]
     # どちらの関数の行かが分かるよう、ロググループの列を出す
     first_line = resources['QueryRagErrors']['Properties']['QueryString'].splitlines()[0]
     assert first_line.startswith('fields ')
@@ -1060,13 +1071,18 @@ def test_stream_request_line_has_the_fields_the_log_metrics_read(rag_app, monkey
     assert line['mode'] == 'normal' and isinstance(line['latencyMs'], int)
 
 
-def test_amplify_turns_streaming_on_for_admins_only():
+def test_amplify_turns_normal_mode_streaming_on_for_everyone():
+    """通常モードのストリーミングは全員が対象（2026-12-09 itai 決定。サーバー側は RagStreamingAudience=all）。"""
     from pathlib import Path
 
+    import yaml
+
     text = (Path(__file__).resolve().parents[2] / 'amplify.yml').read_text(encoding='utf-8')
-    assert 'NEXT_PUBLIC_RAG_STREAMING: "admin"' in text
-    # 全員に開くのは、サーバー側（RagStreamingAudience=all）と合わせて決めてから
-    assert 'NEXT_PUBLIC_RAG_STREAMING: "on"' not in text
+    # YAML として読んだ値の全体が文字列の on であること（画面は値の全体を比べる。引用符の無い on は真偽値になる）
+    assert yaml.safe_load(text)['env']['variables']['NEXT_PUBLIC_RAG_STREAMING'] == 'on'
+    # キーは 1 か所だけ（YAML は同じキーの後の値で黙って上書きする）
+    keys = [line for line in text.splitlines() if line.strip().startswith('NEXT_PUBLIC_RAG_STREAMING:')]
+    assert len(keys) == 1
 
 
 def test_amplify_keeps_law_streaming_off():

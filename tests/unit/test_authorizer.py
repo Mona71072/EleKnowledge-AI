@@ -1,10 +1,7 @@
 """authorizer Lambda のユニットテスト"""
 import importlib.util
 import os
-import json
 import time
-import pytest
-from unittest.mock import patch, MagicMock
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.backends import default_backend
 import jwt

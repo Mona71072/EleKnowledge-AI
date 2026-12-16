@@ -3,7 +3,6 @@
 """
 import importlib.util
 import os
-import pytest
 from unittest.mock import MagicMock
 
 BASE = os.path.join(os.path.dirname(__file__), "../..")

@@ -27,6 +27,7 @@ import { NoticeBanner } from '@/components/announcements/NoticeBanner';
 import { resolveInitialChatMode } from '@/lib/chat-session-link.mjs';
 import { useOfficialKbGap } from '@/hooks/useOfficialKbGap';
 import { modelFromQuestionToSelect } from '@/lib/chat-model-from-question.mjs';
+import { effectiveChatFilters, initialResearchJob } from '@/lib/chat-send-helpers.mjs';
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
 import { useSearchWaitNotice } from '@/hooks/useSearchWaitNotice';
 import { completedAnswerTexts, historyToMessages } from '@/lib/chat-history.mjs';
@@ -42,6 +43,7 @@ import type { AnswerMode, ChatMode, Message, ResearchQuota, Session } from '@/ty
 import { useStreamingAllowed } from '@/hooks/useStreamingAllowed';
 import { RESEARCH_MODE_SETTING, isResearchAllowedNow, useResearchAllowed } from '@/hooks/useResearchAllowed';
 import { useRagStream, type SessionLoadResult } from '@/hooks/useRagStream';
+import type { SessionListRefreshResult } from '@/lib/rag-stream.mjs';
 import { useProductWish } from '@/hooks/useProductWish';
 
 interface ToastState {
@@ -76,8 +78,12 @@ export default function ChatPage() {
     userMessageId: string;
   } | null>(null);
   const [currentSession, setCurrentSession] = useState<string | null>(null);
+  const sessionListLoadRef = useRef(0);
+  const sessionListModeRef = useRef<ChatMode>('normal');
   // 会話を開く・新規チャットのたびに進める番号。送信の応答を待つ間に切り替えたかを、失敗の時に確かめる（古い送信の質問を別の会話の入力欄へ戻さない）
   const viewEpochRef = useRef(0);
+  const [openingSession, setOpeningSession] = useState(false); // 会話を開いている間は送らせない（開く先が決まらず、質問が前の会話に届くため。#291 の 2）
+  const openSessionRef = useRef(0); // 利用者が最後に開いた読み込みの通し番号。後から開いた会話の読み込みを、先の読み込みの終わりで解かない
   // admin が失敗一覧から他ユーザーのセッションを開いたとき true（閲覧のみ・送信不可）
   const [readOnlySession, setReadOnlySession] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -136,7 +142,6 @@ export default function ChatPage() {
   const API_URL = process.env.NEXT_PUBLIC_RAG_API_URL || '';
   const RESEARCH_API_URL = process.env.NEXT_PUBLIC_RESEARCH_API_URL || API_URL;
   const CHAT_API_URL = process.env.NEXT_PUBLIC_CHAT_API_URL || '';
-
 
   const handleAuthenticationError = (err: unknown): boolean => {
     const status = axios.isAxiosError(err)
@@ -289,6 +294,7 @@ export default function ChatPage() {
   useEffect(() => {
     const initializeChat = async () => {
       const initialMode: ChatMode = resolveInitialChatMode(window.location.search);
+      sessionListModeRef.current = initialMode;
       setRagMode(initialMode);
 
       // 開発モード: 認証をスキップする場合
@@ -333,6 +339,7 @@ export default function ChatPage() {
     if (!userId) return;
     const params = new URLSearchParams(window.location.search);
     const initialMode: ChatMode = resolveInitialChatMode(window.location.search);
+    sessionListModeRef.current = initialMode;
     setRagMode(initialMode);
     const q = params.get('q');
     const sessionId = params.get('session');
@@ -405,7 +412,7 @@ export default function ChatPage() {
   } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
     setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
-    fetchSessions: (mode) => fetchSessions(mode), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
+    fetchSessions: (mode, shouldApply) => fetchSessions(mode, shouldApply), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
       if (model) {
@@ -414,6 +421,8 @@ export default function ChatPage() {
       }
     },
   });
+  const shownViewRef = useRef({ session: currentSession, idle: true }); // 開いている会話と、待つものが無いか（切り替えた後の回答に使う。#303 A）
+  useEffect(() => { shownViewRef.current = { session: currentSession, idle: !(loading || recovering || openingSession || streamActive || researchIsRunning) }; });
 
   // メッセージ自動スクロール（最適化）
   useEffect(() => {
@@ -455,10 +464,15 @@ export default function ChatPage() {
     setShowScrollButton(false);
   };
 
-  const fetchSessions = async (mode: ChatMode = ragMode) => {
+  const fetchSessions = async (mode: ChatMode = ragMode, shouldApply?: () => boolean): Promise<SessionListRefreshResult> => {
+    if (mode !== sessionListModeRef.current) return 'skipped';
+    const call = (sessionListLoadRef.current += 1);
+    const isLatest = () => call === sessionListLoadRef.current && mode === sessionListModeRef.current;
+    const isCurrent = () => isLatest() && (!shouldApply || shouldApply());
     try {
       setIsLoadingSessions(true);
       const token = await getAuthToken();
+      if (!isCurrent()) return 'skipped';
       
       // userId はサーバー側で ID トークンのクレームから決まるため送らない
       const response = await axios.get(`${CHAT_API_URL}/chat/sessions`, {
@@ -468,10 +482,17 @@ export default function ChatPage() {
           'Content-Type': 'application/json'
         }
       });
-      setSessions(response.data.sessions || []);
+      if (!isCurrent()) return 'skipped';
+      const nextSessions = Array.isArray(response.data?.sessions) ? response.data.sessions : [];
+      setSessions(nextSessions);
       setSessionsLoadFailed(false);
+      setError((current) => current === CHAT_PAGE_MESSAGES.listFailed || current === CHAT_PAGE_MESSAGES.listNetwork ? '' : current);
+      return nextSessions
+        .map((session: Session | null) => session?.sessionId)
+        .filter((sessionId: unknown): sessionId is string => typeof sessionId === 'string');
     } catch (err: any) {
-      if (handleAuthenticationError(err)) return;
+      if (!isCurrent()) return 'skipped';
+      if (handleAuthenticationError(err)) return 'auth';
       // err.config は headers.Authorization（ID トークン）を含むためログに出さない
       console.error('Error fetching sessions:', {
         message: err.message,
@@ -481,14 +502,15 @@ export default function ChatPage() {
       });
       setSessionsLoadFailed(true);
       setError(chatLoadErrorMessage('list', err));
+      return 'failed';
     } finally {
-      setIsLoadingSessions(false);
+      if (isLatest()) setIsLoadingSessions(false);
     }
   };
 
   const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode, stillWanted?: () => boolean): Promise<SessionLoadResult> => {
     const call = (sessionLoadRef.current += 1);
-    if (!stillWanted) viewEpochRef.current += 1; // 読み直しからの読み込み直しは、利用者が会話を開いたのではない
+    if (!stillWanted) { viewEpochRef.current += 1; setLoading(false); openSessionRef.current = call; setOpeningSession(true); } // 読み直しからは開いたのではない。待っていた回答は前の会話のもの（表示を残さない）
     try {
       detachStream();
       researchPollerRef.current?.stopAll();
@@ -521,13 +543,13 @@ export default function ChatPage() {
       console.error('Error fetching messages');
       if (!stillWanted) setError(chatLoadErrorMessage('open', err)); // 読み直しの途中の失敗は、回数を使い切った時の案内に任せる
       return 'failed';
-    }
+    } finally { if (!stillWanted && openSessionRef.current === call) setOpeningSession(false); }
   };
 
   const handleSendMessage = async () => {
     // 開いた時の確認に失敗した後（利用者が分からないまま）は送れない。黙って何もしないのではなく、再読み込みを案内する
     if (!userId && !isLoadingSessions && input.trim()) { setError(PAGE_LOAD_FAILED_MESSAGE); return; }
-    if (!input.trim() || loading || recovering || researchIsRunning || !userId || readOnlySession) return;
+    if (!input.trim() || loading || recovering || openingSession || researchIsRunning || !userId || readOnlySession) return;
 
     const trimmedQuery = input.trim();
     const viewEpoch = viewEpochRef.current;
@@ -572,10 +594,7 @@ export default function ChatPage() {
 
     try {
       const token = await getAuthToken();
-      const effectiveFilters = isLawMode ? {} : {
-        category: selectedCategories.length > 0 ? selectedCategories : undefined,
-        modelType: selectedModel || undefined,
-      };
+      const effectiveFilters = effectiveChatFilters(isLawMode, selectedCategories, selectedModel);
 
       if (answerMode === 'research' && researchModeAvailable) {
         const response = await axios.post(`${RESEARCH_API_URL}/rag/research`, {
@@ -584,13 +603,15 @@ export default function ChatPage() {
           clientRequestId: pendingResearchRequest?.clientRequestId,
           filters: effectiveFilters,
           sources: normalizeResearchSources(researchSources, availableResearchSources(researchQuota)),
-        }, {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-        });
+        }, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
         const data = response.data;
+        if (viewEpochRef.current !== viewEpoch) { // 切り替えた後の受付は元の会話のもの。画面には出さず一覧だけ更新する
+          // 送り直し用の ID は、この受付のものだけ消す（切り替え先で次に送った質問の ID は残す。#303 E）
+          if (pendingResearchRequestRef.current?.clientRequestId === pendingResearchRequest?.clientRequestId) pendingResearchRequestRef.current = null;
+          if (data.quota) setResearchQuota(data.quota);
+          void fetchSessions('normal');
+          return;
+        }
         // じっくりでも、質問から読み取った機種を未選択のときだけ「機種」に入れる（2026-11-13 itai 決定）
         const researchModel = modelFromQuestionToSelect(data.modelFromQuestion, selectedModel, isLawMode);
         if (researchModel) {
@@ -619,13 +640,7 @@ export default function ChatPage() {
           if (!currentSession && data.sessionId) await fetchSessions('normal');
           return;
         }
-        const job: ResearchJobStatus = {
-          jobId: data.jobId,
-          sessionId: data.sessionId,
-          status: data.status || 'queued',
-          stage: 'queued',
-          progress: { step: 0, totalSteps: 6, searchesDone: 0, searchesTotal: 0 },
-        };
+        const job = initialResearchJob(data);
         setResearchJob(job);
         setResearchRateLimited(false);
         researchPollerRef.current?.start(job.jobId, {
@@ -645,19 +660,25 @@ export default function ChatPage() {
         clientRequestId: ragClientRequestId,
       };
       // 届いた順に出す。処理されていないと応答で分かったとき（経路が無い・対象の外）だけ、下の同期でやり直す
-      if (streamingAllowedFor(ragMode)) {
+      if (streamingAllowedFor(ragMode) && viewEpochRef.current === viewEpoch) {
         const streamed = await runStream(payload, token, userMessage.id);
         // 受け付けられずに終わった時は、同期の失敗と同じく質問を入力欄に戻す
         if (streamed === 'rejected' && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
         if (streamed !== 'fallback') return;
       }
 
-      const response = await axios.post(`${API_URL}/rag/query`, payload, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
-      });
+      const response = await axios.post(`${API_URL}/rag/query`, payload, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
+
+      // 切り替えた後の回答は元の会話のもの（保存は済み）。切り替え先の画面には出さず、一覧だけ更新する。
+      // 元の会話に戻って、ほかに待つものが無い時だけ、保存済みの回答を読み込み直して出す（#303 A）
+      if (viewEpochRef.current !== viewEpoch) {
+        searchWait.recordAnswer(response.data.responseType);
+        void fetchSessions(ragMode);
+        const answeredSession = response.data.sessionId || currentSession;
+        const backInAnsweredSession = () => shownViewRef.current.session === answeredSession && shownViewRef.current.idle;
+        if (answeredSession && backInAnsweredSession()) void fetchSessionMessages(answeredSession, ragMode, backInAnsweredSession);
+        return;
+      }
 
       const aiId = response.data.aiMessageId || response.data.messageId || `msg-ai-${Date.now()}`;
       const aiMessage: Message = {
@@ -700,7 +721,8 @@ export default function ChatPage() {
       if (!currentSession && response.data.sessionId) {
         setCurrentSession(response.data.sessionId);
         await fetchSessions(ragMode);
-        await fetchSessionMessages(response.data.sessionId, ragMode);
+        // 一覧を待つ間に「新しいチャット」や別の会話へ移っていたら、この会話を開き直さない（#303 C）
+        if (viewEpochRef.current === viewEpoch) await fetchSessionMessages(response.data.sessionId, ragMode);
       }
     } catch (err: any) {
       if (handleAuthenticationError(err)) return;
@@ -712,6 +734,7 @@ export default function ChatPage() {
         data: err.response?.data,
         url: err.config?.url
       });
+      if (viewEpochRef.current !== viewEpoch) { void fetchSessions(answerMode === 'research' ? 'normal' : ragMode); return; } // 切り替えた後の失敗は元の会話のもの。エラーは出さず一覧だけ更新する（29 秒で切れても回答は保存され得る。#303 B）
       const researchError = err.response?.data?.error;
       let recoveringAnswer = false;
       if (answerMode === 'research' && researchError === 'DailyLimitExceeded') {
@@ -732,13 +755,16 @@ export default function ChatPage() {
       // 保存された回答を読み直している時も戻さない（質問は届いている。送り直すと回答と履歴が二重になる）
       if (!recoveringAnswer && viewEpochRef.current === viewEpoch) setInput((current) => current || input);
     } finally {
-      setLoading(false);
+      if (viewEpochRef.current === viewEpoch) setLoading(false); // 切り替えた後は、切り替え先の読み込み表示に触らない
     }
   };
 
   const handleNewSession = () => {
     detachStream();
     viewEpochRef.current += 1;
+    pendingResearchRequestRef.current = null; // 新しい会話からの質問は、前の送信の再試行ではない
+    setLoading(false); // 待っていた回答は前の会話のもの（表示を残さない）
+    sessionLoadRef.current += 1; setOpeningSession(false); // 開いている途中の会話は開かない。送信も止めたままにしない（#303 D）
     researchPollerRef.current?.stopAll();
     setResearchJob(null);
     setResearchRateLimited(false);
@@ -977,7 +1003,7 @@ export default function ChatPage() {
               modelPickedFromQuestion, setModelPickedFromQuestion,
             }}
             readOnlySession={readOnlySession}
-            loading={loading || recovering}
+            loading={loading || recovering || openingSession}
             researchIsRunning={researchIsRunning}
             textareaRef={textareaRef}
             input={input}
