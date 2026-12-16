@@ -101,6 +101,37 @@ def test_reservation_is_atomic_and_uses_jst_calendar_day():
     assert "query" not in items[4]["Put"]["Item"]
 
 
+def test_clarify_transaction_saves_request_question_and_answer_atomically():
+    payload = {"sessionId": "s1", "userMessageId": "m-a", "aiMessageId": "m-z",
+               "responseType": "clarify", "clarifyQuestions": ["機種は？"], "content": "教えてください"}
+    items = research_job_store.build_clarify_transaction(
+        table_name="research-jobs", chatlogs_table_name="chatlogs",
+        user_id="u1", client_request_id="request-1", payload=payload,
+        request_ttl=123, question={"sessionId": "s1", "messageId": "m-a", "role": "user"},
+        answer={"sessionId": "s1", "messageId": "m-z", "role": "assistant"},
+    )
+
+    assert len(items) == 3
+    assert [next(iter(item)) for item in items] == ["Put", "Put", "Put"]
+    puts = [item["Put"] for item in items]
+    assert [item["TableName"] for item in puts] == ["research-jobs", "chatlogs", "chatlogs"]
+    assert all(item["ConditionExpression"] == "attribute_not_exists(pk)" for item in (puts[0],))
+    assert puts[1]["ConditionExpression"] == "attribute_not_exists(sessionId) AND attribute_not_exists(messageId)"
+    assert puts[2]["ConditionExpression"] == puts[1]["ConditionExpression"]
+    request = _unpack(puts[0]["Item"])
+    assert request == {"pk": "REQ#u1#request-1", "kind": "clarify", "ttl": 123,
+                       "clarify": json.dumps(payload, ensure_ascii=False)}
+
+
+def test_clarify_incomplete_existing_request_keeps_retryable_503():
+    response = research_api._replay_request(
+        _FakeJobsTable(), {"pk": "REQ#u1#r1", "kind": "clarify"}, "u1", {},
+    )
+
+    assert response["statusCode"] == 503
+    assert json.loads(response["body"])["error"] == "ResearchUnavailable"
+
+
 def test_queued_failure_compensates_quota_and_owns_lock_conditionally():
     items = research_job_store.build_queued_failure_transaction(
         table_name="research-jobs", user_id="user-1", job_id="job-1",
@@ -578,6 +609,32 @@ class _FakeJobsTable:
         self.items.pop(Key["pk"], None)
 
 
+class _FakeClarifyTransactionClient:
+    """Small atomic TransactWriteItems double for the request API tests."""
+
+    def __init__(self, jobs_table, chatlogs, cancel=False):
+        self.jobs_table = jobs_table
+        self.chatlogs = chatlogs
+        self.cancel = cancel
+        self.transactions = []
+
+    def transact_write_items(self, TransactItems):
+        rows = [operation["Put"] for operation in TransactItems]
+        decoded = [(row["TableName"], _unpack(row["Item"])) for row in rows]
+        if self.cancel or any(
+            (table == self.jobs_table.name and item["pk"] in self.jobs_table.items)
+            or (table != self.jobs_table.name and (item["sessionId"], item["messageId"]) in self.chatlogs.rows)
+            for table, item in decoded
+        ):
+            raise ClientError({"Error": {"Code": "TransactionCanceledException"}}, "TransactWriteItems")
+        self.transactions.append(TransactItems)
+        for table, item in decoded:
+            if table == self.jobs_table.name:
+                self.jobs_table.items[item["pk"]] = item
+            else:
+                self.chatlogs.rows[(item["sessionId"], item["messageId"])] = item
+
+
 @patch.dict("os.environ", {
     "RESEARCH_MODE_ENABLED": "beta",
     "RESEARCH_JOBS_TABLE": "research-jobs-test",
@@ -586,84 +643,87 @@ class _FakeJobsTable:
 }, clear=False)
 def test_clarify_retry_with_the_same_client_request_id_returns_the_first_result():
     """指摘 5: 聞き返しでも clientRequestId を記録し、再送では会話を作り直さず最初の結果を返す。"""
-    saved = []
-    session_ids = iter(["session-1", "session-2"])
-    message_ids = iter(["m1", "m2", "m3", "m4"])
-
-    def save(**kwargs):
-        saved.append(kwargs)
-        return next(message_ids)
-
+    message_ids = iter(["m2", "m1", "m4", "m3"])
     fake_app = SimpleNamespace(
-        generate_session_id=lambda: next(session_ids),
-        generate_message_id=lambda: "unused",
+        generate_session_id=lambda: "session-1",
+        generate_message_id=lambda: next(message_ids),
         owns_session=lambda *args, **kwargs: True,
         get_chat_history=lambda *args, **kwargs: [],
         needs_clarify=lambda *args, **kwargs: (True, ["機種は？"]),
         build_clarify_content=lambda questions: "教えてください",
         _fallback_session_title=lambda query: query[:50],
-        save_message_to_dynamodb=save,
+        chatlog_metric_keys=SimpleNamespace(metric_day_keys=lambda *args: {
+            "metricDay": "2026-11-03", "metricDayShard": "2026-11-03#1",
+        }),
     )
     jobs_table = _FakeJobsTable()
     body = {"query": "異音がする", "clientRequestId": "550e8400-e29b-41d4-a716-446655440000"}
     chatlogs = Mock()
+    chatlogs.rows = {}
     chatlogs.get_item.return_value = {"Item": {"messageId": "m2", "userId": "user-1", "ttl": 4102444800}}
     resource = Mock()
     resource.Table.return_value = chatlogs
+    transaction_client = _FakeClarifyTransactionClient(jobs_table, chatlogs)
     with (
         patch.object(research_api, "_load_rag_app", return_value=fake_app),
         patch.object(research_api.research_job_store, "reserve_research_job") as reserve,
         patch.object(research_api.boto3, "resource", return_value=resource),
     ):
         first = research_api._handle_post(
-            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, transaction_client)
         second = research_api._handle_post(
-            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, transaction_client)
         # 会話を消した後の再送では、聞き返しの本文を返さない（行が無い・TTL 切れ・他人の行も同じ）
         chatlogs.get_item.return_value = {"Item": {"messageId": "m2", "userId": "user-1", "deleted": True}}
         after_delete = research_api._handle_post(
-            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, transaction_client)
         gone = []
         for row in ({}, {"Item": {"messageId": "m2", "userId": "user-1", "ttl": int(time.time())}},
                     {"Item": {"messageId": "m2", "userId": "user-2", "ttl": 4102444800}}):
             chatlogs.get_item.return_value = row
             gone.append(research_api._handle_post(
-                _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock()))
+                _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, transaction_client))
 
     assert first["statusCode"] == 200 and second["statusCode"] == 200
     assert json.loads(second["body"]) == json.loads(first["body"])
     assert json.loads(first["body"])["sessionId"] == "session-1"
+    assert json.loads(first["body"])["userMessageId"] == "m1"
+    assert json.loads(first["body"])["aiMessageId"] == "m2"
     assert chatlogs.get_item.call_args.kwargs["Key"] == {"sessionId": "session-1", "messageId": "m2"}
     assert after_delete["statusCode"] == 404 and "教えてください" not in after_delete["body"]
     assert all(r["statusCode"] == 404 and "教えてください" not in r["body"] for r in gone)
-    assert len(saved) == 2
+    assert len(chatlogs.rows) == 2
+    assert len(transaction_client.transactions) == 1
     reserve.assert_not_called()
 
 
 @patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta", "RESEARCH_JOBS_TABLE": "research-jobs-test",
                            "CHATLOGS_TABLE": "chatlogs-test"}, clear=False)
-def test_clarify_save_failure_releases_the_request_id():
-    """指摘 5: 聞き返しの保存に失敗したら、記録した clientRequestId を消して再送で作り直せるようにする。"""
-    def save(**kwargs):
-        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "PutItem")
-
+def test_clarify_transaction_conflict_without_request_returns_retryable_503():
+    """質問・REQ・回答は一括で失敗し、REQを再読できなければ再試行可能な503を返す。"""
     fake_app = SimpleNamespace(
         generate_session_id=lambda: "session-1",
+        generate_message_id=iter(["m1", "m2"]).__next__,
         owns_session=lambda *args, **kwargs: True,
         get_chat_history=lambda *args, **kwargs: [],
         needs_clarify=lambda *args, **kwargs: (True, ["機種は？"]),
         build_clarify_content=lambda questions: "教えてください",
         _fallback_session_title=lambda query: query[:50],
-        save_message_to_dynamodb=save,
+        chatlog_metric_keys=SimpleNamespace(metric_day_keys=lambda *args: {}),
     )
     jobs_table = _FakeJobsTable()
+    chatlogs = Mock()
+    chatlogs.rows = {}
+    transaction_client = _FakeClarifyTransactionClient(jobs_table, chatlogs, cancel=True)
     body = {"query": "異音がする", "clientRequestId": "550e8400-e29b-41d4-a716-446655440000"}
     with patch.object(research_api, "_load_rag_app", return_value=fake_app):
-        with pytest.raises(ClientError):
-            research_api._handle_post(
-                _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, Mock())
+        result = research_api._handle_post(
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", jobs_table, transaction_client)
 
+    assert result["statusCode"] == 503
+    assert json.loads(result["body"])["error"] == "ResearchUnavailable"
     assert jobs_table.items == {}
+    assert chatlogs.rows == {}
 
 
 class _LockedByAnotherJobClient:
