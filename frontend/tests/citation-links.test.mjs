@@ -558,6 +558,17 @@ test('強調を挟む数字を結合せず、曖昧な条文は法令全体の�
     assert.match(linkCitedNames(input, targets), /#Mp-At_129_4>/u, rest);
     assert.equal(numberCitedNames(input, targets).cited[0]?.targetIndex, 1, rest);
   }
+  // 括弧の中が強調で始まっても、数字の途中の印を見落とさない（第129条の43 へ当てない）
+  for (const rest of ['（**第129条の4**3階以上）', '(*第129条の4*3階以上)']) {
+    const input = name + rest;
+    const expected = '[' + name + '](<' + LAW_URL + '>)' + rest;
+    assert.equal(linkCitedNames(input, [branch, long]), expected, rest);
+    const numbered = numberCitedNames(input, [branch, long]);
+    assert.equal(numbered.markdown, expected, rest);
+    assert.deepEqual(numbered.cited, [], rest);
+  }
+  // 括弧の中の条文を丸ごと強調しただけなら、今までどおりその条文へ
+  assert.match(linkCitedNames(name + '（**第129条の4**）', [branch, long]), /#Mp-At_129_4>/u);
   const input = name + ' 第129条の4**3件**';
   assert.equal(linkCitedNames(input, [{ ...branch, names: [name + ' 第129条の4'] }]), input);
   assert.deepEqual(numberCitedNames(input, [{ ...branch, names: [name + ' 第129条の4'] }]).cited, []);

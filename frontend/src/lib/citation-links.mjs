@@ -122,8 +122,10 @@ function normalizeBranchSpacing(text) {
 function textAfterName(next) {
   let rest = next.replace(BEFORE_ARTICLE, '');
   const note = PAREN_NOTE.exec(rest);
-  // 括弧の中身が条文そのもの（「（第129条の4）」）なら、開き括弧だけを飛ばす
-  rest = note && !PROVISION_HEAD.test(normalizeNumbers(note[1])) ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');
+  // 括弧の中身が条文そのもの（「（第129条の4）」）なら、開き括弧だけを飛ばす。条文かどうかは強調の印を取って見る
+  // （「（**第129条の4**3階以上）」を注記として丸ごと飛ばすと、数字の途中の印を見落とす）
+  const isProvision = note && PROVISION_HEAD.test(normalizeNumbers(note[1].replace(EMPHASIS_MARK, '')));
+  rest = note && !isProvision ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');
   return normalizeNumbers(rest);
 }
 
@@ -163,7 +165,7 @@ function pickTarget(candidates, name, whole, afterName) {
   const articleName = normalizedName.match(ARTICLE_TAIL)?.[0];
   const marked = articleName
     ? articleName + normalizeNumbers(rawNext)
-    : textAfterName(rawNext.replace(/^[ 　*]*/u, ''));
+    : textAfterName(rawNext.replace(/^[ 　*]*/u, '')).replace(/^[ 　*]*/u, ''); // 括弧のすぐ内側の印と空白も取る
   if (SPLIT_ARTICLE_NUMBER.test(marked.match(MARKED_ARTICLE)?.[0] ?? '')) {
     // 条文まで含む名前に一致したときも、法令名で決め直す。法令を特定できなければリンクしない。
     return articleName ? SHORTER_NAME : lawTopOf(candidates);
