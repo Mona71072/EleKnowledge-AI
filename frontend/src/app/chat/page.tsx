@@ -31,6 +31,7 @@ import { effectiveChatFilters, initialResearchJob } from '@/lib/chat-send-helper
 import { sortMessagesByTime } from '@/lib/chat-message-order.mjs';
 import { useSearchWaitNotice } from '@/hooks/useSearchWaitNotice';
 import { completedAnswerTexts, historyToMessages } from '@/lib/chat-history.mjs';
+import { hasSavedAnswerFor } from '@/lib/rag-stream.mjs';
 import {
   availableResearchSources,
   normalizeResearchSources,
@@ -411,8 +412,10 @@ export default function ChatPage() {
     streamActive, recovering, runStream, stopStream, detachStream, recoverTimedOut, issueRequestId, resumeNewConversationWatch,
   } = useRagStream({
     apiUrl: API_URL, chatApiUrl: CHAT_API_URL, ragMode, messages, setMessages, currentSession, setCurrentSession,
-    setError, setLoading, getAuthToken, handleAuthenticationError, onAnswered: searchWait.recordAnswer,
-    fetchSessions: (mode, shouldApply) => fetchSessions(mode, shouldApply), fetchSessionMessages: (id, mode, stillWanted) => fetchSessionMessages(id, mode, stillWanted),
+    setError, setLoading, getAuthToken, handleAuthenticationError,     onAnswered: searchWait.recordAnswer,
+    fetchSessions: (mode, shouldApply) => fetchSessions(mode, shouldApply),
+    fetchSessionMessages: (id, mode, stillWanted, expectedClientRequestId) =>
+      fetchSessionMessages(id, mode, stillWanted, expectedClientRequestId),
     onModelFromQuestion: (value) => {
       const model = modelFromQuestionToSelect(value as string | null | undefined, selectedModel, isLawMode);
       if (model) {
@@ -508,7 +511,7 @@ export default function ChatPage() {
     }
   };
 
-  const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode, stillWanted?: () => boolean): Promise<SessionLoadResult> => {
+  const fetchSessionMessages = async (sessionId: string, mode: ChatMode = ragMode, stillWanted?: () => boolean, expectedClientRequestId?: unknown): Promise<SessionLoadResult> => {
     const call = (sessionLoadRef.current += 1);
     if (!stillWanted) { viewEpochRef.current += 1; setLoading(false); openSessionRef.current = call; setOpeningSession(true); } // 読み直しからは開いたのではない。待っていた回答は前の会話のもの（表示を残さない）
     try {
@@ -527,6 +530,9 @@ export default function ChatPage() {
       });
       if (call !== sessionLoadRef.current || stillWanted?.() === false) return 'failed'; // 追い越された・読み直しが終わった後に返った。画面は書き換えない
       // 履歴の行を時刻順に並べ、ID の無い行に画面用の ID を付ける（F21）
+      if (expectedClientRequestId !== undefined && !hasSavedAnswerFor(response.data.messages, expectedClientRequestId)) {
+        return 'failed'; // 復旧時の2回目の GET が古い履歴を返したら、画面に反映せず次の確認へ進む
+      }
       const normalizedMessages = historyToMessages(response.data.messages, sessionId);
       setMessages(normalizedMessages);
       // 既存のメッセージはタイプライター効果なしで表示

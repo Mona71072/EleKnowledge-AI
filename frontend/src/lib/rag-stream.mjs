@@ -298,11 +298,13 @@ export async function recoverSavedAnswer({
       if (savedMessages !== STEP_TIMED_OUT && hasSavedAnswerFor(savedMessages, clientRequestId)) {
         let abandoned = false;
         const reloaded = await raceStep(reload(() => abandoned), stepDeadline, () => { abandoned = true; });
+        if (!isCurrent()) return 'left';
         if (reloaded === 'ok') return 'recovered';
         if (reloaded === 'auth') return 'auth';
       }
       // 回答がまだ無い・時間切れ・読み込み直しが失敗した: 次の回で読み直す
     } catch (err) {
+      if (!isCurrent()) return 'left';
       if (isAuthError(err)) return 'auth';
       // 一時的な失敗は次の回で読み直す
     }
