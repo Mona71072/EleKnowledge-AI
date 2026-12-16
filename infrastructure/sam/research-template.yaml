@@ -831,7 +831,7 @@ Resources:
         - Key: Purpose
           Value: !Ref PurposeTag
       AlarmName: !Sub ${ProjectName}-${StackSuffix}-P1-research-worker-failures
-      AlarmDescription: !Sub "じっくり調べるワーカーの未処理例外・タイムアウト・起動失敗を検知 → 最初に見る場所: /aws/lambda/rag-research-worker-${StackSuffix} の research_worker_unhandled と SQS rag-research-failures-${StackSuffix}"
+      AlarmDescription: !Sub "じっくり調べるワーカーの、非同期の起動が受け付けられた後の失敗（未処理例外・タイムアウトなど）を検知。受付で起動が拒否された時は届かない（P1-research-api-5xx と dispatch_failed） → 最初に見る場所: /aws/lambda/rag-research-worker-${StackSuffix} の research_worker_unhandled と SQS rag-research-failures-${StackSuffix}"
       Namespace: AWS/SQS
       MetricName: NumberOfMessagesSent
       Dimensions: [{ Name: QueueName, Value: !GetAtt ResearchFailureQueue.QueueName }]
