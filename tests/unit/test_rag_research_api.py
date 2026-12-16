@@ -200,6 +200,7 @@ def test_feature_flag_off_hides_research_endpoints():
     result = research_api.lambda_handler(_event(), None)
 
     assert result["statusCode"] == 404
+    assert json.loads(result["body"]) == {"error": "NotFound"}
 
 
 @patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta", "ENVIRONMENT": "prd"}, clear=False)
@@ -207,6 +208,7 @@ def test_non_dev_environment_cannot_enable_research_api():
     result = research_api.lambda_handler(_event(), None)
 
     assert result["statusCode"] == 404
+    assert json.loads(result["body"]) == {"error": "NotFound"}
 
 
 @patch.dict("os.environ", {"RESEARCH_MODE_ENABLED": "beta"}, clear=False)
@@ -527,6 +529,28 @@ def test_post_rejects_a_session_of_another_mode_before_saving(stored_mode, statu
     assert json.loads(result["body"])["error"] == error
     assert saved == []
     reserve.assert_not_called()
+
+
+@pytest.mark.parametrize("owned, stored_mode", [(False, None), (True, None)])
+def test_post_unavailable_session_returns_same_safe_reason(owned, stored_mode):
+    fake_app = SimpleNamespace(
+        owns_session=Mock(return_value=owned),
+        get_session_rag_mode=Mock(return_value=stored_mode),
+    )
+    body = {"query": "異音がする", "clientRequestId": "550e8400-e29b-41d4-a716-446655440000",
+            "sessionId": "private-session"}
+    with (
+        patch.object(research_api, "_load_rag_app", return_value=fake_app),
+        patch.object(research_api, "_get_request_record", return_value=None),
+    ):
+        result = research_api._handle_post(
+            _event("POST", "/dev/rag/research", body=body), {}, "user-1", Mock(), Mock(),
+        )
+
+    assert result["statusCode"] == 404
+    assert json.loads(result["body"]) == {"error": "NotFound", "reason": "ResearchSessionUnavailable"}
+    if not owned:
+        fake_app.get_session_rag_mode.assert_not_called()
 
 
 class _FakeJobsTable:
