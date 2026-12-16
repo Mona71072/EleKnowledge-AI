@@ -39,6 +39,11 @@ const RECOVERY_TOTAL_LIMIT_MS = 90000;
 const CLIENT_TIMING_ENABLED = clientTimingEnabled(process.env.NEXT_PUBLIC_RAG_CLIENT_TIMING);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const isUnauthorizedFailure = (err: unknown): boolean => {
+  if (!err || typeof err !== 'object') return false;
+  const failure = err as { status?: unknown; response?: { status?: unknown } };
+  return failure.status === 401 || failure.response?.status === 401;
+};
 
 export interface RagStreamOptions {
   apiUrl: string;
@@ -102,8 +107,10 @@ export function useRagStream(options: RagStreamOptions) {
   };
 
   /** 会話の一覧の ID だけを読む（画面の一覧は読み込み直さない） */
-  const listSessionIds = async (mode: ChatMode): Promise<unknown[]> => {
+  const listSessionIds = async (mode: ChatMode, shouldRequest: () => boolean = () => true): Promise<unknown[]> => {
+    if (!shouldRequest()) return [];
     const token = await latestRef.current.getAuthToken();
+    if (!shouldRequest()) return [];
     const response = await axios.get(`${latestRef.current.chatApiUrl}/chat/sessions`, {
       params: { mode },
       timeout: REQUEST_TIMEOUT_MS,
@@ -121,14 +128,14 @@ export function useRagStream(options: RagStreamOptions) {
    * 確かめ直しは、モードごとに 1 本。走っている間に手放した送信が増えたら、延びた期限まで同じ 1 本が続ける。
    * 確かめ直す対象があれば true。
    */
-  const watchLeftConversations = (): boolean => {
+  const watchWaitingConversations = (waiting: ReturnType<NewConversationTracker['waiting']>): boolean => {
     const tracker = newConversation();
-    const waiting = tracker.leave();
     for (const { scope } of waiting) {
       if (scope !== 'normal' && scope !== 'law') continue;
       const mode: ChatMode = scope;
       if (watchingRef.current.has(mode)) continue;
       watchingRef.current.add(mode);
+      const isVisibleMode = () => aliveRef.current && latestRef.current.ragMode === mode;
       void refreshSessionsWhileWaiting({
         attempts: NEW_CONVERSATION_WATCH_MAX_ATTEMPTS,
         wait: () => sleep(NEW_CONVERSATION_WATCH_INTERVAL_MS),
@@ -137,18 +144,23 @@ export function useRagStream(options: RagStreamOptions) {
         // だけに使う（期限の直前に始めた確認の結果は、期限の後に返っても一覧に反映する）
         isCurrent: () => aliveRef.current,
         shouldContinue: () => tracker.waiting().some((item) => item.scope === mode),
-        listSessionIds: () => listSessionIds(mode),
+        listSessionIds: () => listSessionIds(mode, () => aliveRef.current),
         // 画面が別のモードの一覧を出している間は、一覧を入れ替えない（モードを戻した時に、画面が読み込み直す）
         refresh: async () => {
-          if (latestRef.current.ragMode !== mode) return 'skipped';
-          return latestRef.current.fetchSessions(mode);
+          if (!isVisibleMode()) return 'skipped';
+          return latestRef.current.fetchSessions(mode, isVisibleMode);
         },
-        isAuthError: (err) => latestRef.current.handleAuthenticationError(err),
+        // 表示中のモードの401はログイン処理へ渡す。別モードの401はこの見張りだけ終了し、画面には触れない。
+        isAuthError: (err) => isVisibleMode()
+          ? latestRef.current.handleAuthenticationError(err)
+          : isUnauthorizedFailure(err),
         stepDeadline: () => sleep(STEP_TIMEOUT_MS),
       }).catch(() => undefined).finally(() => { watchingRef.current.delete(mode); });
     }
     return waiting.length > 0;
   };
+
+  const watchLeftConversations = (): boolean => watchWaitingConversations(newConversation().leave());
 
   /** 表示中のストリームと読み直しを手放す（別の会話へ移る・新しい会話を始める）。サーバーは走り切って回答を保存する */
   const detachStream = () => {
@@ -177,7 +189,16 @@ export function useRagStream(options: RagStreamOptions) {
    */
   const issueRequestId = () => {
     if (latestRef.current.currentSession) newConversation().settle();
-    else newConversation().note(latestRef.current.ragMode);
+    else {
+      const tracker = newConversation();
+      const mode = latestRef.current.ragMode;
+      // 同じ一覧で次の新しい会話を送る時、前の送信がまだ未確定なら、先に手放して見張り対象にする。
+      tracker.leave(mode);
+      tracker.note(mode);
+      // 同じ新しい会話を続けて送る時、前の送信がまだ未確定なら、期限までの一覧確認を続ける。
+      // waiting() は今の送信を手放さないので、画面にいる新しい送信まで誤って「手放した」扱いにしない。
+      watchWaitingConversations(tracker.waiting());
+    }
     return view.issue();
   };
 
