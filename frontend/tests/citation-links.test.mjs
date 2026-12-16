@@ -331,6 +331,28 @@ test('「の」＋数字のすぐ後ろが「つ・項・号・件」のとき�
   }
 });
 
+test('画面と同じ名前（法令名＋条文）の出典でも、条文の後ろの数量を枝番と読まない', () => {
+  // 画面は lawCitationNames で「法令名 条文」の名前も渡す。本文がその名前と同じ書き方（漢数字・空白 1 つ）でも、後ろが数量なら法令名で決め直す
+  const screenTarget = (provision, anchor) => ({
+    names: lawCitationNames('建築基準法施行令', '建築基準法施行令', provision), href: `${LAW_URL}#${anchor}`, provision,
+  });
+  const targets = [screenTarget('第百二十九条', 'Mp-At_129'), screenTarget('第百二十九条の三', 'Mp-At_129_3')];
+  const to129 = `(<${LAW_URL}#Mp-At_129>)`;
+  const cases = [
+    // [本文, リンクにした結果]。行き先はどれも第129条（第129条の3 ではない）
+    ['建築基準法施行令 第百二十九条の三つの要件', `[建築基準法施行令 第百二十九条]${to129}の三つの要件`],
+    ['建築基準法施行令 第百二十九条の三項', `[建築基準法施行令 第百二十九条]${to129}の三項`],
+    ['建築基準法施行令 第129条の 3つの要件', `[建築基準法施行令]${to129} 第129条の 3つの要件`],
+  ];
+  for (const [text, expected] of cases) {
+    assert.equal(linkCitedNames(text, targets), expected, text);
+    assert.deepEqual(numberCitedNames(text, targets).cited, [{ targetIndex: 0, number: 1, pages: [] }], text);
+  }
+  // 数量が続かなければ、今までどおり名前（法令名＋条文）ごとリンクにする
+  assert.equal(linkCitedNames('建築基準法施行令 第百二十九条の三 では', targets),
+    `[建築基準法施行令 第百二十九条の三](<${LAW_URL}#Mp-At_129_3>) では`);
+});
+
 test('条文だけが太字のときも、条文で相手を決める', () => {
   const text = '建築基準法施行令 **第百二十九条の四**';
   assert.equal(linkCitedNames(text, TWO_ARTICLES), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) **第百二十九条の四**`);

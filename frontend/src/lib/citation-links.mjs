@@ -53,6 +53,9 @@ const PROVISION_HEAD = /^(?:附則|別表|第\d+条)/u;
 const ARTICLE_TAIL = /第\d+条(?:の\d+)*$/u;
 // 条文の番号がまだ続く形（「第129条の4」の後ろの「0」、「第129条」の後ろの「の4」「 の4」）。「の一部」は番号の続きではない
 const ARTICLE_CONTINUES = /^(?:\d|[ 　]*の\d+(?!部))/u;
+// 条文で終わる資料名の末尾の「の＋数字」が、枝番ではなく数量や項の番号だった形（「…第129条の3」の後ろに「つ・項・号・件」）
+const BRANCH_TAIL = /の\d+$/u;
+const COUNT_FOLLOWS = /^[つ項号件]/u;
 // 別の法令の名前の頭に当たった形（「建築基準法」の資料が、本文の「建築基準法施行令」に当たる。
 // 「建築基準法施行令の一部を改正する政令」は、改正する側の別の法令。「…の一部を改正する必要がある」のような普通の文は当てはめない）
 // 種類の前に役所の名前が付く形（内閣府令・総理府令・国土交通省令・国家公安委員会規則）も含める。役所の名前は漢字だけに限る
@@ -152,7 +155,10 @@ function pickTarget(candidates, name, whole, afterName) {
     const hrefs = new Set(candidates.map((candidate) => candidate.href));
     return hrefs.size === 1 ? { lawTop: candidates[0].href } : lawTopOf(candidates);
   };
-  if (ARTICLE_TAIL.test(normalizeProvision(name))) {
+  const normalizedName = normalizeProvision(name);
+  if (ARTICLE_TAIL.test(normalizedName)) {
+    // 「法令名 第百二十九条の三」の名前が本文の「…第百二十九条の三つの要件」に当たった時は、短い名前（法令名）で決め直す
+    if (BRANCH_TAIL.test(normalizedName) && COUNT_FOLLOWS.test(normalizedNext)) return SHORTER_NAME;
     return ARTICLE_CONTINUES.test(normalizedNext) ? SHORTER_NAME : onlyOneDestination();
   }
   const following = normalizeBranchSpacing(textAfterName(next));
