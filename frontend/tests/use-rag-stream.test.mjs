@@ -49,7 +49,7 @@ function loadHook({
       if (typeof cleanup === 'function') cleanups.push(cleanup);
     },
   };
-  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], appliedSessions: 0, sessionGuards: [], authChecks: [], visibleSessionIds: [], errors: [], timing: [] };
+  const calls = { get: [], configs: [], reloads: [], reloadModes: [], reloadArgs: [], sessions: 0, sessionModes: [], appliedSessions: 0, appliedSessionIds: [], sessionGuards: [], authChecks: [], visibleSessionIds: [], errors: [], timing: [] };
   const axios = {
     __esModule: true,
     default: { get: async (url, config) => {
@@ -94,7 +94,9 @@ function loadHook({
       const response = await axios.default.get('https://chat.invalid/chat/sessions', { params: { mode } });
       if (shouldApply && !shouldApply()) return 'skipped';
       calls.appliedSessions += 1;
-      return (response.data?.sessions ?? []).map((session) => session.sessionId).filter((id) => typeof id === 'string');
+      const ids = (response.data?.sessions ?? []).map((session) => session.sessionId).filter((id) => typeof id === 'string');
+      calls.appliedSessionIds.push(ids);
+      return ids;
     },
     fetchSessionMessages: (sessionId, mode, stillWanted) => {
       hook.detachStream(); // 画面の fetchSessionMessages と同じく、最初の await より前に呼ぶ
@@ -324,6 +326,7 @@ test('④ 新しい会話の 504 は、後から一覧に出た会話を拾い�
   await settle();
   assert.equal(listReads, 24); // 送信から 120 秒まで、5 秒おき（新しい会話が出ても終えない）
   assert.equal(calls.sessions, 2); // すぐの 1 回と、新しい会話が出た時の 1 回
+  assert.deepEqual(calls.appliedSessionIds.at(-1), ['old', 'new-session']); // 回数ではなく、今回の会話 A が実際に画面へ反映されたことを確認する
   assert.equal(recovering.history.includes(true), false);
 });
 
@@ -650,6 +653,28 @@ test('別モードへ移った後の見張りの 401 はログイン処理を起
     assert.equal(loaded.calls.authChecks.length, changeMode ? 0 : 1);
     loaded.unmount();
   }
+});
+
+test('別モードへ移った後にトークン取得が401なら、見張りを終了し印は残す', async (t) => {
+  const stored = fakeSessionStorage(t);
+  const loaded = loadHook({ currentSession: null });
+  let tokenCalls = 0;
+  loaded.options.getAuthToken = async () => {
+    tokenCalls += 1;
+    loaded.options.ragMode = 'law';
+    loaded.rerender();
+    throw Object.assign(new Error('expired'), { status: 401 });
+  };
+
+  loaded.hook.issueRequestId();
+  loaded.hook.issueRequestId();
+  await settle(50);
+
+  assert.equal(tokenCalls, 1); // 401 の後に、期限まで次の一覧取得を繰り返さない
+  assert.equal(loaded.calls.authChecks.length, 0); // 見えないモードの401でログインへ移さない
+  assert.deepEqual(loaded.calls.errors, []); // 切替先へエラーを出さない
+  assert.equal(stored.size, 1); // A が見つかるか期限が来るまで送信印を保つ
+  loaded.unmount();
 });
 
 test('新しい会話のストリーミングを止めた時も、会話が保存されるまで一覧を確かめ直す（受付が届く前に止めた時も）。受け付けられなかった時（4xx）は確かめ直さない', async (t) => {
