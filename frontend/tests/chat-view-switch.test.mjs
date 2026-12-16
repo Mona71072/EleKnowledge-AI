@@ -11,6 +11,7 @@ import { availableResearchSources, normalizeResearchSources } from '../src/lib/r
 import { completedAnswerTexts, historyToMessages } from '../src/lib/chat-history.mjs';
 import { sortMessagesByTime } from '../src/lib/chat-message-order.mjs';
 import { effectiveChatFilters, initialResearchJob } from '../src/lib/chat-send-helpers.mjs';
+import { createNewConversationTracker, createViewTracker, refreshSessionsWhileWaiting } from '../src/lib/rag-stream.mjs';
 
 // 回答を待つ間に会話を切り替えた時の画面の振る舞い（#CHAT-VIEW-SWITCH）。
 // 画面のコード（app/chat/page.tsx）から関数を取り出し、画面の状態を記録する部屋で動かす（chat-send-error.test.mjs と同じやり方）。
@@ -510,4 +511,78 @@ test('E: 切り替えた後に届いたじっくり調べるの受付が自分�
   context.handleSendMessageFn = compile(handleSendMessage, context);
   await context.handleSendMessageFn();
   assert.equal(context.pendingResearchRequestRef.current, null);
+});
+
+
+// #303 の同期経路への切り替えと #311 の一覧の印を、実際の画面・hook の関数でつなぐ。
+test('遅いトークン取得後の同期送信が 504 になっても、切替先は変えず、新規会話の一覧を確かめ直す', async () => {
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const token = deferred(), postStarted = deferred(), postResult = deferred();
+  const watchWait = deferred(), watchDone = deferred();
+  const tracker = createNewConversationTracker();
+  const view = createViewTracker(() => 'request-A');
+  let ids = [], alive = true, streamCalls = 0, listReads = 0;
+  const displayedLists = [];
+  const { context, screen } = room({
+    getToken: () => token.promise,
+    post: async ({ url, body }) => {
+      postStarted.resolve({ url, body });
+      await postResult.promise;
+      throw httpError(504, { message: 'Endpoint request timed out' });
+    },
+  });
+  const hookAst = sourceOf('../src/hooks/useRagStream.ts');
+  const hookContext = {
+    view, newConversation: () => tracker, setStreamActive() {}, setRecovering() {},
+    ownReloadRef: { current: false }, latestRef: { current: { currentSession: null, ragMode: 'normal',
+      handleAuthenticationError: () => false,
+      fetchSessions: async () => { displayedLists.push([...ids]); if (ids.length) alive = false; },
+    } },
+    aliveRef: { get current() { return alive; } }, watchingRef: { current: new Set() },
+    runRef: { current: null }, recoveryRef: { current: null }, abortRef: { current: null },
+    NEW_CONVERSATION_WATCH_MAX_ATTEMPTS: 2, NEW_CONVERSATION_WATCH_INTERVAL_MS: 5000, STEP_TIMEOUT_MS: 12000,
+    sleep: (ms) => ms === 5000 ? watchWait.promise : new Promise(() => {}),
+    listSessionIds: async () => { listReads += 1; return [...ids]; },
+    refreshSessionsWhileWaiting: (options) => {
+      const pending = refreshSessionsWhileWaiting(options);
+      pending.then(watchDone.resolve);
+      return pending;
+    },
+  };
+  for (const name of ['watchLeftConversations', 'detachStream', 'issueRequestId']) {
+    hookContext[name] = compile(findVariable(hookAst, name), hookContext);
+  }
+  context.issueRequestId = hookContext.issueRequestId;
+  context.detachStream = hookContext.detachStream;
+  context.streamingAllowedFor = () => true;
+  context.runStream = async () => { streamCalls += 1; return 'handled'; };
+  const sending = context.handleSendMessageFn();
+  context.handleNewSessionFn();
+  screen.messages = [{ id: 'user-B', role: 'user', content: '会話Bの質問' }];
+  screen.loading = true; // B の送信はまだ待っている
+  token.resolve('synthetic-token');
+  const request = await postStarted.promise;
+  assert.match(request.url, /\/rag\/query$/u);
+  assert.equal(request.body.sessionId, null);
+  assert.equal(request.body.query, '会話Aの質問');
+  assert.equal(streamCalls, 0);
+  assert.equal(tracker.waiting()[0]?.scope, 'normal', '#311 の印が手放した新規会話を追う');
+  postResult.resolve(); // Gateway の 29 秒上限を模擬する
+  await sending;
+  assert.deepEqual(screen.messages.map((message) => message.id), ['user-B']);
+  assert.equal(screen.error, '');
+  assert.equal(screen.input, '');
+  assert.equal(screen.loading, true);
+  assert.equal(screen.streamingMessageId, null);
+  ids = ['session-A']; // Lambda が 504 の後に保存した
+  watchWait.resolve();
+  await watchDone.promise;
+  assert.ok(listReads >= 2, '一覧を再確認する');
+  assert.deepEqual(displayedLists.at(-1), ['session-A'], '後から保存された会話を一覧に出す');
+  assert.equal(screen.error, '');
+  assert.equal(screen.loading, true);
 });
