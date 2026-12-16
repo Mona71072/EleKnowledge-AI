@@ -279,7 +279,10 @@ def resolve_user_pool_id(cloudformation: Any, env: str, project: str) -> str:
                 return export["Value"]
         token = resp.get("NextToken")
         if not token:
-            raise LookupFailed(f"Export {name} が見つかりません。--user-pool-id で指定してください。")
+            raise LookupFailed(
+                f"CloudFormation Export {name} が見つかりません。"
+                "--env と --project を確認し、対象環境の User Pool ID の Export が作成されていることを確認してください。"
+            )
         kwargs["NextToken"] = token
 
 

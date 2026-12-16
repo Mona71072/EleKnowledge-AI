@@ -266,7 +266,9 @@ def test_user_pool_id_comes_from_export_not_hardcoded():
 def test_user_pool_id_missing_export_gives_guidance():
     with pytest.raises(cr.LookupFailed) as info:
         cr.resolve_user_pool_id(FakeCfn([]), "dev", "EleKnowledge")
-    assert "--user-pool-id" in str(info.value)
+    message = str(info.value)
+    assert "--env" in message and "--project" in message and "Export" in message
+    assert "--user-pool-id" not in message
 
 
 # ----------------------------------------------------------------------------- main とエラー案内（偽 Session）
@@ -298,6 +300,20 @@ def _factory(session):
     def make(**_kwargs):
         return session
     return make
+
+
+def test_explicit_pool_cannot_bypass_missing_export(monkeypatch):
+    session = FakeSession([], cfn=FakeCfn([]))
+    args = cr.parse_args(["--env", "prd", "--project", "Other", "--user-pool-id", "pool-private"])
+    monkeypatch.setattr(cr, "list_admin_subs", lambda *_: pytest.fail("Cognito must not be called"))
+
+    with pytest.raises(cr.LookupFailed) as info:
+        cr.run(args, session_factory=_factory(session))
+
+    message = str(info.value)
+    assert "Other-prd-CognitoUserPoolId" in message
+    assert "--env" in message and "--project" in message
+    assert "pool-private" not in message
 
 
 def _client_error(code):
