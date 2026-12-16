@@ -318,6 +318,31 @@ test('復旧時の表示用 GET は、期待する clientRequestId の回答行�
   assert.equal(context.current, 'A');
 });
 
+/** useRagStream({ … }) に渡す設定のうち、`name` の値（式の文字列）を返す。 */
+function useRagStreamOption(name) {
+  let found;
+  function visit(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(ast) === 'useRagStream' && ts.isObjectLiteralExpression(node.arguments[0])) {
+      const property = node.arguments[0].properties.find((p) => ts.isPropertyAssignment(p) && p.name.getText(ast) === name);
+      if (property) found = property.initializer.getText(ast);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  assert.ok(found, `useRagStream に ${name} を渡していること`);
+  return found;
+}
+
+test('番人: useRagStream へ渡す fetchSessionMessages の中継は、4 つ目の引数（期待する clientRequestId）をそのまま渡す', () => {
+  // #315 との衝突を解く時に手で直す所。中継で 4 つ目を落とすと、読み直しの照合が黙って飛ばされる（#325）
+  const calls = [];
+  const relay = compile(useRagStreamOption('fetchSessionMessages'), { fetchSessionMessages: (...args) => calls.push(args) });
+  const stillWanted = () => true;
+  relay('session-A', 'normal', stillWanted, 'expected-request-id');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], ['session-A', 'normal', stillWanted, 'expected-request-id']);
+});
+
 function sessionLoadContext() {
   const { context, events } = setup();
   context.detachStream = () => {};
