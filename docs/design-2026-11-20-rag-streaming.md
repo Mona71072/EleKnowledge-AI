@@ -111,8 +111,6 @@ related-code:
 
 ### 2.2 関数の設定
 
-> 最終検証: 2026-12-15 — `develop` `71a886b8` の `infrastructure/sam/phase2-template.yaml` を照合。Lambda の既定タイムアウトは 120 秒、API Gateway の `TimeoutInMillis` は 120000 固定。AWS 環境の値は未確認。
-
 | 項目 | 値 | 根拠 |
 |---|---|---|
 | ランタイム | python3.13・x86_64 | `rag` と同じ |
@@ -121,10 +119,8 @@ related-code:
 | 環境変数 | `AWS_LAMBDA_EXEC_WRAPPER=/opt/bootstrap`、`AWS_LWA_INVOKE_MODE=response_stream`、`PORT=8080` | 同上 |
 | タイムアウト | 120 秒 | 同期の実績は p99 51 秒（30 日・113 件）。その約 2 倍。試した後に見直す |
 | メモリ | `rag` と同じ値 | 処理が同じ |
-| 統合 | `ResponseTransferMode: STREAM`、URI は `/2021-11-15/functions/{arn}/response-streaming-invocations`。現行の `TimeoutInMillis` は 120000 固定。変更時は Lambda と API Gateway の値を合わせて更新する | API Gateway 開発者ガイド |
+| 統合 | `ResponseTransferMode: STREAM`、URI は `/2021-11-15/functions/{arn}/response-streaming-invocations`、`TimeoutInMillis` はタイムアウトに合わせる | API Gateway 開発者ガイド |
 | 権限 | `rag` の権限に `bedrock:InvokeModelWithResponseStream` を足す | S3 |
-
-現行の `phase2-template.yaml` では、Lambda の `RagStreamLambdaTimeout` は既定 120 秒、API Gateway の `TimeoutInMillis` は 120000 固定。Lambda の値だけを上書きしても、API Gateway の値は変わらない。今後タイムアウトを変更するときは、会話一覧の確かめ直し期限 120 秒（§5.1）と、100 秒で知らせる監視（§6.4）も合わせて確認する。
 
 **SAM の書き方（確認済み）:** `AWS::Serverless::Function` の `Api` イベントに `ResponseTransferMode: RESPONSE_STREAM` と `TimeoutInMillis` を書く（SAM 開発者ガイド「Api」）。メソッドを直接足す必要はない。
 
@@ -303,11 +299,9 @@ Claude や ChatGPT などで広く使われている型のうち、Ele-Knowledge
 - 届く間隔が 10 秒を超えた問は無く、空の行（S6）は 1 回も送られなかった。間が空いた後の 1 問目（検索に約 17 秒）で空の行が出ることは、この計測では確かめていない。
 - 最初の反応の最大 0.60 秒は、聞き返しの 1 問（関数の起動直後）。
 
-### 6.3 当初案のアラーム（2026-11時点）
+### 6.3 アラーム: 今の形と、合わなくなる点
 
-> ここは当初案の履歴。15 分 p90 と同期の 25 秒最大アラームは、現行の監視テンプレートの条件ではない。現行の定義は 6.4 を参照。
-
-| アラーム | 当時の条件 | 前提 |
+| アラーム | 今の条件 | 前提 |
 |---|---|---|
 | `P2-rag-duration-p90` | `rag` の実行時間の 9 割が 15 分で 20 秒超 | 29 秒の上限に近づいている |
 | `P1-rag-duration-max` | `rag` の 1 回の実行が 25 秒超（5 分） | 利用者が 504 を見た可能性が高い |
@@ -316,27 +310,24 @@ Claude や ChatGPT などで広く使われている型のうち、Ele-Knowledge
 - ストリーミングでは 29 秒を超えても失敗ではないので、「25 秒超＝利用者がエラーを見た」の前提が成り立たない。
 - ストリーミングで利用者が困るのは、最初の文字が出るまでが長い時と、関数の制限時間（120 秒）で切れる時。
 
-### 6.4 現行の監視テンプレート（2026-12-15 確認）
+### 6.4 アラームの案
 
-> 最終検証: 2026-12-16 — `develop` `71a886b8` の `infrastructure/sam/monitoring-template.yaml` と `docs/ops-runbook.md` を照合（2026-12-15）。`HasRagStream` で作るアラーム 6 つが表にそろっていること、全文の p90 のフィルターの条件、しきい値の見直しの時期を同じ 2 つと照合（2026-12-16）。ここでは IaC の定義を記載しており、各アラームの環境別の配備状況は確認していない。
-
-| アラーム | 対象 | 条件（IaC定義） | 根拠 |
+| アラーム | 対象 | 条件（案） | 根拠 |
 |---|---|---|---|
-| `P2-rag-duration-p90` | 同期 `rag` | `rag_request` の `latencyMs`（route `/rag/query`、status 200 または 500 以上）から作る 5 分ごとの p90 が 20 秒超となる区切りが、直近 1 時間の 12 区切り中 3 つ以上 | `RagRequestLatencyFilter` → `RequestLatencyMs`。1 件の遅い質問では鳴らさない |
-| `P1-rag-duration-max` | 同期 `rag` | **廃止**。25 秒超の最大値アラームは現行IaCにない | 1 件ごとに鳴り p90 と重複したため 2026-12-03 に削除。実際の 504 は `P1-rag-api-5xx` で通知 |
-| `P1-rag-stream-duration-max` | `rag-stream` | Lambda `Duration` の最大値が 5 分で 100 秒超 | 120 秒の関数タイムアウト手前を検知 |
-| `P2-rag-stream-duration-p90` | `rag-stream` の通常モード（`mode=normal`） | `rag_request` の `latencyMs`（`streamed: true`、status 200 または 500 以上）から作る 5 分ごとの p90 が 20 秒超となる区切りが、直近 1 時間の 12 区切り中 3 つ以上 | `RagStreamLatencyFilter` → `StreamLatencyMs`。法令モードは数えず、`StreamLawLatencyMs` に記録のみ |
-| `P2-rag-stream-first-text-p90` | `rag-stream` | `rag_request` の `firstDeltaMs` から作る 5 分ごとの p90 が 10 秒超となる区切りが、直近 1 時間の 12 区切り中 3 つ以上 | `RagStreamFirstTextFilter` → `StreamFirstTextMs`。1 文字も出ない要求は対象外 |
-| `P1-rag-stream-answer-lost` | `rag-stream` | `streamed: true` かつ `statusCode` が 500 以上の行が 5 分で 1 件以上 | `rag_request` 行。開始後の失敗は API Gateway では 200 に見える |
-| `P1-rag-stream-errors` | `rag-stream` Lambda | Lambda `Errors` が 5 分で 1 件以上 | 関数エラーやタイムアウトを検知 |
-| `P1-rag-stream-throttles` | `rag-stream` Lambda | Lambda `Throttles` が 5 分で 1 件以上 | 同時実行の上限で呼び出しが断られたことを検知（2026-12-09 に追加、#312） |
+| `P2-rag-duration-p90`（今のまま） | `rag` | 9 割が 20 秒超 | 同期は法令モード・先輩チャット・やり直しで残る |
+| `P1-rag-duration-max`（今のまま） | `rag` | 最大が 25 秒超 | 同上。29 秒の上限は同期では残る |
+| `P1-rag-stream-duration-max`（新設） | `rag-stream` | 最大が 100 秒超（5 分） | 制限時間 120 秒の手前。ここまで行くと回答が切れる |
+| `P2-rag-stream-duration-p90`（新設） | `rag-stream` | 9 割が 20 秒超（15 分） | 処理は同期と同じ。実測の 9 割は 14.6 秒 |
+| `P2-rag-stream-first-text-p90`（新設） | `rag_request` の `firstDeltaMs` | 9 割が 10 秒超（15 分） | 実測は約 0.5〜1.5 秒。遅い検索（約 17 秒）が続くと超える |
 
-同期・ストリーミングの p90 は、Lambda の実行時間ではなく `rag_request` 行のリクエスト時間を MetricFilter で集計する。p90 は 5 分単位で計算し、壁時計に揃えた直近 12 区切りを評価して、そのうち 3 区切り以上の超過で通知する。最初の文字の p90 だけは `firstDeltaMs` を使う。各 p90 の閾値と計測元は上表および監視テンプレートを正とする。
+| `P1-rag-stream-answer-lost`（新設） | `rag_request` の `streamed: true` かつ `statusCode` が 500 以上 | 5 分で 1 件以上 | 始まった後の失敗は API Gateway では 200 に見えるので、今の 5XX のアラームに乗らない。回答が保存されていないので、読み直しでも出せない |
+| `P1-rag-stream-errors`（新設） | `rag-stream` の Lambda の Errors | 5 分で 1 件以上 | 制限時間（120 秒）で切れた・起動に失敗した。この場合も回答は保存されない |
 
 - **読み直しでも出せない時を知らせる（itai、2026-11-20）:** 途中で通信が切れても、回答はサーバーが保存するので、画面が履歴から読み直して出す。それでも出せないのは「サーバーが回答を保存できなかった」時で、上の 2 つ（`answer-lost`・`errors`）がその通知になる。画面には「回答を最後まで受け取れませんでした。少し待ってから、この会話を開き直してください」と出る。
 - 利用者の回線が 60 秒を超えて切れたままの時は、回答は保存されていて、つながれば読める。この場合は通知しない（サーバー側に直すものが無い）。
-- ストリーミング関連の監視リソースは、監視テンプレートの `RagStreamFunctionName` が指定され、`HasRagStream` が成立する環境だけに作る。これは phase2 側の機能切替 `RagStreamingEnabled` とは別の条件。
-- しきい値は 30 問（続けて流した計測）から決めた初期値。オンにして 2 週間の実績を見て見直す（[運用ランブック](ops-runbook.md) §5.9 と同じ）。
+- 新設の 5 つは、`RagStreamingEnabled` が `true` の環境だけに作る。
+- 最初の文字までの時間は Lambda の標準の数字に無いので、ログ（`firstDeltaMs`）から数字を作る設定が要る。
+- しきい値は 30 問（続けて流した計測）から決めた初期値。オンにして 2 週間の実績を見て直す。
 - **見えないもの:** 途中で通信が切れて、読み直しで出せた回答の件数は、サーバーからは分からない（200 で正常に見える）。件数を知るには、画面から「途切れた」を送る仕組みが要る。今回は入れず、利用の様子を見て決める。
 - 今の `rag-api` の 5XX のアラーム（`P1-rag-api-5xx`）は、同じ API なので新しい経路にもそのまま効く。
 
@@ -635,7 +626,7 @@ Claude や ChatGPT などで広く使われている型のうち、Ele-Knowledge
 
 **同期の法令の経路:** 残す（L9）。同期の 29 秒の上限で切れたときは、#255 の読み直しが受け皿になる。
 
-**監視:** L10。`rag_request` の行にはすでに `mode` がある（`telemetry.log_request`）ので、フィルターに条件を足すだけで分けられる見込み。#254 時点の同期アラーム案（25 秒超え・p90）は当時の記録であり、現行の同期 p90 条件と最大値アラームの扱いは 6.4 を参照。
+**監視:** L10。`rag_request` の行にはすでに `mode` がある（`telemetry.log_request`）ので、フィルターに条件を足すだけで分けられる見込み。#254 の同期のアラーム（25 秒超え・p90）は、法令が同期で残る間は今のまま法令も数える。
 
 **費用:** Bedrock のトークンの量は、ストリーミングにしても変わらない（同じ要求を別の呼び方で送るだけ）。引用をオンにすると、入力が 1 問あたり約 2,500〜3,400 トークン増える（10.2、#270 の実測）。Lambda は同期の `rag` の代わりに `rag-stream` が同じ時間だけ動く。
 
