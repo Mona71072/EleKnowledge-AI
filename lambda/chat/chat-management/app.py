@@ -1007,52 +1007,22 @@ def update_message_feedback(
         raise
 
 
-def _failure_session_messages(session_id: str, cache: dict) -> list:
-    """失敗一覧で使う、削除されていない同一会話の履歴を取得する。"""
+def _session_user_query_before(session_id: str, assistant_ts: str, cache: dict) -> str:
+    """同一セッションで、assistant の直前 user 文を返す（失敗一覧用）。"""
     if session_id not in cache:
         try:
             msgs = get_session_messages(session_id, fetch_all=True)
         except ClientError:
             msgs = []
         cache[session_id] = msgs
-    return cache[session_id]
-
-
-def _session_user_query_before(session_id: str, assistant_ts: str, cache: dict) -> str:
-    """元の質問 ID を持たない旧データに、従来の時刻照合を使う。"""
     prev = ''
-    for msg in _failure_session_messages(session_id, cache):
+    for msg in cache[session_id]:
         ts = msg.get('timestamp') or ''
         if ts >= assistant_ts:
             break
         if msg.get('role') == 'user':
             prev = (msg.get('content') or '').strip()
     return prev
-
-
-def _failure_user_query(item: dict, cache: dict) -> str:
-    """明示された質問が見つからない場合は、別の質問で穴埋めしない。"""
-    session_id = item.get('sessionId') or ''
-    if 'clarificationQuestionMessageId' not in item:
-        return _session_user_query_before(session_id, item.get('timestamp') or '', cache)
-    question_id = item['clarificationQuestionMessageId']
-    user_id = item.get('userId')
-    if not session_id or not user_id or not isinstance(question_id, str) or not question_id:
-        return ''
-    for msg in _failure_session_messages(session_id, cache):
-        if (
-            msg.get('messageId') == question_id
-            and msg.get('sessionId') == session_id
-            and msg.get('userId') == user_id
-            and msg.get('role') == 'user'
-            and not msg.get('deleted')
-        ):
-            ttl = msg.get('ttl')
-            if ttl is not None and (not isinstance(ttl, (int, Decimal)) or ttl <= time.time()):
-                return ''
-            content = msg.get('content')
-            return content.strip() if isinstance(content, str) else ''
-    return ''
 
 
 def _previous_assistant_was_clarify(session_id: str, assistant_ts: str, cache: dict) -> bool:
@@ -1154,7 +1124,7 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
     for item in collected:
         ts = item.get('timestamp') or ''
         session_id = item.get('sessionId') or ''
-        user_query = _failure_user_query(item, session_cache)
+        user_query = _session_user_query_before(session_id, ts, session_cache)
         candidates = item.get('pageCandidates') or []
         top_docs = []
         for c in candidates[:5]:
@@ -1680,17 +1650,11 @@ def lambda_handler(event, context):
                     }, ensure_ascii=False),
                 }
 
-            # 管理者の失敗一覧用の内部属性は、会話取得 API に載せない。
-            public_messages = []
-            for message in messages:
-                public_message = dict(message)
-                public_message.pop('clarificationQuestionMessageId', None)
-                public_messages.append(public_message)
             return {
                 'statusCode': 200,
                 'headers': headers,
                 'body': json.dumps(
-                    {'messages': public_messages, 'readOnly': not is_owner},
+                    {'messages': messages, 'readOnly': not is_owner},
                     cls=DecimalEncoder, ensure_ascii=False)
             }
         
