@@ -405,6 +405,9 @@ Resources:
       # 値は '2.0' のまま（定義の形式は Swagger 2.0 で変わらない）。消さないこと。
       OpenApiVersion: '2.0'
       Auth:
+        # ブラウザーはプリフライト（OPTIONS）にトークンを付けない。認証を付けると 401 になり本リクエストが送られないため外す
+        # （phase2 の RagApi・ChatApi と同じ。IP のリソースポリシーと WAF は OPTIONS にも残る）
+        AddDefaultAuthorizerToCorsPreflight: false
         DefaultAuthorizer: CognitoAuthorizer
         Authorizers:
           CognitoAuthorizer:
