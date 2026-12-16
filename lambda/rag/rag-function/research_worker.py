@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import os
+import random
 import re
 import time
 import unicodedata
@@ -41,6 +42,8 @@ MAX_CLAIM_CHARS = 2000
 MAX_UNKNOWN_POINTS = 20
 JOB_RUNTIME_SECONDS = 180
 # claim が TransactionConflict で取り消され、読み直してもまだ queued の時のやり直し（回数と待ちの単位）
+# 待ちは 0.2〜0.4 秒、次が 0.4〜0.8 秒。この表の TransactWriteItems は実測で最大 73 ミリ秒（itai の環境・2026-12-16 までの 60 日・237 回）
+# なので、相手のトランザクションが終わるのを待つには足りる。揺らぎは、同時に取り消された 2 つのワーカーが同時にやり直さないため
 CLAIM_CONFLICT_RETRIES = 2
 CLAIM_CONFLICT_WAIT_SECONDS = 0.2
 CLAIM_PREFIX = "research-"  # 2026-11-14 より前の回答の行の ID（research-<jobId>）
@@ -1490,7 +1493,7 @@ def _claim_job(client, table_name, job, lease_token, now):
                 return False
             if attempt == CLAIM_CONFLICT_RETRIES:
                 raise
-            time.sleep(CLAIM_CONFLICT_WAIT_SECONDS * (attempt + 1))
+            time.sleep(CLAIM_CONFLICT_WAIT_SECONDS * (attempt + 1) * random.uniform(1.0, 2.0))
 
 
 def _fail_queued(client, table_name, job, error_code):

@@ -689,6 +689,7 @@ def _claim_conflict_handler(monkeypatch, claim_errors, status_after_conflict):
     class FakeClient:
         def __init__(self):
             self.reads = []
+            self.sleeps = []
 
         def get_item(self, **kwargs):
             self.reads.append(kwargs)
@@ -706,7 +707,7 @@ def _claim_conflict_handler(monkeypatch, claim_errors, status_after_conflict):
     monkeypatch.setattr(research_worker.boto3, "resource", lambda *_args, **_kwargs: FakeResource())
     monkeypatch.setattr(research_worker.boto3, "client", lambda *_args, **_kwargs: client)
     monkeypatch.setattr(research_worker.job_store, "claim_research_job", claim)
-    monkeypatch.setattr(research_worker.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(research_worker.time, "sleep", client.sleeps.append)
     return job_id, client, claims
 
 
@@ -738,6 +739,11 @@ def test_claim_transaction_conflict_still_queued_after_retries_is_raised(monkeyp
         research_worker.lambda_handler({"jobId": job_id}, SimpleNamespace())
     assert len(claims) == research_worker.CLAIM_CONFLICT_RETRIES + 1
     assert len(client.reads) == research_worker.CLAIM_CONFLICT_RETRIES + 1
+    # やり直しの前の待ちは、回ごとに伸び、揺らぎを持つ（同時に取り消された相手と同じ時にやり直さない）
+    base = research_worker.CLAIM_CONFLICT_WAIT_SECONDS
+    assert len(client.sleeps) == research_worker.CLAIM_CONFLICT_RETRIES
+    for index, waited in enumerate(client.sleeps):
+        assert base * (index + 1) <= waited <= base * (index + 1) * 2
     output = capsys.readouterr().out
     assert '"event":"research_worker_unhandled"' in output
     assert "research_job_not_claimed" not in output
