@@ -29,6 +29,23 @@ def action_event(number=None):
     }
 
 
+def request_body_event(number):
+    # 実際の POST /site-info（apiSchema）は、工事番号を requestBody の properties に入れて呼ぶ
+    return {
+        "actionGroup": "SiteInfo",
+        "apiPath": "/site-info",
+        "httpMethod": "POST",
+        "parameters": [],
+        "requestBody": {
+            "content": {
+                "application/json": {
+                    "properties": [{"name": "constructionNumber", "type": "string", "value": number}],
+                },
+            },
+        },
+    }
+
+
 def assert_action_response(result, status, body):
     assert result == {
         "messageVersion": "1.0",
@@ -49,6 +66,30 @@ def test_missing_site_is_distinct_from_database_failure(db_search):
     result = module.lambda_handler(action_event("AB123456"), None)
 
     assert_action_response(result, 400, "エラー: 該当工事番号の現場情報が見つかりません")
+    table.get_item.assert_called_once_with(Key={"constructionNumber": "AB123456"})
+
+
+def test_request_body_missing_site_is_distinct_from_database_failure(db_search):
+    module, table = db_search
+    table.get_item.return_value = {}
+
+    result = module.lambda_handler(request_body_event("AB123456"), None)
+
+    assert_action_response(result, 400, "エラー: 該当工事番号の現場情報が見つかりません")
+    table.get_item.assert_called_once_with(Key={"constructionNumber": "AB123456"})
+
+
+def test_request_body_existing_site_returns_formatted_information(db_search):
+    module, table = db_search
+    table.get_item.return_value = {"Item": {"constructionNumber": "AB123456", "sitesName": "検証現場"}}
+
+    result = module.lambda_handler(request_body_event("AB123456"), None)
+
+    assert_action_response(
+        result,
+        200,
+        "工事番号: AB123456\n現場名: 検証現場\n現場番号: 不明\n\n設置機器情報:\n  機種: 不明\n  制御システム: 不明",
+    )
     table.get_item.assert_called_once_with(Key={"constructionNumber": "AB123456"})
 
 
