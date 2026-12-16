@@ -310,6 +310,27 @@ test('枝番が続く別の条文（第百二十九条の四十）を、第百�
   assert.equal(linkCitedNames(spacedMultiBranch, [ART_129_13]), `${LAW_TOP} 第129条 の 13 の 3`);
 });
 
+test('「の」＋数字のすぐ後ろが「つ・項・号・件」のときは、枝番と読まない（数量や項の番号で別の条文を開かない）', () => {
+  const ART_129 = lawArticle('第百二十九条', 'Mp-At_129');
+  const ART_129_4 = lawArticle('第百二十九条の四', 'Mp-At_129_4');
+  const linked = (anchor) => `[建築基準法施行令](<${LAW_URL}#${anchor}>)`;
+  const cases = [
+    // [本文の条文の後ろ, 出典（左から順に渡す）, リンク先, numberCitedNames の targetIndex]
+    [' 第129条の 3つの要件', [ART_129, ART_129_3], 'Mp-At_129', 0],
+    [' 第129条 の 4項を参照。', [ART_129, ART_129_4], 'Mp-At_129', 0],
+    [' 第129条の3つの要件', [ART_129, ART_129_3], 'Mp-At_129', 0],
+    [' 第百二十九条の三つの要件', [ART_129, ART_129_3], 'Mp-At_129', 0],
+    [' 第129条の2号', [ART_129, lawArticle('第百二十九条の二', 'Mp-At_129_2')], 'Mp-At_129', 0],
+    [' 第129条 の 2件の改正', [ART_129, lawArticle('第百二十九条の二', 'Mp-At_129_2')], 'Mp-At_129', 0],
+    // 「第」で始まる項の書き方は、今までどおり枝番の条文
+    [' 第129条 の 4第1項', [ART_129, ART_129_4], 'Mp-At_129_4', 1],
+  ];
+  for (const [rest, targets, anchor, targetIndex] of cases) {
+    assert.equal(linkCitedNames(`建築基準法施行令${rest}`, targets), `${linked(anchor)}${rest}`, rest);
+    assert.deepEqual(numberCitedNames(`建築基準法施行令${rest}`, targets).cited, [{ targetIndex, number: 1, pages: [] }], rest);
+  }
+});
+
 test('条文だけが太字のときも、条文で相手を決める', () => {
   const text = '建築基準法施行令 **第百二十九条の四**';
   assert.equal(linkCitedNames(text, TWO_ARTICLES), `[建築基準法施行令](<${LAW_URL}#Mp-At_129_4>) **第百二十九条の四**`);
