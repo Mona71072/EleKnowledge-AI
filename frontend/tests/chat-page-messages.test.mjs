@@ -82,11 +82,11 @@ function chatContext(overrides) {
     setSessions: (value) => events.sessions.push(value),
     researchPollerRef: { current: { stopAll() {} } }, pendingResearchRequestRef: { current: null },
     setResearchJob() {}, setResearchRateLimited() {}, setMessages() {}, setStreamingMessages() {}, setStreamingMessageId() {},
-    setCurrentSession() {}, setReadOnlySession() {}, resumeResearchJob: async () => {}, sortMessagesByTime: (items) => items,
+    setCurrentSession() {}, setReadOnlySession() {}, resumeResearchJob: async () => {}, sortMessagesByTime: (items) => items, setLoading() {},
     ragMode: 'normal', CHAT_API_URL: 'https://chat.invalid', sessions: [], currentSession: null,
     navigator: { clipboard: { writeText: async () => { throw new Error('NotAllowedError'); } } },
     setCopiedMessageId() {}, setTimeout,
-    CHAT_PAGE_MESSAGES, chatLoadErrorMessage, viewEpochRef: { current: 0 },
+    CHAT_PAGE_MESSAGES, chatLoadErrorMessage, viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
     detachStream() {}, // 届いた順に出す処理の切り離し（#250）
     sessionLoadRef: { current: 0 }, // 会話の読み込みの通し番号（#255）
     sessionListLoadRef: { current: 0 }, sessionListModeRef: { current: 'normal' },
