@@ -6,7 +6,6 @@ Knowledge Base から機種別トラブル事例を検索
 import json
 import logging
 import os
-import time
 from typing import Dict, Any, List
 import boto3
 

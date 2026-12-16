@@ -1,5 +1,6 @@
 """chat-management: レビュー指摘の回帰テスト。"""
 import importlib.util
+import json
 import os
 import sys
 from pathlib import Path
@@ -128,3 +129,59 @@ def test_failure_user_query_uses_full_cached_session_for_old_and_new_assistants(
     assert mod._previous_assistant_was_clarify("s1", messages[3]["timestamp"], cache)
     assert table.query.call_count == 3
     assert all(call.kwargs["ScanIndexForward"] is True for call in table.query.call_args_list)
+
+
+def test_failure_list_uses_original_question_even_when_other_rows_share_its_timestamp():
+    mod, table = load_app()
+    older = {"messageId": "m-old", "sessionId": "s1", "userId": "u1",
+             "role": "user", "timestamp": "2026-12-14T12:00:00Z", "content": "前の質問"}
+    same_time = "2026-12-14T12:00:01Z"
+    wanted = dict(older, messageId="m-a", timestamp=same_time, content="元の質問")
+    unrelated = dict(wanted, messageId="m-b", content="別の質問")
+    assistant = dict(wanted, messageId="m-c", role="assistant", feedback="bad",
+                     responseType="clarify", clarificationQuestionMessageId="m-a")
+    legacy = dict(assistant, messageId="m-d")
+    del legacy["clarificationQuestionMessageId"]
+    table.query.return_value = {"Items": [older, wanted, unrelated, assistant, legacy]}
+    read_result = {"items": [assistant, legacy], "readCount": 2, "incomplete": False,
+                   "newestDayRead": None, "oldestDayRead": None, "partialDay": None}
+    with patch.object(mod, "_query_days_newest_first", return_value=read_result):
+        failures = mod.list_failure_messages()["failures"]
+    assert {row["messageId"]: row["userQuery"] for row in failures} == {
+        "m-c": "元の質問", "m-d": "前の質問",
+    }
+    assert table.query.call_count == 1
+
+
+def test_failure_list_does_not_guess_when_explicit_question_cannot_be_used():
+    mod, _ = load_app()
+    earlier = {"sessionId": "s1", "userId": "u1", "messageId": "earlier",
+               "role": "user", "timestamp": "2026-12-14T12:00:00Z", "content": "別の質問"}
+    wanted = dict(earlier, messageId="qid", content="見せてはいけない")
+    assistant = dict(earlier, role="assistant", messageId="reply",
+                     timestamp="2026-12-14T12:00:01Z", clarificationQuestionMessageId="qid")
+    for other in (None, dict(wanted, sessionId="s2"), dict(wanted, userId="u2"),
+                  dict(wanted, role="assistant"), dict(wanted, deleted=True),
+                  dict(wanted, ttl=1)):
+        history = [earlier] + ([other] if other else [])
+        assert mod._failure_user_query(assistant, {"s1": history}) == ""
+    for bad_id in ("", 17, None):
+        assert mod._failure_user_query(dict(assistant, clarificationQuestionMessageId=bad_id),
+                                       {"s1": [earlier, wanted]}) == ""
+
+
+def test_session_messages_response_does_not_expose_internal_clarification_question_id():
+    mod, _ = load_app()
+    message = {"messageId": "reply", "sessionId": "s1", "userId": "u1",
+               "role": "assistant", "responseType": "clarify", "clarificationQuestionMessageId": "qid"}
+    event = {"httpMethod": "GET", "path": "/chat/sessions/s1/messages",
+             "pathParameters": {"sessionId": "s1"},
+             "requestContext": {"authorizer": {"claims": {"sub": "u1"}}}}
+    with patch.object(mod, "owns_session", return_value=True), patch.object(
+        mod, "get_session_messages", return_value=[message]
+    ):
+        response = mod.lambda_handler(event, None)
+    assert response["statusCode"] == 200
+    assert json.loads(response["body"])["messages"][0]["messageId"] == "reply"
+    assert "clarificationQuestionMessageId" not in json.loads(response["body"])["messages"][0]
+    assert message["clarificationQuestionMessageId"] == "qid"
