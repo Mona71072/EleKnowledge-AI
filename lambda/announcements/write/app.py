@@ -24,7 +24,7 @@ import time
 from typing import Optional
 
 import boto3
-from boto3.dynamodb.conditions import Attr, Key
+from boto3.dynamodb.conditions import Key
 from botocore.exceptions import ClientError
 
 from timeutil import normalize_utc_iso, now_utc_iso

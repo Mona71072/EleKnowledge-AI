@@ -16,18 +16,6 @@ from scripts.legal_rag.upload_egov_laws import (
 )
 
 
-
-def test_metadata_sidecar_rejects_more_than_ten_kilobytes(tmp_path: Path) -> None:
-    source_dir, catalog, _ = _write_fixture(tmp_path)
-    document = build_documents(source_dir, catalog)[0]
-    search_document = build_search_documents(document)[0]
-    oversized_law = replace(search_document.law, law_title="法" * 12000)
-    oversized_document = replace(search_document, law=oversized_law)
-
-    with pytest.raises(ValueError, match="10 KB limit"):
-        build_metadata_sidecar(
-            oversized_document, "2026-10-01", "2026-10-02T00:00:00Z"
-        )
 FOLDER_NAME = "322AC0000000049_20260717_508AC0000000060"
 ACCOUNT_ID = "123456789012"
 

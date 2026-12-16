@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from test_rag_stream import _event, _kb_result, handler_env  # noqa: F401  (handler_env は fixture)
+from test_rag_stream import _event, _kb_result, handler_env as handler_env
 
 
 @pytest.fixture(scope='module')

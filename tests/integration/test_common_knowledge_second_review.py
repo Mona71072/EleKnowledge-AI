@@ -5,8 +5,8 @@
 """
 import pytest
 
-from test_common_knowledge_i1 import (  # noqa: F401  (env is a fixture)
-    SAFETY_MARKDOWN, approved, call, draft, env, restart, saved,
+from test_common_knowledge_i1 import (
+    SAFETY_MARKDOWN, approved, call, draft, env as env, restart, saved,
 )
 
 

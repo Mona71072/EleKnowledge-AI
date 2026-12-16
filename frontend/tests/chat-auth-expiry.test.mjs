@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { effectiveChatFilters, initialResearchJob } from '../src/lib/chat-send-helpers.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -47,7 +48,11 @@ function setup() {
     researchPollerRef: { current: { stopAll: () => { events.stopped += 1; } } },
     pendingResearchRequestRef: { current: null },
     searchWait: { text: '', recordAnswer() {} },
-    setError: (error) => events.errors.push(error),
+    errorState: '',
+    setError: (value) => {
+      context.errorState = typeof value === 'function' ? value(context.errorState) : value;
+      events.errors.push(context.errorState);
+    },
     setLoading() {}, setIsLoadingSessions() {}, setResearchJob() {}, setResearchRateLimited() {},
     setMessages() {}, setInput() {}, textareaRef: { current: null },
     ragMode: 'normal', answerMode: 'research', researchModeAvailable: true,
@@ -68,12 +73,13 @@ function setup() {
     recovering: false,
     // fetchSessionMessages の呼び出しの通し番号（最後に呼ばれたものだけを画面に出す）
     sessionLoadRef: { current: 0 },
+    sessionListLoadRef: { current: 0 }, sessionListModeRef: { current: 'normal' },
   };
   // 送信ごとの ID は useRagStream の issueRequestId が作る（送信の時点の画面と対で覚える。#255 レビュー ①）
   context.issueRequestId = () => context.crypto.randomUUID();
   context.handleAuthenticationError = compile(findVariable('handleAuthenticationError'), context);
   context.getAuthToken = compile(findVariable('getAuthToken'), context);
-  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {}, viewEpochRef: { current: 0 } });
+  Object.assign(context, { CHAT_SEND_ERROR_MESSAGES, isChatQueryTooLong, setSessionsLoadFailed() {}, viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {}, effectiveChatFilters, initialResearchJob });
   // 失敗の文は決まった日本語の文にする（#278）
   Object.assign(context, { RESEARCH_SEND_ERROR_MESSAGES, chatSendErrorMessage, CHAT_PAGE_MESSAGES, chatLoadErrorMessage });
   return { context, events };
@@ -122,7 +128,7 @@ for (const name of ['handleSendMessage', 'fetchSessions', 'fetchSessionMessages'
         post: async () => { events.requests += 1; throw unauthorized; },
       };
       if (missingToken) context.fetchAuthSession = async () => ({});
-      await compile(findVariable(name), context)('synthetic-session');
+      await compile(findVariable(name), context)(name === 'fetchSessions' ? undefined : 'synthetic-session');
       assert.deepEqual(events.redirects, [EXPIRED_LOGIN_PATH]);
       assert.equal(events.requests, missingToken ? 0 : 1);
     }
@@ -256,8 +262,8 @@ test('② 保存された回答を読み直している間（recovering）は、
   }
 });
 
-test('② 送信欄は、読み直している間も送信中と同じく止まる（ChatComposer に loading || recovering を渡す）', () => {
-  assert.match(source, /<ChatComposer[\s\S]*?loading=\{loading \|\| recovering\}/u);
+test('② 送信欄は、読み直している間も送信中と同じく止まる（ChatComposer に loading || recovering || openingSession を渡す）', () => {
+  assert.match(source, /<ChatComposer[\s\S]*?loading=\{loading \|\| recovering \|\| openingSession\}/u);
 });
 
 test('③ fetchSessionMessages は、画面へ反映できたら ok、取得に失敗したら failed、認証切れなら auth を返す。detachStream は最初の await より前に呼ぶ', async () => {
