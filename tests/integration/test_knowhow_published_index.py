@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 import subprocess
 
-from test_common_knowledge_i1 import env  # noqa: F401  (fixture)
-from test_common_knowledge_migration import ACTOR, invoker, migration, pick, planned, prepare  # noqa: F401
+from test_common_knowledge_i1 import env as env
+from test_common_knowledge_migration import ACTOR, invoker, migration, pick, planned as planned, prepare
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILDER = str(ROOT / 'scripts/knowledge/build-senpai-index.mjs')

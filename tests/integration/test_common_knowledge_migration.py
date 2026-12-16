@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from test_common_knowledge_i1 import call, count, env, local, restart  # noqa: F401  (env is a fixture)
+from test_common_knowledge_i1 import call, count, env as env, local, restart
 from storage import digest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
