@@ -132,7 +132,6 @@ def build_reservation_transaction(
                         "searchesDone": 0,
                         "searchesTotal": 0,
                     },
-                    "createdAt": now_iso,
                     "updatedAt": now_iso,
                     "dispatchDeadline": now_epoch + DISPATCH_DEADLINE_SECONDS,
                     "refunded": False,
@@ -149,7 +148,6 @@ def build_queued_failure_transaction(
     error_code: str, quota_day: str = None
 ) -> list[dict[str, Any]]:
     """Fail a queued job and refund its daily quota once (the lock is released by release_active_lock)."""
-    now_epoch = int(now.timestamp())
     date_key = quota_day or day_key(now)
     return [
         {
