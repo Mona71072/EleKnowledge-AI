@@ -83,6 +83,7 @@ test('チャット画面を開いた時: ログインの問題だけログイン
       process: { env: { NODE_ENV: 'production' } },
       window: { location: { search: '' } },
       resolveInitialChatMode: () => 'normal', setRagMode() {}, setUserId() {}, setSessions() {},
+      sessionListLoadRef: { current: 0 }, sessionListModeRef: { current: 'normal' },
       fetchSessions: async () => {},
       getCurrentUser: async () => { throw Object.assign(new Error('synthetic'), { name }); },
       router: { push: (path) => events.pushes.push(path) },

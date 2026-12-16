@@ -6,7 +6,6 @@ C資料（詳細な技術資料）を検索
 import json
 import logging
 import os
-import time
 from typing import Dict, Any, List
 import boto3
 
