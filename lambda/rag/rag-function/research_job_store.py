@@ -132,7 +132,6 @@ def build_reservation_transaction(
                         "searchesDone": 0,
                         "searchesTotal": 0,
                     },
-                    "createdAt": now_iso,
                     "updatedAt": now_iso,
                     "dispatchDeadline": now_epoch + DISPATCH_DEADLINE_SECONDS,
                     "refunded": False,
@@ -144,12 +143,47 @@ def build_reservation_transaction(
     ]
 
 
+def build_clarify_transaction(
+    *, table_name: str, chatlogs_table_name: str, user_id: str,
+    client_request_id: str, payload: dict[str, Any], request_ttl: int,
+    question: dict[str, Any], answer: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Atomically save a clarification idempotency record and its two chat rows."""
+    return [
+        {
+            "Put": {
+                "TableName": table_name,
+                "Item": _serialize_item({
+                    "pk": f"REQ#{user_id}#{client_request_id}",
+                    "kind": "clarify",
+                    "ttl": request_ttl,
+                    "clarify": json.dumps(payload, ensure_ascii=False),
+                }),
+                "ConditionExpression": "attribute_not_exists(pk)",
+            }
+        },
+        {
+            "Put": {
+                "TableName": chatlogs_table_name,
+                "Item": _serialize_item(question),
+                "ConditionExpression": "attribute_not_exists(sessionId) AND attribute_not_exists(messageId)",
+            }
+        },
+        {
+            "Put": {
+                "TableName": chatlogs_table_name,
+                "Item": _serialize_item(answer),
+                "ConditionExpression": "attribute_not_exists(sessionId) AND attribute_not_exists(messageId)",
+            }
+        },
+    ]
+
+
 def build_queued_failure_transaction(
     *, table_name: str, user_id: str, job_id: str, now: datetime,
     error_code: str, quota_day: str = None
 ) -> list[dict[str, Any]]:
     """Fail a queued job and refund its daily quota once (the lock is released by release_active_lock)."""
-    now_epoch = int(now.timestamp())
     date_key = quota_day or day_key(now)
     return [
         {
