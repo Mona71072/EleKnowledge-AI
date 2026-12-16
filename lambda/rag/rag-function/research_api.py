@@ -367,6 +367,7 @@ def _handle_post(event, headers, user_id: str, jobs_table, dynamodb_client):
             "userId": user_id, "role": "assistant", "ragMode": "normal",
             "content": content, "timestamp": now_iso, "ttl": ttl,
             "queryFilters": filters, "responseType": "clarify",
+            "clarificationQuestionMessageId": user_message_id,
             "clarifyQuestions": questions,
             **rag_app.chatlog_metric_keys.metric_day_keys(now, ai_message_id),
         }

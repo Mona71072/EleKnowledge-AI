@@ -158,5 +158,7 @@ def test_api_saves_chronological_rows_and_replays_winning_concurrent_request(ret
         assert question["ttl"] == answer["ttl"]
         assert question["metricDay"] == answer["metricDay"] == "2026-11-03"
         assert answer["responseType"] == "clarify"
+        assert answer["clarificationQuestionMessageId"] == question["messageId"]
+        assert "clarificationQuestionMessageId" not in first_payload
         assert answer["clarifyQuestions"] == ["機種は？"]
         assert chatlogs.scan()["Count"] == 2
