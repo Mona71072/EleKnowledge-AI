@@ -39,6 +39,11 @@ const RECOVERY_TOTAL_LIMIT_MS = 90000;
 const CLIENT_TIMING_ENABLED = clientTimingEnabled(process.env.NEXT_PUBLIC_RAG_CLIENT_TIMING);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const isUnauthorizedFailure = (err: unknown): boolean => {
+  if (!err || typeof err !== 'object') return false;
+  const failure = err as { status?: unknown; response?: { status?: unknown } };
+  return failure.status === 401 || failure.response?.status === 401;
+};
 
 export interface RagStreamOptions {
   apiUrl: string;
@@ -145,7 +150,10 @@ export function useRagStream(options: RagStreamOptions) {
           if (!isVisibleMode()) return 'skipped';
           return latestRef.current.fetchSessions(mode, isVisibleMode);
         },
-        isAuthError: (err) => isVisibleMode() && latestRef.current.handleAuthenticationError(err),
+        // 表示中のモードの401はログイン処理へ渡す。別モードの401はこの見張りだけ終了し、画面には触れない。
+        isAuthError: (err) => isVisibleMode()
+          ? latestRef.current.handleAuthenticationError(err)
+          : isUnauthorizedFailure(err),
         stepDeadline: () => sleep(STEP_TIMEOUT_MS),
       }).catch(() => undefined).finally(() => { watchingRef.current.delete(mode); });
     }
