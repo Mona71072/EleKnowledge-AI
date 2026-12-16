@@ -70,12 +70,13 @@ export declare function recoverSavedAnswer(options: {
   stepDeadline?: () => Promise<unknown>;
   isExpired?: () => boolean;
 }): Promise<'recovered' | 'gave_up' | 'left' | 'auth'>;
+export type SessionListRefreshResult = readonly string[] | 'failed' | 'auth' | 'skipped';
 export declare function refreshSessionsWhileWaiting(options: {
   attempts: number;
   wait: () => Promise<unknown>;
   isCurrent: () => boolean;
   listSessionIds: () => Promise<unknown[]>;
-  refresh: () => Promise<unknown>;
+  refresh: () => Promise<SessionListRefreshResult>;
   isAuthError: (err: unknown) => boolean;
   stepDeadline?: () => Promise<unknown>;
   /** 次の確認を始めてよいか。false なら、次の確認を始めずに finished で終える */

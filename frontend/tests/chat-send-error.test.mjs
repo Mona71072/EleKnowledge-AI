@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { effectiveChatFilters, initialResearchJob } from '../src/lib/chat-send-helpers.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -157,7 +158,7 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       pendingResearchRequestRef: { current: null },
       setError: (value) => { if (value) errors.push(value); },
       setLoading() {}, setIsLoadingSessions() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {},
-      setMessages() {}, setInput() {}, textareaRef: { current: null }, viewEpochRef: { current: 0 },
+      setMessages() {}, setInput() {}, textareaRef: { current: null }, viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
       ragMode: 'normal', answerMode, researchModeAvailable: true,
       RESEARCH_MODE_SETTING: 'beta', loading: false, researchIsRunning: false,
       userId: 'synthetic-user', readOnlySession: false, input: answerMode === 'normal' && expected === CHAT_SEND_ERROR_MESSAGES.tooLong ? 'あ'.repeat(2001) : '質問',
@@ -167,7 +168,7 @@ test('チャットの送信の失敗: 画面は chatSendErrorMessage の文を�
       getAuthToken: async () => 'synthetic-token',
       handleAuthenticationError: () => false,
       resumeResearchJob: async () => {},
-      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong, effectiveChatFilters, initialResearchJob,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
       streamingAllowedFor: () => false, runStream: async () => 'fallback', detachStream() {},
       // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
@@ -189,7 +190,7 @@ test('チャットを開いた時の確認に失敗した後に送信すると�
       axios: { post: async () => { posts += 1; return { data: {} }; } },
       setError: (value) => { if (value) errors.push(value); },
       // 利用者が分からない（確認に失敗した後。読み込み中は isLoadingSessions が true）
-      userId: '', isLoadingSessions, input: '質問', loading: false, recovering: false, researchIsRunning: false, readOnlySession: false,
+      userId: '', isLoadingSessions, input: '質問', loading: false, recovering: false, openingSession: false, researchIsRunning: false, readOnlySession: false,
       PAGE_LOAD_FAILED_MESSAGE,
     };
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
@@ -213,7 +214,7 @@ test('送信の前: 字数の上限を超えた質問は送らずに案内し、
     const context = {
       Error, axios: { isAxiosError: axios.isAxiosError, post: async () => { posts += 1; return { data: { jobId: 'synthetic-job', sessionId: 's' } }; }, get: async () => ({ data: {} }) },
       crypto: { randomUUID: () => 'synthetic-request' }, console: { error() {} }, document: { visibilityState: 'visible' },
-      researchPollerRef: { current: { start() {}, stopAll() {} } }, pendingResearchRequestRef: { current: null }, viewEpochRef: { current: 0 },
+      researchPollerRef: { current: { start() {}, stopAll() {} } }, pendingResearchRequestRef: { current: null }, viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
       setError: (value) => { if (value) errors.push(value); }, setInput: (value) => inputs.push(value),
       setLoading() {}, setResearchJob() {}, setResearchRateLimited() {}, setResearchQuota() {}, setMessages() {}, setCurrentSession() {},
       setSelectedModel() {}, setModelPickedFromQuestion() {}, modelFromQuestionToSelect: () => '', fetchSessions: async () => {},
@@ -223,7 +224,7 @@ test('送信の前: 字数の上限を超えた質問は送らずに案内し、
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false,
-      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong, effectiveChatFilters, initialResearchJob,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
       streamingAllowedFor: () => false, runStream: async () => 'fallback', detachStream() {},
       // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
@@ -261,8 +262,9 @@ test('送信の失敗: 打った質問を入力欄に戻す（その間に打ち
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
-      viewEpochRef,
-      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+      viewEpochRef, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
+      fetchSessions: async () => {}, // 切り替えた後の失敗は、一覧だけ更新する（#303 B）
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong, effectiveChatFilters, initialResearchJob,
       // 届いた順に出す処理（#250）は、ここでは使わない設定にする
       streamingAllowedFor: () => false, runStream: async () => 'fallback', detachStream() {},
       // 29 秒の上限で切れた時の読み直し（#255）は、ここでは起きない設定にする
@@ -330,11 +332,11 @@ test('ストリーミングが受け付けられずに終わったら質問を�
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
-      viewEpochRef, detachStream() {},
+      viewEpochRef, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {}, detachStream() {},
       // 届いた順に出す処理（#250）が有効で、応答を待つ間に会話を切り替えることがある
       streamingAllowedFor: () => true, runStream: async () => { if (switched) viewEpochRef.current += 1; return result; },
       recovering: false, recoverTimedOut: () => false, issueRequestId: () => 'synthetic-request-id',
-      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong, effectiveChatFilters, initialResearchJob,
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();
@@ -364,12 +366,12 @@ test('29 秒の上限で切れて保存された回答を読み直す時は、�
       selectedCategories: [], selectedModel: '', researchSources: ['document'], researchQuota: null,
       RESEARCH_API_URL: 'https://research.invalid', API_URL: 'https://rag.invalid',
       getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false, resumeResearchJob: async () => {},
-      viewEpochRef: { current: 0 }, detachStream() {},
+      viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {}, detachStream() {},
       streamingAllowedFor: () => false, runStream: async () => 'fallback',
       // 読み直し（#255）: 504 の時に、保存された回答を履歴から読み直す処理が始まったかを返す
       recovering: false, issueRequestId: () => 'synthetic-request-id',
       recoverTimedOut: (status, requestId) => { asked.push([status, requestId]); return recovers; },
-      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong,
+      chatSendErrorMessage, CHAT_SEND_ERROR_MESSAGES, RESEARCH_SEND_ERROR_MESSAGES, isChatQueryTooLong, effectiveChatFilters, initialResearchJob,
     };
     await import('../src/lib/research-sources.mjs').then((m) => Object.assign(context, m));
     await compile(findVariable(chatAst, 'handleSendMessage'), context)();

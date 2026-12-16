@@ -1,7 +1,6 @@
 """段階 2' の残り（docs/api/rag-research.md B1〜B5・T1〜T5・C1〜C11・S1〜S7・E1〜E8）の受け入れ条件。"""
 
 import importlib.util
-import io
 import json
 import sys
 from datetime import datetime, timedelta, timezone
