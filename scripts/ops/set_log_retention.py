@@ -22,7 +22,7 @@ APIGW_DAYS = 90
 
 # 関数名（{env} を置換）。ロググループは /aws/lambda/<name>
 LAMBDA_FUNCTION_NAMES = [
-    "rag-{env}", "chat-{env}", "login-{env}", "signup-{env}", "verify-{env}",
+    "rag-{env}", "rag-stream-{env}", "chat-{env}", "login-{env}", "signup-{env}", "verify-{env}",
     "metrics-read-{env}", "metrics-aggregator-{env}",
     "announcements-read-{env}", "announcements-write-{env}", "announcements-publisher-{env}",
     "eleknowledge-chat-archive-{env}", "eleknowledge-cognito-domain-guard-{env}",
