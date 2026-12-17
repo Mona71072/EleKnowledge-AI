@@ -1,6 +1,6 @@
 {
   "endpoint": "POST /rag/knowhow/rewrite-proposal",
-  "targetHeadings": ["統合した回答・ノウハウ", "調査・確認手順", "未確認事項"],
+  "targetHeadings": ["統合した回答・ノウハウ", "調査・確認手順", "未確認事項", "使う場面・対象条件", "関連事例と条件の違い"],
   "limits": {
     "bodyBytes": 262144,
     "knowledgeIdPattern": "^KH-[A-Z0-9-]{1,80}$",

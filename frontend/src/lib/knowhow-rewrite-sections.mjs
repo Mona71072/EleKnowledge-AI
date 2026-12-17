@@ -3,8 +3,19 @@
 import { createFenceTracker, FIELD_MATERIAL_SECTION, isEditorHeading } from './knowhow-card-view.mjs';
 import { scanStructure } from './knowhow-card-proposal.mjs';
 
-/** AI に書き換え案を作らせてよい節。カードの「主張」の節だけで、出どころや KB 確認の節は含まない。 */
-export const REWRITE_TARGET_HEADINGS = Object.freeze(['統合した回答・ノウハウ', '調査・確認手順', '未確認事項']);
+/**
+ * AI に書き換え案を作らせてよい節。カードの「主張」の節と、条件の違いを記録する 2 節だけで、出どころや KB 確認の節は含まない。
+ * 書き換え API の TARGET_HEADINGS（rewrite_input.py）と同じ（契約の fixture と同期テストで確かめる）。
+ */
+export const REWRITE_TARGET_HEADINGS = Object.freeze([
+  '統合した回答・ノウハウ', '調査・確認手順', '未確認事項', '使う場面・対象条件', '関連事例と条件の違い',
+]);
+
+/** 既定で対象にする 3 節。編集者が選び直さなければ、これだけを AI に頼む。 */
+export const DEFAULT_REWRITE_HEADINGS = Object.freeze(['統合した回答・ノウハウ', '調査・確認手順', '未確認事項']);
+
+/** 「当てはまらなかった」報告から始めるときの既定の 3 節。条件の違いを書き残す先を、最初から選んでおく。 */
+export const CONDITION_REWRITE_HEADINGS = Object.freeze(['使う場面・対象条件', '関連事例と条件の違い', '未確認事項']);
 
 /** API 契約（tests/fixtures/knowhow-rewrite/contract.json の limits）と同じ上限。 */
 export const REWRITE_LIMITS = Object.freeze({
@@ -58,9 +69,15 @@ export function readSections(markdown) {
   return { lines, structure, sections };
 }
 
-const TARGETS = new Set(REWRITE_TARGET_HEADINGS);
+const ALLOWED = new Set(REWRITE_TARGET_HEADINGS);
 
-function pickTargets(sections) {
+/** 選んだ節を、許可された見出しだけ・重複なし・上限（3 節）までにそろえる。 */
+export function normalizeRewriteHeadings(headings = DEFAULT_REWRITE_HEADINGS) {
+  const list = Array.isArray(headings) ? headings : DEFAULT_REWRITE_HEADINGS;
+  return [...new Set(list.filter((heading) => ALLOWED.has(heading)))].slice(0, REWRITE_LIMITS.targetMax);
+}
+
+function pickTargets(sections, selected) {
   const counts = new Map();
   for (const { heading } of sections) counts.set(heading, (counts.get(heading) ?? 0) + 1);
   const targets = [];
@@ -68,7 +85,7 @@ function pickTargets(sections) {
   const reported = new Set();
   let total = 0;
   for (const { heading, body } of sections) {
-    if (!TARGETS.has(heading) || reported.has(heading)) continue;
+    if (!selected.has(heading) || reported.has(heading)) continue;
     const size = charCount(body);
     const reason = counts.get(heading) > 1 ? 'duplicate'
       : size === 0 ? 'empty'
@@ -85,9 +102,9 @@ function pickTargets(sections) {
   return { targets, excluded };
 }
 
-function pickContext(sections) {
+function pickContext(sections, selected) {
   const others = sections.filter(({ heading, body }) => heading && heading !== FIELD_MATERIAL_SECTION
-    && charCount(heading) <= REWRITE_LIMITS.contextHeadingChars && !TARGETS.has(heading) && body !== '');
+    && charCount(heading) <= REWRITE_LIMITS.contextHeadingChars && !selected.has(heading) && body !== '');
   const ordered = [...others.filter(({ heading }) => !isEditorHeading(heading)), ...others.filter(({ heading }) => isEditorHeading(heading))];
   const context = [];
   let total = 0;
@@ -104,11 +121,13 @@ function pickContext(sections) {
 /**
  * カード本文から、AI に送る節を選ぶ。上限を超える節は切り詰めず、対象から外して理由を返す。
  * @param {string} body カード本文（frontmatter があってもよい）
+ * @param {readonly string[]} [headings] 書き換えを頼む節（最大 3 節。既定は DEFAULT_REWRITE_HEADINGS）。選ばなかった節は、本文があれば参考（context）として送る
  * @returns {{ targets: Array<{heading: string, body: string}>, context: Array<{heading: string, body: string}>, excluded: Array<{heading: string, reason: 'duplicate'|'empty'|'too_long'|'total_too_long'}> }}
  */
-export function selectRewriteSections(body) {
+export function selectRewriteSections(body, headings = DEFAULT_REWRITE_HEADINGS) {
   const { sections } = readSections(body);
-  return { ...pickTargets(sections), context: pickContext(sections) };
+  const selected = new Set(normalizeRewriteHeadings(headings));
+  return { ...pickTargets(sections, selected), context: pickContext(sections, selected) };
 }
 
 const SETEXT_LINE = /^ {0,3}(?:-{3,}|={3,})[ \t]*$/u;
