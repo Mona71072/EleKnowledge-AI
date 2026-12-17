@@ -558,6 +558,40 @@ test('強調を挟む数字を結合せず、曖昧な条文は法令全体の�
     assert.match(linkCitedNames(input, targets), /#Mp-At_129_4>/u, rest);
     assert.equal(numberCitedNames(input, targets).cited[0]?.targetIndex, 1, rest);
   }
+  // 括弧の中が強調で始まっても、数字の途中の印を見落とさない（第129条の43 へ当てない）
+  for (const rest of ['（**第129条の4**3階以上）', '(*第129条の4*3階以上)']) {
+    const input = name + rest;
+    const expected = '[' + name + '](<' + LAW_URL + '>)' + rest;
+    assert.equal(linkCitedNames(input, [branch, long]), expected, rest);
+    const numbered = numberCitedNames(input, [branch, long]);
+    assert.equal(numbered.markdown, expected, rest);
+    assert.deepEqual(numbered.cited, [], rest);
+  }
+  // 括弧のすぐ内側に空白があっても同じ（返った資料が第129条の43 だけでも、その条文へ当てず、番号も付けない）
+  for (const rest of ['( **第129条の4**3階以上)', '（　**第129条の4**3階以上）']) {
+    for (const returned of [[long], [branch, long]]) {
+      const input = name + rest;
+      const expected = '[' + name + '](<' + LAW_URL + '>)' + rest;
+      assert.equal(linkCitedNames(input, returned), expected, rest);
+      const numbered = numberCitedNames(input, returned);
+      assert.equal(numbered.markdown, expected, rest);
+      assert.deepEqual(numbered.cited, [], rest);
+    }
+  }
+  // 括弧の中の条文を丸ごと強調しただけなら、今までどおりその条文へ
+  assert.match(linkCitedNames(name + '（**第129条の4**）', [branch, long]), /#Mp-At_129_4>/u);
+  // 空白で始まる注記の読み方は変えない（注記を飛ばして、後ろに書かれた条文へ）
+  for (const note of ['（　第129条の3は適用外）', '（　第129条の3**2件**は適用外）']) {
+    for (const article of ['第129条の4', '第129の**4**条']) {
+      const noted = name + note + article + 'を参照。';
+      assert.match(linkCitedNames(noted, TWO_ARTICLES), /#Mp-At_129_4>/u, note + article);
+      assert.equal(numberCitedNames(noted, TWO_ARTICLES).cited[0]?.targetIndex, 1, note + article);
+    }
+    // 注記の後ろの条文が強調の印で割れていても（「附**則第1条**」）、その条文で決める
+    const supplementary = { names: ['昭和二十五年政令第三百三十八号 附則第1条', name], href: LAW_URL, provision: '附則第1条' };
+    const cited = numberCitedNames(name + note + '附**則第1条**を参照。', [ART_129_3, supplementary]).cited;
+    assert.equal(cited[0]?.targetIndex, 1, note);
+  }
   const input = name + ' 第129条の4**3件**';
   assert.equal(linkCitedNames(input, [{ ...branch, names: [name + ' 第129条の4'] }]), input);
   assert.deepEqual(numberCitedNames(input, [{ ...branch, names: [name + ' 第129条の4'] }]).cited, []);

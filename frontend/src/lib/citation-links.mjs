@@ -122,8 +122,10 @@ function normalizeBranchSpacing(text) {
 function textAfterName(next) {
   let rest = next.replace(BEFORE_ARTICLE, '');
   const note = PAREN_NOTE.exec(rest);
-  // 括弧の中身が条文そのもの（「（第129条の4）」）なら、開き括弧だけを飛ばす
-  rest = note && !PROVISION_HEAD.test(normalizeNumbers(note[1])) ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');
+  // 括弧の中身が条文そのもの（「（第129条の4）」）なら、開き括弧だけを飛ばす。条文かどうかは強調の印を取って見る
+  // （「（**第129条の4**3階以上）」を注記として丸ごと飛ばすと、数字の途中の印を見落とす）
+  const isProvision = note && PROVISION_HEAD.test(normalizeNumbers(note[1].replace(EMPHASIS_MARK, '')));
+  rest = note && !isProvision ? rest.slice(note[0].length) : rest.replace(/^[（(]/u, '');
   return normalizeNumbers(rest);
 }
 
@@ -161,9 +163,16 @@ function pickTarget(candidates, name, whole, afterName) {
   };
   const normalizedName = normalizeProvision(name);
   const articleName = normalizedName.match(ARTICLE_TAIL)?.[0];
+  const rawRest = rawNext.replace(/^[ 　*]*/u, '');
+  // 数字の途中の印は、名前のすぐ後ろ（注記の括弧を飛ばした後ろ）の条文で見る。そこに条文が無い時は、括弧のすぐ内側
+  // （空白と印の後ろ）を見る。括弧の内側が空白で始まると注記として丸ごと飛ばすので、飛ばす前の中身を見ておく
+  // （「( **第129条の4**3階以上)」。注記の後ろに条文が書かれていれば、そちらで決まるので中身は見ない）
+  const afterNote = textAfterName(rawRest).replace(/^[ 　*]*/u, '');
   const marked = articleName
     ? articleName + normalizeNumbers(rawNext)
-    : textAfterName(rawNext.replace(/^[ 　*]*/u, ''));
+    : PROVISION_HEAD.test(normalizeNumbers(afterNote.replace(EMPHASIS_MARK, ''))) // 条文があるかは、印を取ってそろえた文字で見る（「附**則第1条**」「第129の**4**条」）
+      ? afterNote
+      : normalizeNumbers(rawRest.replace(BEFORE_ARTICLE, '').replace(/^[（(]/u, '')).replace(/^[ 　*]*/u, '');
   if (SPLIT_ARTICLE_NUMBER.test(marked.match(MARKED_ARTICLE)?.[0] ?? '')) {
     // 条文まで含む名前に一致したときも、法令名で決め直す。法令を特定できなければリンクしない。
     return articleName ? SHORTER_NAME : lawTopOf(candidates);
