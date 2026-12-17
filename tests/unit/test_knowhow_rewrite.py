@@ -1322,3 +1322,10 @@ def test_rule_18_keeps_existing_steps_unless_evidence_corrects_them():
     assert "18. 書き換え対象の節にある既存の文・手順・注意" in system
     assert "節の本文を根拠の内容だけで置き換えない" in system
     assert "18. 書き換え対象の節" not in _prompt().FIELD_SYSTEM_PROMPT
+
+
+def test_rule_16_writes_none_left_when_all_unconfirmed_items_are_resolved():
+    """未確認事項の最後の項目を消した時に本文が空にならず、案が却下に見えないようにする。"""
+    system = _prompt().SYSTEM_PROMPT
+    assert "本文を「（該当なし）」の1行にする" in system
+    assert "（該当なし）" not in _prompt().FIELD_SYSTEM_PROMPT
