@@ -84,7 +84,7 @@ test('チャット画面は表示を部品に任せ、状態だけを持つ', ()
 });
 
 // オン（answerFirst ? '…' / `…` の最初の文字列）のクラスに、紫・グラデーション・個別の色・12px 未満の文字が無い
-const INDIVIDUAL_COLOR = /gradient|violet-|indigo-|emerald-|amber-|blue-\d|gray-\d|red-\d|green-\d|text-\[10px\]|text-\[11px\]/;
+const INDIVIDUAL_COLOR = /gradient|violet-|indigo-|emerald-|amber-|blue-\d|gray-\d|red-\d|green-\d|text-\[10px\]|text-\[11px\]|text-\[0\.625rem\]|text-\[0\.6875rem\]/;
 const onClassesOf = (src) => [...src.matchAll(/(?:ANSWER_FIRST|answerFirst)\s*\?\s*(['`])([\s\S]*?)\1/g)].map((m) => m[2]);
 const ON_PARTS = [...Object.keys(OFF_CLASSES), 'ChatMessageFeedback', 'ProductWishModal'];
 

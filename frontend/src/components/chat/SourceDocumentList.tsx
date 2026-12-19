@@ -182,7 +182,7 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
           <span className="shrink-0 text-[0.6875rem] text-gray-500">施行 {doc.lawCitation.effectiveDate}</span>
         )}
         {coverage && (
-          <span className="shrink-0 text-[11px] text-gray-500" title={coverage.title}>{coverage.label}</span>
+          <span className="shrink-0 text-[0.6875rem] text-gray-500" title={coverage.title}>{coverage.label}</span>
         )}
         {badge && <span className="text-gray-500 text-xs bg-gray-100 px-2 py-0.5 rounded-full">{badge}</span>}
       </>
