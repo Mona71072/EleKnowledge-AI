@@ -7,7 +7,7 @@ import importlib.util
 import io
 import json
 import os
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from datetime import date, timedelta
 
 import pytest
@@ -266,7 +266,9 @@ def test_user_pool_id_comes_from_export_not_hardcoded():
 def test_user_pool_id_missing_export_gives_guidance():
     with pytest.raises(cr.LookupFailed) as info:
         cr.resolve_user_pool_id(FakeCfn([]), "dev", "EleKnowledge")
-    assert "--user-pool-id" in str(info.value)
+    message = str(info.value)
+    assert "--env" in message and "--project" in message and "Export" in message
+    assert "--user-pool-id" not in message
 
 
 # ----------------------------------------------------------------------------- main とエラー案内（偽 Session）
@@ -298,6 +300,20 @@ def _factory(session):
     def make(**_kwargs):
         return session
     return make
+
+
+def test_explicit_pool_cannot_bypass_missing_export(monkeypatch):
+    session = FakeSession([], cfn=FakeCfn([]))
+    args = cr.parse_args(["--env", "prd", "--project", "Other", "--user-pool-id", "pool-private"])
+    monkeypatch.setattr(cr, "list_admin_subs", lambda *_: pytest.fail("Cognito must not be called"))
+
+    with pytest.raises(cr.LookupFailed) as info:
+        cr.run(args, session_factory=_factory(session))
+
+    message = str(info.value)
+    assert "Other-prd-CognitoUserPoolId" in message
+    assert "--env" in message and "--project" in message
+    assert "pool-private" not in message
 
 
 def _client_error(code):
@@ -364,3 +380,94 @@ def test_network_error_points_to_vpn():
 def test_invalid_env_is_rejected():
     with pytest.raises(SystemExit):
         cr.parse_args(["--env", "dev; rm"])
+
+
+# ----------------------------------------------------------------------------- #295 6〜8（Codex 指摘の再現）
+def test_judge_is_held_when_finished_windows_are_under_20_even_if_unfinished_retainer_fills_denominator():
+    """#295-6: 窓が終わった人が 19 人しかいないのに、窓が終わっていない定着者 1 人で 20 人に数えて判定してしまう。"""
+    activity = {D("2026-10-01"): frozenset(f"u{i}" for i in range(19))}
+    activity[D("2026-10-14")] = frozenset({"r"})  # 初回 10/14（窓の終わり 10/28 はまだ来ていない）
+    activity[D("2026-10-15")] = frozenset({"r"})
+    activity[D("2026-10-20")] = frozenset({"u0"})
+    report = cr.build_report(activity, admins=frozenset(), history_start=D("2026-10-01"),
+                             cohort_from=D("2026-10-01"), cohort_to=D("2026-10-20"), window_days=14)
+    assert report["judge"].startswith("判定保留")
+    assert report["judgedCohortSize"] == 19
+
+
+def test_partial_row_on_window_end_does_not_make_non_returner_judged():
+    """#295-7: 窓の終わり（10/15）の行が partial=true（集計途中）のとき、非返却者を『窓が終わった』と判定してはいけない。"""
+    rows = [
+        {"metricDate": "2026-10-01", "scope": "overall", "userIds": ["a"]},
+        {"metricDate": "2026-10-15", "scope": "overall", "userIds": ["b"], "partial": True},
+    ]
+    session = FakeSession(rows)
+    args = cr.parse_args(["--no-exclude-admin", "--cohort-from", "2026-10-01", "--cohort-to", "2026-10-01"])
+    report = cr.run(args, session_factory=_factory(session))
+    assert report["undetermined"] == 1
+    assert report["judgedCohortSize"] == 0
+
+
+def test_complete_row_after_partial_window_end_does_not_make_non_returner_judged():
+    """翌日の集計が確定しても、最終日が集計途中なら再利用のない人は未判定（#295 項目33）。"""
+    rows = [
+        {"metricDate": "2026-10-01", "scope": "overall", "userIds": ["a"]},
+        {"metricDate": "2026-10-15", "scope": "overall", "userIds": ["b"], "partial": True},
+        {"metricDate": "2026-10-16", "scope": "overall", "userIds": ["b"]},
+    ]
+    session = FakeSession(rows)
+    args = cr.parse_args(["--no-exclude-admin", "--cohort-from", "2026-10-01", "--cohort-to", "2026-10-01"])
+    report = cr.run(args, session_factory=_factory(session))
+    assert report["undetermined"] == 1
+    assert report["judgedCohortSize"] == 0
+    assert report["judgedRetained"] == 0
+
+
+def test_build_report_uses_existing_complete_days_api_for_partial_window_end():
+    """直接集計するときも、最終日が未確定の人は判定の分子・分母から外す。"""
+    base = D("2026-10-01")
+    window_end = D("2026-10-15")
+    later = D("2026-10-16")
+    activity = {
+        base: frozenset({"returned", "not_returned"}),
+        D("2026-10-03"): frozenset({"returned"}),
+        window_end: frozenset({"other"}),  # activity 行はあるが partial のため complete_days には含まない
+        later: frozenset({"other"}),
+    }
+    report = cr.build_report(
+        activity,
+        admins=frozenset(),
+        history_start=base,
+        cohort_from=base,
+        cohort_to=base,
+        window_days=14,
+        complete_days=frozenset({base, D("2026-10-03"), later}),
+    )
+    assert report["cohortSize"] == 2
+    assert report["retained"] == 1
+    assert report["undetermined"] == 1
+    assert report["judgedCohortSize"] == 0
+    assert report["judgedRetained"] == 0
+
+
+def test_prd_env_with_dev_user_pool_id_is_rejected():
+    """#295-8: --env prd に dev の User Pool ID を渡しても止まらず、prd の admin を除外できないまま集計していた。"""
+    session = FakeSession([], cfn=FakeCfn([{"Name": "EleKnowledge-prd-CognitoUserPoolId", "Value": "pool-prd"}]))
+    args = cr.parse_args(["--env", "prd", "--user-pool-id", "pool-dev",
+                          "--cohort-from", "2026-10-01", "--cohort-to", "2026-10-01"])
+    with pytest.raises(cr.LookupFailed) as info:
+        cr.run(args, session_factory=_factory(session))
+    assert "--env" in str(info.value)
+    assert "pool-dev" not in str(info.value)
+
+
+def test_main_returns_nonzero_and_prints_guidance_on_env_pool_mismatch():
+    session = FakeSession([], cfn=FakeCfn([{"Name": "EleKnowledge-prd-CognitoUserPoolId", "Value": "pool-prd"}]))
+    err = io.StringIO()
+    with redirect_stderr(err):
+        code = cr.main(["--env", "prd", "--user-pool-id", "pool-dev",
+                        "--cohort-from", "2026-10-01", "--cohort-to", "2026-10-01"],
+                       session_factory=_factory(session))
+    assert code == 1
+    assert "一致しません" in err.getvalue()
+    assert "pool-dev" not in err.getvalue() and "pool-prd" not in err.getvalue()

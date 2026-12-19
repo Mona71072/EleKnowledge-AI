@@ -9,7 +9,8 @@ rag-function の get_caller_id と同じ値）。GSI scope-metricDate-index を 
   - 初回利用日 = history-start 以降で最初に userIds に出た日
   - 対象 = 初回利用日が cohort 期間内の人（開発者＝admin グループを除く）
   - 定着 = 初回の翌日〜初回 + window-days 日の間に、別の日の利用がある
-  - 判定できない = 定着していないが、最後に読めた日までに window-days が経っていない人
+  - 判定できない = 定着していないが、窓の終わり（初回 + window-days 日）を含む非 partial の行がまだ無い人
+  - 判定の対象 = 窓が終わった人（非 partial の行で窓の終わりまで読めた人）だけ。分子・分母とも同じ集合
   - 旧定義 = cohort 期間内に 2 日以上利用した人（docs/decisions-2026-11-12-issue-focus.md §9.1 と同じ数え方）
 
 出力は件数だけ。利用者 ID・メール・名前は出力しない（ログにも出さない）。
@@ -99,6 +100,17 @@ def activity_by_day(rows: Iterable[Mapping[str, Any]]) -> dict[date, frozenset[s
     return out
 
 
+def complete_days_of(rows: Iterable[Mapping[str, Any]]) -> frozenset[date]:
+    """集計が終わっている日（partial=true でない日次行の日付）。窓が終わったかの判定に使う。"""
+    out: set[date] = set()
+    for row in rows:
+        md = row.get("metricDate", "")
+        if not isinstance(md, str) or len(md) != 10 or row.get("partial") is True:
+            continue
+        out.add(date.fromisoformat(md))
+    return frozenset(out)
+
+
 def first_use_dates(activity: Mapping[date, frozenset[str]], history_start: date) -> dict[str, date]:
     """history_start 以降で最初に userIds に出た日を利用者ごとに返す。"""
     first: dict[str, date] = {}
@@ -133,8 +145,13 @@ def build_report(
     cohort_from: date,
     cohort_to: date,
     window_days: int,
+    complete_days: frozenset[date] | None = None,
 ) -> dict[str, Any]:
-    """件数だけの集計結果を作る。利用者 ID は結果に含めない。"""
+    """件数だけの集計結果を作る。利用者 ID は結果に含めない。
+
+    complete_days は集計が終わっている日（partial でない行の日）。省略時は activity の全日を集計済みとみなす。
+    窓の最終日の行が集計途中なら、翌日以降に確定した行があっても窓を閉じない。
+    """
     first = first_use_dates(activity, history_start)
     days_of: dict[str, set[date]] = defaultdict(set)
     for day, users in activity.items():
@@ -142,17 +159,32 @@ def build_report(
             if uid not in admins:
                 days_of[uid].add(day)
     last_read = max(activity) if activity else None
+    complete = frozenset(activity) if complete_days is None else complete_days
+    last_complete = max(complete) if complete else None
 
     cohort = [uid for uid, day in first.items() if cohort_from <= day <= cohort_to and uid not in admins]
     retained = 0
     undetermined = 0
+    judged_size = 0
+    judged_retained = 0
     for uid in cohort:
         start = first[uid]
         end = start + timedelta(days=window_days)
-        if any(start < d <= end for d in days_of[uid]):
+        # 最終日の行がない場合は従来どおり、後日の確定行で判定できる。
+        finished = (
+            last_complete is not None
+            and last_complete >= end
+            and (end not in activity or end in complete)
+        )
+        is_retained = any(start < d <= end for d in days_of[uid])
+        if is_retained:
             retained += 1
-        elif last_read is None or last_read < end:
+        elif not finished:
             undetermined += 1
+        if finished:
+            judged_size += 1
+            if is_retained:
+                judged_retained += 1
 
     old_definition = sum(
         1 for uid in cohort
@@ -179,12 +211,14 @@ def build_report(
         "retained": retained,
         "retentionRate": round(retained / cohort_size * 100, 1) if cohort_size else None,
         "undetermined": undetermined,
+        "judgedCohortSize": judged_size,
+        "judgedRetained": judged_retained,
         "oldDefinitionTwoDays": old_definition,
         "excludedDeveloperCount": len({u for users in activity.values() for u in users} & admins),
         "daysRead": len(read_days),
         "lastReadDate": last_read.isoformat() if last_read else None,
         "missingDays": missing,
-        "judge": judge(cohort_size - undetermined, retained),
+        "judge": judge(judged_size, judged_retained),
     }
 
 
@@ -250,7 +284,10 @@ def resolve_user_pool_id(cloudformation: Any, env: str, project: str) -> str:
                 return export["Value"]
         token = resp.get("NextToken")
         if not token:
-            raise LookupFailed(f"Export {name} が見つかりません。--user-pool-id で指定してください。")
+            raise LookupFailed(
+                f"CloudFormation Export {name} が見つかりません。"
+                "--env と --project を確認し、対象環境の User Pool ID の Export が作成されていることを確認してください。"
+            )
         kwargs["NextToken"] = token
 
 
@@ -289,7 +326,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--cohort-from", default=None, help="初回利用日の下限（既定は --history-start）")
     parser.add_argument("--cohort-to", default=None, help="初回利用日の上限（既定は今日 JST）")
     parser.add_argument("--window-days", type=int, default=DEFAULT_WINDOW_DAYS, help="定着を見る日数（既定 14）")
-    parser.add_argument("--user-pool-id", default=None, help="Cognito User Pool ID（省略時は CloudFormation の Export から引く）")
+    parser.add_argument("--user-pool-id", default=None, help="Cognito User Pool ID（省略時は CloudFormation の Export から引く。--env の Export と一致しないとエラー）")
     parser.add_argument("--no-exclude-admin", action="store_true", help="開発者（admin グループ）を除外しない")
     parser.add_argument("--judge", action="store_true", help="#218 の判定を表示する")
     parser.add_argument("--json", action="store_true", help="件数を JSON で出す（ID は含まない）")
@@ -319,8 +356,13 @@ def run(args: argparse.Namespace, *, session_factory: Callable[..., Any] | None 
 
     admins: frozenset[str] = frozenset()
     if not args.no_exclude_admin:
-        pool_id = args.user_pool_id or resolve_user_pool_id(session.client("cloudformation"), args.env, args.project)
-        admins = list_admin_subs(session.client("cognito-idp"), pool_id)
+        env_pool_id = resolve_user_pool_id(session.client("cloudformation"), args.env, args.project)
+        if args.user_pool_id and args.user_pool_id != env_pool_id:
+            raise LookupFailed(
+                f"--user-pool-id が --env {args.env} の User Pool と一致しません。"
+                "環境（--env）と User Pool の指定を確認してください。"
+            )
+        admins = list_admin_subs(session.client("cognito-idp"), env_pool_id)
 
     return build_report(
         activity_by_day(rows),
@@ -329,6 +371,7 @@ def run(args: argparse.Namespace, *, session_factory: Callable[..., Any] | None 
         cohort_from=cohort_from,
         cohort_to=cohort_to,
         window_days=args.window_days,
+        complete_days=complete_days_of(rows),
     )
 
 

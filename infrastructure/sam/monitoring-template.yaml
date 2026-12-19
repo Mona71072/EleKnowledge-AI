@@ -8,8 +8,13 @@ Description: >-
 # ---------------------------------------------------------------------------
 # 運用メモ
 # - アラーム名がそのまま通知メールの件名になる（例: ALARM: "EleKnowledge-dev-P1-rag-api-5xx" in Asia Pacific (Tokyo)）
-#   P1 = 利用者影響あり・即時対応（5XX / スロットル / 29 秒超え / エラー行 / アーカイブ失敗）
-#   P2 = 翌営業日対応（4XX 急増 / p90 遅延 / 集計・予約公開・スケジュール失敗 / DynamoDB スロットル）
+#   P1 = 利用者影響あり・即時対応（5XX / スロットル / エラー行 / アーカイブ失敗）
+#   P2 = 翌営業日対応（4XX 急増 / 遅延が続く（p90）/ 集計・予約公開・スケジュール失敗 / DynamoDB スロットル）
+# - 復旧（OK）の通知は P1 だけに付ける。P2 は ALARM だけを通知する（2026-12-03。共有 dev の 30 日の通知 134 通のうち 67 通が復旧で、
+#   P2 の復旧 33 通のうち 32 通は遅延の P2 だった。P2 は翌営業日に見るので、復旧はアラーム一覧で分かれば足りる）。
+#   tests/unit/test_monitoring_alarm_notifications.py が P1 / P2 の付け方を確かめる
+# - 1 件の遅い質問で鳴らさない。件数の少ない時間帯の p90 は最大値と同じになるので、遅延の p90 は
+#   「5 分ごとの p90 がしきい値超えの 5 分が、直近 1 時間に 3 つ以上」で鳴らす（同期・ストリーミングとも）
 #   件名を自由に整形するには SNS → Lambda → メール送信の中継が必要（後続）
 # - 通知先メールは AlertEmailPrimary / AlertEmailSecondary パラメータで
 #   デプロイ時に渡す（リポジトリには書かない。AGENTS.md「共有ルールと個人設定の境界」）
@@ -131,10 +136,7 @@ Parameters:
   RagDurationP90ThresholdMs:
     Type: Number
     Default: 20000
-    Description: p90 Lambda duration over 15 minutes (API Gateway integration timeout is 29s)
-  RagDurationMaxThresholdMs:
-    Type: Number
-    Default: 25000
+    Description: p90 of synchronous answer latency per 5 minutes (rag_request latencyMs); the alarm needs 3 such 5-minute periods within 1 hour (API Gateway integration timeout is 29s)
   RagStreamDurationMaxThresholdMs:
     Type: Number
     Default: 100000
@@ -142,11 +144,11 @@ Parameters:
   RagStreamDurationP90ThresholdMs:
     Type: Number
     Default: 20000
-    Description: p90 rag-stream duration over 15 minutes (measured p90 was 14.6s over 30 questions, 2026-11-20)
+    Description: p90 rag-stream duration per 5 minutes; the alarm needs 3 such 5-minute periods within 1 hour (measured p90 was 14.6s over 30 questions, 2026-11-20)
   RagStreamFirstTextP90ThresholdMs:
     Type: Number
     Default: 10000
-    Description: p90 time to the first answer text over 15 minutes (measured about 0.5-1.5s; a cold KB search takes about 17s)
+    Description: p90 time to the first answer text per 5 minutes; the alarm needs 3 such 5-minute periods within 1 hour (measured about 0.5-1.5s; a cold KB search takes about 17s)
   KbZeroHitWarningThreshold:
     Type: Number
     Default: 1
@@ -398,7 +400,6 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   ChatApi4xxSpikeAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -422,7 +423,6 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   AuthApi4xxSpikeAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -446,7 +446,6 @@ Resources:
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # ------------------------------------------------------------------
   # Lambda Throttles（同時実行上限）
@@ -548,7 +547,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   ArchiveErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -596,13 +594,49 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # ------------------------------------------------------------------
   # RAG レイテンシ（API Gateway 統合タイムアウト 29 秒の手前で検知）
+  # 2026-11-24 の見直し（14 日の実測: 質問 73 件のうち 25 秒超 11 件・29 秒超 3 件、25 秒のアラームは 11 回）:
+  # - p90 は、質問の 1 行（rag_request の latencyMs）から計算する。Lambda の Duration は、同じ関数で動く
+  #   見出しの生成（短い非同期の実行）が混ざり、実際より低く出ていた（実行 167 回に対し質問 73 件）
+  # 2026-12-03 の見直し（共有 dev の 30 日の実ログで再現。質問 171 件・20 秒超 34 件・29 秒超 8 件）:
+  # - 1 件の遅い質問では鳴らさない。15 分の p90 は、15 分に 1〜2 件しか質問が無いと最大値と同じになり、
+  #   間が空いた後の 1 問目（KB 検索 14〜17 秒）だけで鳴っていた（30 日のアラームの履歴で p90 が 29 回・25 秒超えが 24 回）
+  # - 「5 分ごとの p90 が 20 秒超」の 5 分が、直近 1 時間（12 区切り）に 3 つ以上で鳴らす（再現で 30 日に 2 回。
+  #   遅い質問が 1 時間に 3 件以上続いた 2 回を、2 回とも捕まえる）。質問が多い時間帯は p90 なので 1 件では超えない
+  # - 25 秒超えの最大値のアラーム（RagDurationMaxAlarm）は外す。1 件ごとに鳴るのが役目で、上の条件と重なり、
+  #   遅い質問 1 件で p90 と合わせて 2 本・復旧を含めメール 4 通になっていた。実際の失敗（504）は P1-rag-api-5xx が鳴る
+  #   （30 日に P1-rag-api-5xx は 9 回鳴り、9 回とも latencyMs が 27 秒以上の質問と同じ時刻。27〜28 秒でも 504 になっており、
+  #   25 秒の予告は 2〜3 秒しか先行しない）
   # ------------------------------------------------------------------
+  # 回答を返した質問（200）と、失敗した質問（500 以上）の時間。入力の誤りなどの 4xx は速いので入れない。
+  # 経路は POST /rag/query に限る。同じ関数に別の POST の経路が足されても、その行が混ざって p90 が下がらないようにする
+  # （共有 dev の直近 14 日の rag_request 行 79 件は、すべて route が /rag/query。2026-11-26 に実ログで確認）。
+  # DefaultValue は置かない（0 を混ぜると p90 が下がる）。
+  # 名前空間には環境を入れる。ログから作る数字には次元が無いので、同じアカウント・リージョンに dev と prd を
+  # 既定の ProjectName のまま配備すると、名前空間が同じだと両方の値が 1 本の時系列に混ざる（2026-11-25 mona の指摘）。
+  # フィルターとアラームで同じ名前空間を使うこと。
+  RagRequestLatencyFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.route = "/rag/query" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
+          MetricName: RequestLatencyMs
+          MetricValue: '$.latencyMs'
+          Unit: Milliseconds
+
   RagDurationP90Alarm:
     Type: AWS::CloudWatch::Alarm
+    Metadata:
+      cfn-lint:
+        config:
+          # EvaluationWindow は CloudFormation の文書（AWS::CloudWatch::Alarm EvaluationWindow）にあるが、
+          # 手元の cfn-lint 1.52.1 の仕様に無く E3002 になる。新しい cfn-lint では外す
+          ignore_checks:
+            - E3002
     Properties:
       Tags:
         - Key: gyoumu012Project
@@ -612,42 +646,24 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-duration-p90
-      AlarmDescription: "rag Lambda p90 duration over 15 minutes is high (Bedrock / KB slow) → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests、Bedrock メトリクス InvocationLatency"
-      Namespace: AWS/Lambda
-      MetricName: Duration
-      Dimensions: [{ Name: FunctionName, Value: !Ref RagFunctionName }]
+      AlarmDescription: "同期の回答（POST /rag/query）の遅い状態が続いている: 5 分ごとの p90（rag_request 行の latencyMs）が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上。1 件の遅い質問では鳴らない。実際の失敗（504）は P1-rag-api-5xx → 最初に見る場所: ランブック §5.2 / 保存クエリ rag-request-latency（このアラームと同じ行を遅い順に出す）、Bedrock メトリクス InvocationLatency。続くなら §7 の代替モデルへ"
+      Namespace: !Sub ${ProjectName}/${Environment}/Rag
+      MetricName: RequestLatencyMs
       ExtendedStatistic: p90
-      Period: 900
-      EvaluationPeriods: 1
+      Period: 300
+      EvaluationPeriods: 12
+      DatapointsToAlarm: 3
+      # 5 分の区切りに揃えた直近 12 区切りだけを見る。既定（スライド）は区切りが欠けると評価の範囲より前の
+      # データも使い、1 時間より前の超過を数えることがある（2026-12-03 Codex の指摘。CloudWatch の文書
+      # 「Alarm evaluation window」「alarms-and-missing-data」で確認）
+      EvaluationWindow:
+        WallClockWindow:
+          Timezone: UTC
       Threshold: !Ref RagDurationP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
-
-  RagDurationMaxAlarm:
-    Type: AWS::CloudWatch::Alarm
-    Properties:
-      Tags:
-        - Key: gyoumu012Project
-          Value: !Ref CostProjectName
-        - Key: gyoumu012Component
-          Value: monitoring
-        - Key: gyoumu012Usage
-          Value: !Ref CostUsage
-      AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-duration-max
-      AlarmDescription: "A single rag invocation approached the API Gateway 29s limit (user likely saw 504) → 最初に見る場所: ランブック §5.2 / 保存クエリ slow-requests。連続するなら §7 の代替モデルへ"
-      Namespace: AWS/Lambda
-      MetricName: Duration
-      Dimensions: [{ Name: FunctionName, Value: !Ref RagFunctionName }]
-      Statistic: Maximum
-      Period: 300
-      EvaluationPeriods: 1
-      Threshold: !Ref RagDurationMaxThresholdMs
-      ComparisonOperator: GreaterThanThreshold
-      TreatMissingData: notBreaching
-      AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
+      # P2 は復旧（OK）を通知しない（テンプレート冒頭の通知の決まり）
 
   # ------------------------------------------------------------------
   # EventBridge スケジュール失敗
@@ -674,7 +690,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # ------------------------------------------------------------------
   # DynamoDB スロットル
@@ -701,7 +716,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   ChatLogsWriteThrottleAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -725,7 +739,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   SessionsWriteThrottleAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -749,7 +762,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # ------------------------------------------------------------------
   # Cognito のメール送信上限（既定 50 通/日）の接近を検知（issue #99、2026-09-10）
@@ -780,7 +792,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   CognitoSignups45Alarm:
     Type: AWS::CloudWatch::Alarm
@@ -937,7 +948,7 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-error-lines
-      AlarmDescription: "rag Lambda logged an error line (catches failures returned as HTTP 500) → 最初に見る場所: ランブック §2 / 保存クエリ rag-error-lines"
+      AlarmDescription: "rag / rag-stream Lambda logged an error line (catches failures returned as HTTP 500) → 最初に見る場所: ランブック §2 / 保存クエリ rag-error-lines"
       Namespace: !Sub ${ProjectName}/Logs
       MetricName: RagErrorLines
       Statistic: Sum
@@ -977,6 +988,7 @@ Resources:
   # WHY: 2026-11-19 の KB 切替では検索が 0 件になってもエラーにならず、5XX・エラー行のアラームは
   # 鳴らなかった。rag_request 行の responseType=not_found（弱い検索ゲート。0 件を含む）を、
   # 全モード（normal / law）で数える。1 日（86400 秒）で 1 件なら警告（P2）、2 件以上ならインシデント（P1）。
+  # ストリームの関数（rag-stream）の回答は RagStreamKbZeroHitFilter が同じメトリクスに足す（2026-12-09）。
   # 通知先は AlertTopic 1 つだけ（警告用の別トピックはテンプレートに無い）。件名はアラーム名で区別する。
   # 件数だけで判定する。「件数 AND 比率」は総数のフィルタと metric math が要るため後続課題。
   # ------------------------------------------------------------------
@@ -1013,7 +1025,6 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   KbZeroHitAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1045,6 +1056,11 @@ Resources:
   # RagStreamFunctionName を渡した環境だけに作る（phase2 の RagStreamingEnabled=true の環境）。
   # ロググループ /aws/lambda/<関数名> が先に要る（関数を 1 回呼べばできる）。
   # しきい値は 30 問の実測（設計 6.2）から決めた初期値。オンにして 2 週間の実績で見直す。
+  # 2 つの p90 は、同期の回答と同じく「5 分ごとの p90 が超えた 5 分が直近 1 時間に 3 つ以上」で鳴らす（2026-12-03）。
+  # 共有 dev の 30 日では、rag-stream-dev の実行 6 回のうち 1 回ずつの遅い回答で、全文の p90 が 2 回・最初の文字の p90 が 1 回
+  # 鳴っていた（12-03 13:45 は 1 件の回答で 2 本が同時に鳴った）。新しい条件ではどちらも鳴らない
+  # 全文の p90 は通常モードだけを数える（2026-12-03。設計 10 章 L10。RagStreamLatencyFilter の説明を参照）。
+  # 最大値・Errors・回答の喪失・最初の文字は、モードで分けない
   # ------------------------------------------------------------------
   RagStreamDurationMaxAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1071,9 +1087,51 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
+  # ストリーミング回答の全文までの時間を、モードで分けて rag_request 行の latencyMs から作る（設計 10 章 L10。2026-12-03）。
+  # WHY: Lambda の Duration は関数の時間なので mode で分けられない。法令のストリーム（生成だけで 15〜23 秒）が
+  # 流れると、通常モード用の 20 秒の p90 に法令の時間が混ざり、鳴り続ける見込みだった。
+  # - 通常モード（mode = "normal"）だけを StreamLatencyMs に入れ、p90 のアラームはこれを見る
+  # - 法令（mode = "law"）は StreamLawLatencyMs に数字だけためる。アラームは置かない（2 週間の実績を見てから値を決める）
+  # - mode の無い行は、どちらにも入らない（!= は使わない。項目が無い行に != がどう働くかに頼らないため）。
+  #   今のサーバー（telemetry.request_mode_of）は rag_request 行に必ず "normal" か "law" を出す
+  # - 条件は同期側（RagRequestLatencyFilter）と同じ考え方: 200 と 500 以上だけ（入力の誤りなどの 4xx・対象外の 403 は速いので入れない）、
+  #   DefaultValue は置かない（0 を混ぜると p90 が下がる）、名前空間に環境を入れる
+  # - 経路の条件（route）は置かない。この関数の rag_request 行はストリームの経路だけで、streamed で区別する
+  RagStreamLatencyFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.streamed IS TRUE && $.mode = "normal" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
+          MetricName: StreamLatencyMs
+          MetricValue: '$.latencyMs'
+          Unit: Milliseconds
+
+  # 法令のストリームの時間。数字だけためる（アラームは置かない）。条件は mode 以外 RagStreamLatencyFilter と同じにすること
+  RagStreamLawLatencyFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.streamed IS TRUE && $.mode = "law" && ($.statusCode = 200 || $.statusCode >= 500) && $.latencyMs >= 0 }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/${Environment}/Rag
+          MetricName: StreamLawLatencyMs
+          MetricValue: '$.latencyMs'
+          Unit: Milliseconds
+
   RagStreamDurationP90Alarm:
     Type: AWS::CloudWatch::Alarm
     Condition: HasRagStream
+    Metadata:
+      cfn-lint:
+        config:
+          # EvaluationWindow は CloudFormation の文書（AWS::CloudWatch::Alarm EvaluationWindow）にあるが、
+          # 手元の cfn-lint 1.52.1 の仕様に無く E3002 になる。新しい cfn-lint では外す
+          ignore_checks:
+            - E3002
     Properties:
       Tags:
         - Key: gyoumu012Project
@@ -1083,18 +1141,23 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-stream-duration-p90
-      AlarmDescription: "ストリーミング回答の全文までの時間（15 分間の p90）が長い（Bedrock / KB の遅延傾向） → 最初に見る場所: ランブック §5.9 / Bedrock メトリクス InvocationLatency"
-      Namespace: AWS/Lambda
-      MetricName: Duration
-      Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
+      AlarmDescription: "通常モードのストリーミング回答の全文までの時間の遅い状態が続いている: 5 分ごとの p90（rag_request 行の latencyMs、mode=normal だけ。法令は数えない）が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上（Bedrock / KB の遅延傾向）。1 件の遅い回答では鳴らない → 最初に見る場所: ランブック §5.9 / 保存クエリ rag-stream-latency（このアラームと同じ行を遅い順に出す）、Bedrock メトリクス InvocationLatency"
+      Namespace: !Sub ${ProjectName}/${Environment}/Rag
+      MetricName: StreamLatencyMs
       ExtendedStatistic: p90
-      Period: 900
-      EvaluationPeriods: 1
+      Period: 300
+      EvaluationPeriods: 12
+      DatapointsToAlarm: 3
+      # 5 分の区切りに揃えた直近 12 区切りだけを見る。既定（スライド）は区切りが欠けると評価の範囲より前の
+      # データも使い、1 時間より前の超過を数えることがある（2026-12-03 Codex の指摘。CloudWatch の文書
+      # 「Alarm evaluation window」「alarms-and-missing-data」で確認）
+      EvaluationWindow:
+        WallClockWindow:
+          Timezone: UTC
       Threshold: !Ref RagStreamDurationP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   RagStreamErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
@@ -1111,6 +1174,64 @@ Resources:
       AlarmDescription: "rag-stream の Lambda がエラーで終わった（制限時間で切れた・起動に失敗した）。回答は保存されていない → 最初に見る場所: ランブック §5.9 / /aws/lambda/rag-stream のログ"
       Namespace: AWS/Lambda
       MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+  # ------------------------------------------------------------------
+  # 同期の関数（rag）だけを見ていた検知を、ストリームの関数（rag-stream）にも向ける（2026-12-09）。
+  # WHY: 通常モードのストリーミングを全員に広げると、通常モードの回答は rag-stream の側で処理される。
+  # 検索 0 件（KbZeroHitFilter）・エラー行（RagErrorLinesFilter）・スロットル（RagThrottlesAlarm）が
+  # rag のログと数字だけを見たままだと、通常モードの分が見えなくなる（2026-11-19 と同じ「検索が 0 件でも鳴らない」に戻る）。
+  # 検索 0 件とエラー行は、同期と同じメトリクスに足す（アラームは今のものがそのまま両方を数える）。条件は同期のフィルターと同じにすること。
+  # ------------------------------------------------------------------
+  RagStreamKbZeroHitFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '{ $.event = "rag_request" && $.responseType = "not_found" }'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Rag
+          MetricName: KbNotFoundRequests
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  RagStreamErrorLinesFilter:
+    Type: AWS::Logs::MetricFilter
+    Condition: HasRagStream
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${RagStreamFunctionName}
+      FilterPattern: '?Error ?error ?ERROR ?Exception ?exception ?Traceback ?ThrottlingException'
+      MetricTransformations:
+        - MetricNamespace: !Sub ${ProjectName}/Logs
+          MetricName: RagErrorLines
+          MetricValue: '1'
+          DefaultValue: 0
+          Unit: Count
+
+  RagStreamThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: HasRagStream
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+      AlarmName: !Sub ${ProjectName}-${Environment}-P1-rag-stream-throttles
+      AlarmDescription: "rag-stream の Lambda が同時実行の上限で断られた（質問は処理されていない） → 最初に見る場所: ランブック §5.9 / Lambda メトリクス ConcurrentExecutions"
+      Namespace: AWS/Lambda
+      MetricName: Throttles
       Dimensions: [{ Name: FunctionName, Value: !Ref RagStreamFunctionName }]
       Statistic: Sum
       Period: 300
@@ -1139,6 +1260,13 @@ Resources:
   RagStreamFirstTextP90Alarm:
     Type: AWS::CloudWatch::Alarm
     Condition: HasRagStream
+    Metadata:
+      cfn-lint:
+        config:
+          # EvaluationWindow は CloudFormation の文書（AWS::CloudWatch::Alarm EvaluationWindow）にあるが、
+          # 手元の cfn-lint 1.52.1 の仕様に無く E3002 になる。新しい cfn-lint では外す
+          ignore_checks:
+            - E3002
     Properties:
       Tags:
         - Key: gyoumu012Project
@@ -1148,17 +1276,23 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-P2-rag-stream-first-text-p90
-      AlarmDescription: "ストリーミング回答の最初の文字までの時間（15 分間の p90）が長い。検索が遅い（間が空いた後の KB 検索は 14〜17 秒）状態が続いている疑い → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（firstDeltaMs）"
+      AlarmDescription: "ストリーミング回答の最初の文字までの時間の遅い状態が続いている: 5 分ごとの p90 が 10 秒を超えた 5 分が、直近 1 時間に 3 つ以上。検索が遅い状態が続いている疑い（間が空いた後の 1 問目の KB 検索は 14〜17 秒で、1 件では鳴らない） → 最初に見る場所: ランブック §5.9 / rag-stream の rag_request 行（firstDeltaMs）"
       Namespace: !Sub ${ProjectName}/Rag
       MetricName: StreamFirstTextMs
       ExtendedStatistic: p90
-      Period: 900
-      EvaluationPeriods: 1
+      Period: 300
+      EvaluationPeriods: 12
+      DatapointsToAlarm: 3
+      # 5 分の区切りに揃えた直近 12 区切りだけを見る。既定（スライド）は区切りが欠けると評価の範囲より前の
+      # データも使い、1 時間より前の超過を数えることがある（2026-12-03 Codex の指摘。CloudWatch の文書
+      # 「Alarm evaluation window」「alarms-and-missing-data」で確認）
+      EvaluationWindow:
+        WallClockWindow:
+          Timezone: UTC
       Threshold: !Ref RagStreamFirstTextP90ThresholdMs
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
-      OKActions: [!Ref AlertTopic]
 
   # 応答が始まった後に失敗した回答。画面には 200 で届いているので、API Gateway の 5XX には乗らない。
   RagStreamAnswerLostFilter:
@@ -1205,9 +1339,14 @@ Resources:
     Type: AWS::Logs::QueryDefinition
     Properties:
       Name: !Sub ${ProjectName}/${Environment}/rag-error-lines
-      LogGroupNames: [!Sub '/aws/lambda/${RagFunctionName}']
+      # P1-rag-error-lines が数える行と同じ所を読む（ストリームの関数がある環境では、そのロググループも）
+      LogGroupNames: !If
+        - HasRagStream
+        - [!Sub '/aws/lambda/${RagFunctionName}', !Sub '/aws/lambda/${RagStreamFunctionName}']
+        - [!Sub '/aws/lambda/${RagFunctionName}']
+      # @log で、どちらの関数の行かが分かる
       QueryString: |
-        fields @timestamp, @message
+        fields @timestamp, @log, @message
         | filter @message like /(?i)(error|exception|traceback)/
         | sort @timestamp desc
         | limit 100
@@ -1232,6 +1371,36 @@ Resources:
         filter @type = "REPORT"
         | fields @timestamp, @requestId, @duration, @maxMemoryUsed / 1024 / 1024 as memMB
         | sort @duration desc
+        | limit 50
+
+  # 同期の回答の時間のアラーム（P2-rag-duration-p90）と同じ行を、遅い順に出す。
+  # 条件は RagRequestLatencyFilter と同じにすること（アラームが数えた行を、そのまま見られるようにするため）。
+  # rag-slow-requests は Lambda の REPORT（見出し生成の実行も出る）、slow-requests は API Gateway の時間で、どちらも別の数字。
+  QueryRagRequestLatency:
+    Type: AWS::Logs::QueryDefinition
+    Properties:
+      Name: !Sub ${ProjectName}/${Environment}/rag-request-latency
+      LogGroupNames: [!Sub '/aws/lambda/${RagFunctionName}']
+      QueryString: |
+        filter event = "rag_request" and route = "/rag/query" and (statusCode = 200 or statusCode >= 500) and latencyMs >= 0
+        | fields @timestamp, requestId, statusCode, latencyMs, responseType, mode
+        | sort latencyMs desc
+        | limit 50
+
+  # ストリーミング回答の時間のアラーム（P2-rag-stream-duration-p90）と同じ行を、遅い順に出す。
+  # 条件は RagStreamLatencyFilter と同じにすること（mode = "normal" だけ）。法令の行を見る時は mode を "law" に替える。
+  # Logs Insights では JSON の true は 1 として比べる（共有 dev の rag-stream-dev の実ログで streamed = 1 が当たることを確認。2026-12-03）。
+  # ストリームのロググループは RagStreamFunctionName を渡した環境だけにあるので、同じ条件で作る
+  QueryRagStreamLatency:
+    Type: AWS::Logs::QueryDefinition
+    Condition: HasRagStream
+    Properties:
+      Name: !Sub ${ProjectName}/${Environment}/rag-stream-latency
+      LogGroupNames: [!Sub '/aws/lambda/${RagStreamFunctionName}']
+      QueryString: |
+        filter event = "rag_request" and streamed = 1 and mode = "normal" and (statusCode = 200 or statusCode >= 500) and latencyMs >= 0
+        | fields @timestamp, requestId, statusCode, latencyMs, firstDeltaMs, responseType, mode
+        | sort latencyMs desc
         | limit 50
 
   # --- アクセスログ（API Gateway、JSON 1 行/リクエスト）用。設計 2026-09-10 dashboard v2 §4.3 I6 ---

@@ -19,7 +19,7 @@ import {
 } from '@/lib/answer-evidence.mjs';
 import { documentHref, documentHrefWithPage } from '@/lib/documents';
 import { safeExternalHref } from '@/lib/safe-external-href.mjs';
-import { linkCitedNames, numberCitedNames } from '@/lib/citation-links.mjs';
+import { lawCitationNames, linkCitedNames, numberCitedNames } from '@/lib/citation-links.mjs';
 import { listedSourceDocuments } from '@/lib/research-sources.mjs';
 import { formatResearchAnswer } from '@/lib/research-answer-format.mjs';
 import { resolveAssistantDisplayText } from '@/lib/chat-display-text.mjs';
@@ -131,7 +131,7 @@ export function ChatMessageBubble({
   const targetDocs = message.role === 'assistant' ? getUniqueDocs(message.sourceDocuments) : [];
   const citationTargets = targetDocs.map((doc) => {
     const ctx = { sessionId: currentSession, messageId: message.id };
-    if (doc.lawCitation) return { names: [doc.documentName, doc.title], href: safeExternalHref(doc.lawCitation.sourceUrl) };
+    if (doc.lawCitation) return { names: lawCitationNames(doc.documentName, doc.lawCitation.lawTitle || doc.title, doc.lawCitation.provisionReference), href: safeExternalHref(doc.lawCitation.sourceUrl), provision: doc.lawCitation.provisionReference };
     // 本文にページが書かれていなくても、分かるときは該当ページを開く（回答を先に出す表示のとき）
     const page = answerFirst ? pageForDocument(doc, message.pageCandidates) : undefined;
     return {
@@ -157,7 +157,7 @@ export function ChatMessageBubble({
   // ストリーミングの回答（設計 docs/design-2026-11-20-rag-streaming.md 4 章）。
   // 進み具合の 1 行は出そろうまで「情報」の色、出そろったら補足の文字にする。操作（コピー・評価）は出そろってから。
   const stream = message.role === 'assistant' ? message.stream : undefined;
-  const streamRunning = Boolean(stream) && !['done', 'error', 'interrupted', 'stopped', 'unconfirmed'].includes(stream!.phase);
+  const streamRunning = Boolean(stream) && !['done', 'error', 'interrupted', 'stopped', 'unconfirmed', 'timed_out'].includes(stream!.phase);
   const streamUnfinished = Boolean(stream) && stream!.phase !== 'done';
   return (
                   <div
@@ -472,7 +472,8 @@ export function ChatMessageBubble({
 /**
  * 回答を待っている間の「考え中...」の表示。オンのときは回答のカードと同じ白のカード（ds- の色）にする。
  */
-export function ChatTypingIndicator({ answerFirst }: { answerFirst: boolean }) {
+export function ChatTypingIndicator({ answerFirst, notice = '' }: { answerFirst: boolean; notice?: string }) {
+  // notice: 時間がかかっているときだけ添える検索の待ちの案内（いつ出すかは page.tsx が決める）
   const dotClass = answerFirst ? 'w-2.5 h-2.5 bg-ds-primary rounded-full animate-bounce' : 'w-2.5 h-2.5 bg-blue-500 rounded-full animate-bounce';
   return (
                   <div className="flex justify-start animate-fade-in">
@@ -490,6 +491,9 @@ export function ChatTypingIndicator({ answerFirst }: { answerFirst: boolean }) {
                         </div>
                         <span className={answerFirst ? 'text-sm text-ds-sub ml-2' : 'text-sm text-gray-500 ml-2'}>考え中...</span>
                       </div>
+                      <p role="status" aria-live="polite" className={answerFirst ? 'mt-2 text-xs text-ds-sub empty:hidden' : 'mt-2 text-xs text-gray-500 empty:hidden'}>
+                        {notice}
+                      </p>
                     </div>
                   </div>
   );

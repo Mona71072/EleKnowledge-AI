@@ -81,7 +81,7 @@ def approved(backend, kind='unknown_term', suffix='A'):
 
 @pytest.mark.parametrize('kind', ['field_report', 'unknown_term', 'correction'])
 def test_three_entries_publish_both_ai_withdraw_after_restart(backend, kind):
-    service, now = backend.service, backend.now
+    service = backend.service
     identifier, card, approval = approved(backend, kind)
     generation = 1 if kind == 'correction' else 0
     status, manifest = call(service, 'publisher', 'POST', 'cards/' + card + '/publish', {

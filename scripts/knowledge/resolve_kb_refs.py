@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 import json
 import re
@@ -17,7 +18,10 @@ OUT = ROOT / "knowledge" / "registry" / "kb-ref-resolution.jsonl"
 REPORT = ROOT / "knowledge" / "validation" / "kb-ref-status-wave1-2.md"
 
 CATALOG_MD = "docs/kb-metadata-catalog-2026-08-26.md"
-VERSION_SUFFIX = re.compile(r"(?:-(?P<edition>[JBE])(?:-[A-Z])?|-(?P<unknown>_)|_(?P<under>B))$", re.I)
+VERSION_SUFFIX = re.compile(r"-(?P<edition>[JBE])(?:-[A-Z])?|-(?P<unknown>_)|_(?P<under>B)", re.I)
+# 業務番号が版記号（-J・-B・-E）で終わる場合、その後ろの 1 文字（例: C-18-D60.1-J → -G）も版記号とみなす
+SINGLE_LETTER_VERSION = re.compile(r"-[A-Z]", re.I)
+EDITION_TAIL = re.compile(r"-[JBE]$", re.I)
 EDITION_PRIORITY = {"J": 0, "B": 1, "E": 2}
 
 
@@ -69,6 +73,7 @@ class IndexEntry(NamedTuple):
     category: str
     model_type: str | None
     catalog_as_of: str
+    s3_key: str | None = None
 
 
 def load_index() -> list[IndexEntry]:
@@ -90,28 +95,38 @@ def load_index() -> list[IndexEntry]:
 
 
 def _entry_values(entry):
+    """(filename, stem, category, model_type, catalog_as_of, s3_key) を返す。s3_key は無ければ None。"""
     if isinstance(entry, IndexEntry):
-        return entry.filename, entry.file_stem, entry.category, entry.model_type, entry.catalog_as_of
+        return entry.filename, entry.file_stem, entry.category, entry.model_type, entry.catalog_as_of, entry.s3_key
     if isinstance(entry, str):
         if not entry.strip():
             raise ValueError("each KB entry must have a non-empty filename")
-        return entry, stem(entry), "", None, "unknown"
+        return entry, stem(entry), "", None, "unknown", None
     if isinstance(entry, Mapping) and isinstance(entry.get("filename"), str):
         filename = entry["filename"].strip()
         if not filename:
             raise ValueError("each KB entry must have a non-empty filename")
-        return filename, stem(filename), entry.get("category") or "", entry.get("model_type"), entry.get("catalog_as_of", "unknown")
+        s3_key = entry.get("s3_key")
+        return (filename, stem(filename), entry.get("category") or "", entry.get("model_type"),
+                entry.get("catalog_as_of", "unknown"), s3_key if isinstance(s3_key, str) else None)
     raise ValueError("each KB entry must have a filename")
 
 
-def _edition_priority(match):
-    edition = match.group("edition")
-    if edition:
-        return EDITION_PRIORITY[edition.upper()]
-    under = match.group("under")
-    if under and under.upper() in EDITION_PRIORITY:
-        return EDITION_PRIORITY[under.upper()]
-    return 3
+def _sorted_pairs(rows) -> list[tuple[str, str | None]]:
+    """(filename, s3_key) を filename→key の順に並べる（同名の別 key も残す）。"""
+    return sorted({(row[0], row[5]) for row in rows}, key=lambda pair: (pair[0], pair[1] or ""))
+
+
+def _version_priority(variant: str, remainder: str) -> int | None:
+    """業務番号の後ろが版記号だけなら優先順位を返す（前方一致の別資料・追補なら None）。"""
+    # 版記号で終わる業務番号の後ろの 1 文字は、-B/-E/-J でも版違いとして同じ優先順位にする
+    if SINGLE_LETTER_VERSION.fullmatch(remainder) and EDITION_TAIL.search(variant):
+        return 3
+    match = VERSION_SUFFIX.fullmatch(remainder)
+    if match:
+        edition = match.group("edition") or (match.group("under") or "")
+        return EDITION_PRIORITY.get(edition.upper(), 3)
+    return None
 
 
 def resolve_one(ref: str, entries: list[IndexEntry], *, resolved_at: str | None = None,
@@ -136,11 +151,12 @@ def resolve_one(ref: str, entries: list[IndexEntry], *, resolved_at: str | None 
     for variant in variants:
         exact = [row for row in rows if normalize_ref(row[1]) == variant]
         if exact:
-            names = sorted(row[0] for row in exact)
+            pairs = sorted(((row[0], row[5]) for row in exact), key=lambda pair: (pair[0], pair[1] or ""))
+            names = [pair[0] for pair in pairs]
             row = exact[0]
             result = {"document_number": ref, "kb_verify_status": "catalog_matched" if len(names) == 1 else "catalog_ambiguous",
                       "match_kind": "exact", "kb_filename": names[0] if len(names) == 1 else None,
-                      "candidates": names}
+                      "candidates": names, "candidate_keys": [pair[1] for pair in pairs]}
             if len(names) == 1:
                 result.update(kb_category=row[2], model_type=row[3])
             return _decorate_result(result, row[4], source_type, resolved_at)
@@ -163,24 +179,26 @@ def resolve_one(ref: str, entries: list[IndexEntry], *, resolved_at: str | None 
             candidate_stem = normalize_ref(row[1])
             if not candidate_stem.startswith(variant):
                 continue
-            match = VERSION_SUFFIX.search(candidate_stem)
-            if match and candidate_stem[:match.start()] == variant:
-                version_hits.append((_edition_priority(match), row))
+            priority = _version_priority(variant, candidate_stem[len(variant):])
+            if priority is not None:
+                version_hits.append((priority, row))
             else:
                 prefix_hits.append(row)
     if version_hits:
         priority = min(item[0] for item in version_hits)
-        winners = sorted((item[1] for item in version_hits if item[0] == priority), key=lambda row: row[0])
+        winners = sorted((item[1] for item in version_hits if item[0] == priority),
+                         key=lambda row: (row[0], row[5] or ""))
         result = {"document_number": ref, "kb_verify_status": "catalog_matched" if len(winners) == 1 else "catalog_ambiguous",
                   "match_kind": "version_suffix", "kb_filename": winners[0][0] if len(winners) == 1 else None,
-                  "candidates": [row[0] for row in winners]}
+                  "candidates": [row[0] for row in winners], "candidate_keys": [row[5] for row in winners]}
         if len(winners) == 1:
             result.update(kb_category=winners[0][2], model_type=winners[0][3])
         return _decorate_result(result, winners[0][4], source_type, resolved_at)
     if prefix_hits:
-        names = sorted({row[0] for row in prefix_hits})
+        pairs = _sorted_pairs(prefix_hits)
         result = {"document_number": ref, "kb_verify_status": "catalog_ambiguous", "match_kind": "prefix",
-                  "kb_filename": None, "candidates": names}
+                  "kb_filename": None, "candidates": [pair[0] for pair in pairs],
+                  "candidate_keys": [pair[1] for pair in pairs]}
         return _decorate_result(result, prefix_hits[0][4], source_type, resolved_at)
 
     row = {
@@ -232,6 +250,7 @@ def fetch_s3_kb_filenames(s3_client, *, bucket: str, prefix: str, fetched_at: st
                 break
             token = page["NextContinuationToken"]
         filenames = []
+        entries: list[dict] = []
         for key in keys:
             obj = s3_client.get_object(Bucket=bucket, Key=key)
             body = obj.get("Body")
@@ -241,14 +260,34 @@ def fetch_s3_kb_filenames(s3_client, *, bucket: str, prefix: str, fetched_at: st
             if not isinstance(filename, str) or not filename.strip():
                 raise IncompleteKbListingError("KB metadata filename is missing")
             filenames.append(filename.strip())
+            entries.append({"filename": filename.strip(), "s3_key": key})
         if not filenames:
             raise IncompleteKbListingError("KB filename list is empty")
     except IncompleteKbListingError:
         raise
     except Exception as exc:
         raise IncompleteKbListingError("KB filename listing is incomplete") from exc
-    return {"filenames": sorted(set(filenames)), "count": len(set(filenames)), "prefix": prefix,
+    # 同じ filename でも別の key（別の文書）は別の候補として残し、照合で一意と誤判定しない
+    # entries は S3 上の metadata オブジェクトの key（同名の別 key を区別するため）。filenames は従来どおり
+    return {"filenames": sorted(filenames), "entries": sorted(entries, key=lambda e: (e["filename"], e["s3_key"])),
+            "count": len(filenames), "prefix": prefix,
             "fetched_at": fetched_at, "complete": True, "source_type": "live_s3"}
+
+
+def candidate_label(result: Mapping) -> str:
+    """人が読む候補表示。同じ filename の候補が 2 件以上ある場合だけ S3 key を付ける。"""
+    if result.get("kb_filename"):
+        return str(result["kb_filename"])
+    names = list(result.get("candidates") or [])
+    if not names:
+        return "—"
+    keys = list(result.get("candidate_keys") or [])
+    counts = Counter(names)
+    labels = []
+    for index, name in enumerate(names):
+        key = keys[index] if index < len(keys) else None
+        labels.append(f"{name}（key: {key}）" if counts[name] > 1 and key else name)
+    return "候補: " + ", ".join(labels)
 
 
 PUBLIC_KB_STATUSES = {"catalog_matched", "content_reviewed", "not_in_catalog", "pending", "catalog_ambiguous"}
@@ -349,7 +388,7 @@ def main() -> None:
         "| --- | --- | --- | --- | --- |",
     ]
     for r in rows:
-        fn = r.get("kb_filename") or ("候補: " + ", ".join(r.get("candidates", [])) if r.get("candidates") else "—")
+        fn = candidate_label(r)
         if r.get("catalog_stem"):
             fn = f"{fn}（図番 `{r['catalog_stem']}`）"
         lines.append(

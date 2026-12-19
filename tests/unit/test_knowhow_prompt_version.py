@@ -7,9 +7,13 @@
 """
 import pytest
 
-# origin/develop の generate_response_with_claude が作る指示文の promptVersion（develop で計算した値）。
+# 候補なしの指示文の promptVersion。値が変わるのは、指示文を意図して変えたときだけにする。
+# - law: #240 の時点（develop 00c9dd97）から変えていない
+# - normal: 2026-11-23 に 41073f0d80bc → 1e9bd75a8491。規則 2 を「資料に触れるときは、参照の file= の名前を
+#   一字も変えずに書き、page= があれば『名前 p.N』と書く」に変えた（本文の資料名を画面が番号の印とリンクに
+#   変えるため。itai 環境で 2026-11-19 から使っている指示文）。ノウハウ候補の有無とは関係のない変更
 DEVELOP_PROMPT_VERSION = {
-    "normal": "41073f0d80bc",
+    "normal": "1e9bd75a8491",
     "law": "46c9def51c58",
 }
 NORMAL_RULE_MARK = "7. ノウハウMarkdown候補は調査の手掛かり"

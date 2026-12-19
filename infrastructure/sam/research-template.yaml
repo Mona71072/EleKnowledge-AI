@@ -1,0 +1,942 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  RAG research ("じっくり調べる") API and worker as a stack of its own. Does not update the Phase 2 stack.
+  StackSuffix selects the environment: itai (EleKnowledge-itai-research, the default) or dev
+  (EleKnowledge-dev-research). Resource names end with the suffix, so the two stacks never share a resource.
+
+Rules:
+  # 取り違え防止: 会話の表は、スタックと同じ環境のものだけを受け付ける（回答を別の環境の会話へ書かない）
+  ItaiStackUsesItaiChatLogs:
+    RuleCondition: !Equals [!Ref StackSuffix, itai]
+    Assertions:
+      - Assert: !Equals [!Ref ChatLogsTableName, chatlogs-itai]
+        AssertDescription: StackSuffix=itai requires ChatLogsTableName=chatlogs-itai
+  DevStackUsesDevChatLogs:
+    RuleCondition: !Equals [!Ref StackSuffix, dev]
+    Assertions:
+      - Assert: !Equals [!Ref ChatLogsTableName, chatlogs-dev]
+        AssertDescription: StackSuffix=dev requires ChatLogsTableName=chatlogs-dev
+      # 根拠の断片の短期保存は、共有 KB の持ち主の了承（PR #206 の条件）が出るまで dev では有効にしない
+      - Assert: !Equals [!Ref EvidenceStoreMode, 'off']
+        AssertDescription: StackSuffix=dev requires EvidenceStoreMode=off (PR #206 condition)
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev]
+  StackSuffix:
+    Type: String
+    Default: itai
+    AllowedValues: [itai, dev]
+    Description: >-
+      Suffix of every resource name in this stack (rag-research-api-<suffix> etc.). itai = the isolated
+      validation stack (existing names, unchanged). dev = the shared dev environment. Never change it on
+      an existing stack: it renames, i.e. replaces, every named resource.
+  PurposeTag:
+    Type: String
+    Default: itai-rag-research-validation
+    AllowedPattern: '^[a-z0-9-]{1,64}$'
+    Description: Value of the Purpose tag. Use rag-research for the shared dev stack.
+  ResearchModeEnabled:
+    Type: String
+    Default: 'off'
+    AllowedValues: ['off', 'beta', 'on']
+  AllowedIPList:
+    Type: CommaDelimitedList
+    Description: Existing API IP allowlist. Supply from the approved Phase 2 configuration of the same environment.
+  WebAclArn:
+    Type: String
+    Description: Existing Regional WebACL ARN. This stack adds only a new association.
+  ProjectName:
+    Type: String
+    Default: EleKnowledge
+  CostProjectName:
+    Type: String
+    Default: ele-knowledge
+    AllowedValues: [ele-knowledge]
+  CostUsage:
+    Type: String
+    Default: development
+    AllowedValues: [development]
+  KnowledgeBaseId:
+    Type: String
+    AllowedPattern: '^[A-Z0-9]{10}$'
+  BedrockModelId:
+    Type: String
+    Default: global.anthropic.claude-sonnet-5
+    AllowedValues: [global.anthropic.claude-sonnet-5]
+  RagLogicVersion:
+    Type: String
+    AllowedPattern: '^[0-9a-f]{7,40}$'
+    Description: Reviewed source Git SHA deployed by this isolated stack
+  BedrockModelIdType:
+    Type: String
+    Default: system-profile
+    AllowedValues: [system-profile]
+  KnowledgeBaseDataSourceBucket:
+    Type: String
+  KnowledgeBaseSourcePrefix:
+    Type: String
+    Default: docs/
+  ChatLogsTableName:
+    Type: String
+    Default: chatlogs-itai
+    AllowedValues: [chatlogs-itai, chatlogs-dev]
+    Description: Chat history table of the same environment (see Rules). Pass chatlogs-dev with StackSuffix=dev.
+  RagSearchType:
+    Type: String
+    Default: HYBRID
+    AllowedValues: [HYBRID, SEMANTIC]
+  KbProfileJson:
+    Type: String
+    Default: ''
+  ModelProfileJson:
+    Type: String
+    Default: ''
+  ResearchEscalationContactsJson:
+    Type: String
+    Default: '{}'
+    Description: >-
+      JSON object of escalation contacts per domain (safety / legal / work_permission / other).
+      Empty means not configured; the answer then shows the contact as unset.
+  WorkerReservedConcurrency:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 20
+  # 2'-b（docs/api/rag-research.md B1）: 空ならリランクしない
+  ResearchRerankModelArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(arn:aws:bedrock:[a-z0-9-]+::foundation-model/[A-Za-z0-9.:-]+)?$'
+  # 2'-c（C1・C3）: 検索対象の法令とノウハウ。空・false なら選べない
+  LawRagEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+  LawKnowledgeBaseId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([A-Z0-9]{10})?$'
+  LawDataBucketName:
+    Type: String
+    Default: ''
+  KnowhowIndexBucket:
+    Type: String
+    Default: ''
+  KnowhowIndexKey:
+    Type: String
+    Default: ''
+  KnowhowCanonicalBucket:
+    Type: String
+    Default: ''
+  KnowhowAudiences:
+    Type: String
+    Default: ''
+  KnowhowBackend:
+    Type: String
+    Default: local
+    AllowedValues: [local, managed]
+  KnowhowManagedKbId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([A-Z0-9]{10})?$'
+  KnowhowReleaseId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^([a-f0-9]{64})?$'
+  AdminGroupName:
+    Type: String
+    Default: admin
+  # 2'-d（S1・S2・S5）: 根拠の断片の短期保存。既定は保存しない
+  EvidenceStoreMode:
+    Type: String
+    Default: 'off'
+    AllowedValues: ['off', 'on']
+    Description: >-
+      Keep 'off' until the shared KB owner approves short-term storage (PR #206 condition).
+      Only the itai validation stack (StackSuffix=itai) may set 'on' (itai decision 2026-11-13). Keep 'off' in dev.
+  EvidenceRetentionDays:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 30
+  ChatLogsStreamArn:
+    Type: String
+    Default: ''
+    Description: >-
+      Stream of the chatlogs table (optional). With a stream, evidence is deleted right after a conversation
+      is deleted; without it (chatlogs-itai has none), the hourly sweep deletes it.
+  AlertTopicArn:
+    Type: String
+    Default: ''
+    Description: >-
+      SNS topic for the P1 alarms: Research API 5XX, worker OnFailure events, and worker destination
+      delivery failures. Pass the monitoring stack's export <ProjectName>-<Environment>-AlertTopicArn.
+      Empty = the alarms are created without notifications.
+
+Conditions:
+  ResearchEnabled: !And
+    - !Equals [!Ref Environment, dev]
+    - !Not [!Equals [!Ref ResearchModeEnabled, 'off']]
+  HasRerank: !And
+    - !Condition ResearchEnabled
+    - !Not [!Equals [!Ref ResearchRerankModelArn, '']]
+  LawEnabled: !And
+    - !Condition ResearchEnabled
+    - !Equals [!Ref LawRagEnabled, 'true']
+    - !Not [!Equals [!Ref LawKnowledgeBaseId, '']]
+  LawDataEnabled: !And
+    - !Condition LawEnabled
+    - !Not [!Equals [!Ref LawDataBucketName, '']]
+  KnowhowEnabled: !And
+    - !Condition ResearchEnabled
+    - !Not [!Equals [!Ref KnowhowIndexBucket, '']]
+    - !Not [!Equals [!Ref KnowhowIndexKey, '']]
+  KnowhowGuardEnabled: !And
+    - !Condition KnowhowEnabled
+    - !Not [!Equals [!Ref KnowhowCanonicalBucket, '']]
+  KnowhowManaged: !And
+    - !Condition KnowhowEnabled
+    - !Equals [!Ref KnowhowBackend, managed]
+    - !Not [!Equals [!Ref KnowhowManagedKbId, '']]
+  ChatLogsStreamEnabled: !And
+    - !Condition ResearchEnabled
+    - !Not [!Equals [!Ref ChatLogsStreamArn, '']]
+  HasAlertTopic: !And
+    - !Condition ResearchEnabled
+    - !Not [!Equals [!Ref AlertTopicArn, '']]
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures:
+      - x86_64
+    Environment:
+      Variables:
+        ENVIRONMENT: !Ref Environment
+        PROJECT_NAME: !Ref ProjectName
+
+Resources:
+  ResearchJobsTable:
+    Type: AWS::DynamoDB::Table
+    Condition: ResearchEnabled
+    Properties:
+      TableName: !Sub rag-research-jobs-${StackSuffix}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: createdAt
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: userId-createdAt-index
+          KeySchema:
+            - AttributeName: userId
+              KeyType: HASH
+            - AttributeName: createdAt
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: rag
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+
+  ResearchFailureQueue:
+    Type: AWS::SQS::Queue
+    Condition: ResearchEnabled
+    Properties:
+      QueueName: !Sub rag-research-failures-${StackSuffix}
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: rag
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+
+  ResearchEvidenceKey:
+    Type: AWS::KMS::Key
+    Condition: ResearchEnabled
+    Properties:
+      Description: !Sub ${StackSuffix} research evidence fragments (short-term, owner-only)
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          # 管理は既定の形（アカウントの IAM）。利用はワーカーと削除用 Lambda のロールに IAM で許可する
+          - Sid: AccountAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: rag
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+
+  ResearchEvidenceBucket:
+    Type: AWS::S3::Bucket
+    Condition: ResearchEnabled
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt ResearchEvidenceKey.Arn
+            BucketKeyEnabled: true
+      # SCP denies PutBucketPublicAccessBlock, so it is not set here (same as common-knowledge-itai-template).
+      # New buckets default to all four Block Public Access settings on; verify after creation (S2).
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireEvidence
+            Status: Enabled
+            Prefix: evidence/
+            ExpirationInDays: !Ref EvidenceRetentionDays
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: rag
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+
+  ResearchEvidenceBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: ResearchEnabled
+    Properties:
+      Bucket: !Ref ResearchEvidenceBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt ResearchEvidenceBucket.Arn
+              - !Sub ${ResearchEvidenceBucket.Arn}/*
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  ResearchEvidenceCleanupQueue:
+    Type: AWS::SQS::Queue
+    Condition: ChatLogsStreamEnabled
+    Properties:
+      QueueName: !Sub rag-research-evidence-cleanup-failures-${StackSuffix}
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: rag
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+
+  ResearchEvidenceCleanupRole:
+    Type: AWS::IAM::Role
+    Condition: ResearchEnabled
+    Properties:
+      RoleName: !Sub rag-research-evidence-cleanup-${StackSuffix}-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ListAndDeleteEvidenceOnly
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt ResearchEvidenceBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix: evidence/*
+              - Effect: Allow
+                Action: s3:DeleteObject
+                Resource: !Sub ${ResearchEvidenceBucket.Arn}/evidence/*
+        - PolicyName: ReadAnswerRowState
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # F21: 回答の行を researchJobId で探す（ID は新旧で形が違う）
+              - Effect: Allow
+                Action: dynamodb:Query
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ChatLogsTableName}
+        - !If
+          - ChatLogsStreamEnabled
+          - PolicyName: ReadChatLogsStream
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action:
+                    - dynamodb:DescribeStream
+                    - dynamodb:GetRecords
+                    - dynamodb:GetShardIterator
+                    - dynamodb:ListStreams
+                  Resource: !Ref ChatLogsStreamArn
+                - Effect: Allow
+                  Action: sqs:SendMessage
+                  Resource: !GetAtt ResearchEvidenceCleanupQueue.Arn
+          - !Ref AWS::NoValue
+
+  ResearchEvidenceCleanup:
+    Type: AWS::Serverless::Function
+    Condition: ResearchEnabled
+    Properties:
+      FunctionName: !Sub rag-research-evidence-cleanup-${StackSuffix}
+      CodeUri: ../../lambda/rag/rag-function/
+      Handler: research_evidence_cleanup.lambda_handler
+      Role: !GetAtt ResearchEvidenceCleanupRole.Arn
+      # 見回りは 1 回で最大 1,000 件（1 件 = GetItem + 必要なら DeleteObject、数十ミリ秒）。120 秒に収まる
+      Timeout: 120
+      MemorySize: 256
+      Environment:
+        Variables:
+          RESEARCH_EVIDENCE_BUCKET: !Ref ResearchEvidenceBucket
+          CHATLOGS_TABLE: !Ref ChatLogsTableName
+      Events:
+        # S5: Stream が無い環境の削除と、Stream がある環境の取りこぼしの予備
+        HourlySweep:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 hour)
+      Tags:
+        gyoumu012Project: !Ref CostProjectName
+        gyoumu012Component: rag
+        gyoumu012Usage: !Ref CostUsage
+        Purpose: !Ref PurposeTag
+
+  ResearchEvidenceCleanupStream:
+    Type: AWS::Lambda::EventSourceMapping
+    Condition: ChatLogsStreamEnabled
+    Properties:
+      FunctionName: !Ref ResearchEvidenceCleanup
+      EventSourceArn: !Ref ChatLogsStreamArn
+      StartingPosition: LATEST
+      BatchSize: 25
+      MaximumRetryAttempts: 3
+      BisectBatchOnFunctionError: true
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+      FilterCriteria:
+        Filters:
+          - Pattern: '{"eventName":["MODIFY"],"dynamodb":{"NewImage":{"deleted":{"BOOL":[true]},"role":{"S":["assistant"]},"researchJobId":{"S":[{"exists":true}]}}}}'
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt ResearchEvidenceCleanupQueue.Arn
+
+  ResearchApiRole:
+    Type: AWS::IAM::Role
+    Condition: ResearchEnabled
+    Properties:
+      RoleName: !Sub rag-research-api-${StackSuffix}-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ResearchJobsReadAndTransact
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:Query
+                  - dynamodb:TransactWriteItems
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource:
+                  - !GetAtt ResearchJobsTable.Arn
+                  - !Sub ${ResearchJobsTable.Arn}/index/userId-createdAt-index
+        - PolicyName: OwnChatLogsReadAndSave
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:Query
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ChatLogsTableName}
+        - PolicyName: InvokeOnlyResearchWorker
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt ResearchWorker.Arn
+
+  ResearchWorkerRole:
+    Type: AWS::IAM::Role
+    Condition: ResearchEnabled
+    Properties:
+      RoleName: !Sub rag-research-worker-${StackSuffix}-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: ResearchKnowledgeBaseRead
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: bedrock:Retrieve
+                Resource: !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:knowledge-base/${KnowledgeBaseId}
+        - PolicyName: ResearchModelInvoke
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+              - Effect: Allow
+                Action: bedrock:InvokeModel
+                Resource: !Sub arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5
+                Condition:
+                  StringLike:
+                    bedrock:InferenceProfileArn: !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${BedrockModelId}
+        - PolicyName: ResearchJobAndChatPersistence
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:TransactWriteItems
+                  - dynamodb:PutItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:ConditionCheckItem
+                Resource: !GetAtt ResearchJobsTable.Arn
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:TransactWriteItems
+                  # 回答の保存と同じトランザクションで、質問の行が消されていないことを確かめる
+                  - dynamodb:ConditionCheckItem
+                  - dynamodb:Query
+                  # F11: 最初の質問の行に見出しを書く（まだ無いときだけの条件付き更新）
+                  - dynamodb:UpdateItem
+                Resource: !Sub arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${ChatLogsTableName}
+        - PolicyName: ResearchFailureDestination
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt ResearchFailureQueue.Arn
+        - !If
+          - HasRerank
+          - PolicyName: ResearchRerank
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: bedrock:Rerank
+                  Resource: '*'
+                - Effect: Allow
+                  Action: bedrock:InvokeModel
+                  Resource: !Ref ResearchRerankModelArn
+          - !Ref AWS::NoValue
+        - !If
+          - LawEnabled
+          - PolicyName: ResearchLawKnowledgeBaseRead
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: bedrock:Retrieve
+                  Resource: !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:knowledge-base/${LawKnowledgeBaseId}
+          - !Ref AWS::NoValue
+        - !If
+          - LawDataEnabled
+          - PolicyName: ResearchLawFullTextRead
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub arn:aws:s3:::${LawDataBucketName}/kb/egov/*
+          - !Ref AWS::NoValue
+        - !If
+          - KnowhowEnabled
+          - PolicyName: ResearchKnowhowIndexRead
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub arn:aws:s3:::${KnowhowIndexBucket}/${KnowhowIndexKey}
+          - !Ref AWS::NoValue
+        - !If
+          - KnowhowGuardEnabled
+          - PolicyName: ResearchKnowhowManifestRead
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: s3:GetObject
+                  Resource: !Sub arn:aws:s3:::${KnowhowCanonicalBucket}/manifests/*
+          - !Ref AWS::NoValue
+        - !If
+          - KnowhowManaged
+          - PolicyName: ResearchKnowhowCardsRetrieve
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: bedrock:Retrieve
+                  Resource: !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:knowledge-base/${KnowhowManagedKbId}
+          - !Ref AWS::NoValue
+        - PolicyName: ResearchEvidenceStore
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub ${ResearchEvidenceBucket.Arn}/evidence/*
+              - Effect: Allow
+                Action:
+                  - kms:GenerateDataKey
+                  - kms:Decrypt
+                Resource: !GetAtt ResearchEvidenceKey.Arn
+
+  ResearchApi:
+    Type: AWS::Serverless::Api
+    Condition: ResearchEnabled
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+            - W1028
+    Properties:
+      Name: !Sub rag-research-api-${StackSuffix}
+      StageName: !Ref Environment
+      # SECURITY: SAM が WAF の付かない `Stage` ステージを余分に作らないための指定。
+      # 値は '2.0' のまま（定義の形式は Swagger 2.0 で変わらない）。消さないこと。
+      OpenApiVersion: '2.0'
+      Cors:
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,Authorization'"
+        AllowOrigin: "'*'"
+        MaxAge: "'3600'"
+      GatewayResponses:
+        DEFAULT_4XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: "'*'"
+              Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+        DEFAULT_5XX:
+          ResponseParameters:
+            Headers:
+              Access-Control-Allow-Origin: "'*'"
+              Access-Control-Allow-Headers: "'Content-Type,Authorization'"
+      Auth:
+        AddDefaultAuthorizerToCorsPreflight: false
+        DefaultAuthorizer: CognitoAuthorizer
+        Authorizers:
+          CognitoAuthorizer:
+            UserPoolArn:
+              Fn::ImportValue: !Sub ${ProjectName}-${Environment}-CognitoUserPoolArn
+        ResourcePolicy:
+          IpRangeWhitelist: !Ref AllowedIPList
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          ThrottlingBurstLimit: 20
+          ThrottlingRateLimit: 5
+          LoggingLevel: INFO
+          DataTraceEnabled: false
+          MetricsEnabled: true
+      Tags:
+        gyoumu012Project: !Ref CostProjectName
+        gyoumu012Component: rag
+        gyoumu012Usage: !Ref CostUsage
+        Purpose: !Ref PurposeTag
+
+  ResearchApiFunction:
+    Type: AWS::Serverless::Function
+    Condition: ResearchEnabled
+    Properties:
+      FunctionName: !Sub rag-research-api-${StackSuffix}
+      CodeUri: ../../lambda/rag/rag-function/
+      Handler: research_api.lambda_handler
+      Role: !GetAtt ResearchApiRole.Arn
+      Timeout: 25
+      MemorySize: 512
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          RESEARCH_MODE_ENABLED: !Ref ResearchModeEnabled
+          RESEARCH_JOBS_TABLE: !Ref ResearchJobsTable
+          RESEARCH_WORKER_FUNCTION: !Ref ResearchWorker
+          CHATLOGS_TABLE: !Ref ChatLogsTableName
+          CHATLOGS_METRIC_SHARDS: "10"
+          RAG_LOGIC_VERSION: !Ref RagLogicVersion
+          # C1: このスタックで選べる検索対象。ノウハウは管理者グループだけ（research_api.available_sources）
+          RESEARCH_SOURCES: !Sub
+            - 'document${Law}${Knowhow}'
+            - Law: !If [LawEnabled, ',law', '']
+              Knowhow: !If [KnowhowEnabled, ',knowhow', '']
+          ADMIN_GROUP_NAME: !Ref AdminGroupName
+      Events:
+        ResearchCreate:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResearchApi
+            Path: /rag/research
+            Method: POST
+        ResearchStatus:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResearchApi
+            Path: /rag/research/{jobId}
+            Method: GET
+        ResearchSession:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResearchApi
+            Path: /rag/research
+            Method: GET
+        ResearchQuota:
+          Type: Api
+          Properties:
+            RestApiId: !Ref ResearchApi
+            Path: /rag/research/quota
+            Method: GET
+      Tags:
+        gyoumu012Project: !Ref CostProjectName
+        gyoumu012Component: rag
+        gyoumu012Usage: !Ref CostUsage
+        Purpose: !Ref PurposeTag
+
+  ResearchApiWebAclAssociation:
+    Type: AWS::WAFv2::WebACLAssociation
+    Condition: ResearchEnabled
+    DependsOn:
+      - ResearchApiFunction
+      - ResearchApiStage
+    Properties:
+      WebACLArn: !Ref WebAclArn
+      ResourceArn: !Sub arn:aws:apigateway:${AWS::Region}::/restapis/${ResearchApi}/stages/${Environment}
+
+  # P1（AGENTS.md「API の追加と監視」）: 調査 API の 5XX。monitoring-template の RagApi5xxAlarm と同じ形。
+  # 調査 API は例外を 500 で return するので、Lambda の Errors には乗らない。名前は StackSuffix で分ける（itai / dev）
+  ResearchApi5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: ResearchEnabled
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+      AlarmName: !Sub ${ProjectName}-${StackSuffix}-P1-research-api-5xx
+      AlarmDescription: !Sub "Research API (じっくり調べる) returned 5XX → 最初に見る場所: ロググループ /aws/lambda/rag-research-api-${StackSuffix} の request_failed"
+      Namespace: AWS/ApiGateway
+      MetricName: 5XXError
+      Dimensions: [{ Name: ApiName, Value: !Sub 'rag-research-api-${StackSuffix}' }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
+
+  # P1: async worker failures are sent directly to the OnFailure SQS destination. Alert on new sends,
+  # not queue backlog/redrive; the queue is retained for operational investigation and is not consumed.
+  ResearchWorkerFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: ResearchEnabled
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+      AlarmName: !Sub ${ProjectName}-${StackSuffix}-P1-research-worker-failures
+      AlarmDescription: !Sub "じっくり調べるワーカーの、非同期の起動が受け付けられた後の失敗（未処理例外・タイムアウトなど）を検知。受付で起動が拒否された時は届かない（P1-research-api-5xx と dispatch_failed） → 最初に見る場所: /aws/lambda/rag-research-worker-${StackSuffix} の research_worker_unhandled と SQS rag-research-failures-${StackSuffix}"
+      Namespace: AWS/SQS
+      MetricName: NumberOfMessagesSent
+      Dimensions: [{ Name: QueueName, Value: !GetAtt ResearchFailureQueue.QueueName }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
+
+  ResearchWorkerDeliveryFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: ResearchEnabled
+    Properties:
+      Tags:
+        - Key: gyoumu012Project
+          Value: !Ref CostProjectName
+        - Key: gyoumu012Component
+          Value: monitoring
+        - Key: gyoumu012Usage
+          Value: !Ref CostUsage
+        - Key: Purpose
+          Value: !Ref PurposeTag
+      AlarmName: !Sub ${ProjectName}-${StackSuffix}-P1-research-worker-delivery-failures
+      AlarmDescription: !Sub "OnFailure先への配信失敗（LambdaのCloudWatch指標 DestinationDeliveryFailures） → 最初に見る場所: SQS rag-research-failures-${StackSuffix} と worker role の sqs:SendMessage 権限"
+      Namespace: AWS/Lambda
+      MetricName: DestinationDeliveryFailures
+      Dimensions: [{ Name: FunctionName, Value: !Ref ResearchWorker }]
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
+      OKActions: !If [HasAlertTopic, [!Ref AlertTopicArn], !Ref AWS::NoValue]
+
+  ResearchWorker:
+    Type: AWS::Serverless::Function
+    Condition: ResearchEnabled
+    Properties:
+      FunctionName: !Sub rag-research-worker-${StackSuffix}
+      CodeUri: ../../lambda/rag/rag-function/
+      Handler: research_worker.lambda_handler
+      Role: !GetAtt ResearchWorkerRole.Arn
+      Timeout: 300
+      MemorySize: 1024
+      ReservedConcurrentExecutions: !Ref WorkerReservedConcurrency
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 120
+        DestinationConfig:
+          OnFailure:
+            Type: SQS
+            Destination: !GetAtt ResearchFailureQueue.Arn
+      Environment:
+        Variables:
+          KNOWLEDGE_BASE_ID: !Ref KnowledgeBaseId
+          RAG_LOGIC_VERSION: !Ref RagLogicVersion
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          BEDROCK_REQUEST_STYLE: auto
+          BEDROCK_MAX_ATTEMPTS: '1'
+          GENERATION_THINKING: disabled
+          GENERATION_EFFORT: low
+          RAG_SEARCH_TYPE: !Ref RagSearchType
+          KB_PROFILE_JSON: !Ref KbProfileJson
+          MODEL_PROFILE_JSON: !Ref ModelProfileJson
+          # 検索 1 回ごとのリランク（通常モード用）は使わない。じっくりは全候補を 1 回だけ（B1・B2）
+          RERANK_MODEL_ARN: ''
+          RERANK_MAX_CANDIDATES: '30'
+          RESEARCH_RERANK_MODEL_ARN: !Ref ResearchRerankModelArn
+          LAW_RAG_ENABLED: !If [LawEnabled, 'true', 'false']
+          LAW_KNOWLEDGE_BASE_ID: !If [LawEnabled, !Ref LawKnowledgeBaseId, '']
+          LAW_DATA_BUCKET_NAME: !If [LawDataEnabled, !Ref LawDataBucketName, '']
+          LAW_DATA_BUCKET_OWNER: !If [LawDataEnabled, !Ref AWS::AccountId, '']
+          KNOWHOW_ENABLED: !If [KnowhowEnabled, 'true', 'false']
+          KNOWHOW_INDEX_BUCKET: !If [KnowhowEnabled, !Ref KnowhowIndexBucket, '']
+          KNOWHOW_INDEX_KEY: !If [KnowhowEnabled, !Ref KnowhowIndexKey, '']
+          KNOWHOW_CANONICAL_BUCKET: !If [KnowhowGuardEnabled, !Ref KnowhowCanonicalBucket, '']
+          KNOWHOW_AUDIENCES: !Ref KnowhowAudiences
+          KNOWHOW_BACKEND: !If [KnowhowManaged, managed, local]
+          KNOWHOW_MANAGED_KB_ID: !If [KnowhowManaged, !Ref KnowhowManagedKbId, '']
+          KNOWHOW_RELEASE_ID: !If [KnowhowManaged, !Ref KnowhowReleaseId, '']
+          RESEARCH_EVIDENCE_STORE: !Ref EvidenceStoreMode
+          RESEARCH_EVIDENCE_BUCKET: !Ref ResearchEvidenceBucket
+          RESEARCH_EVIDENCE_RETENTION_DAYS: !Ref EvidenceRetentionDays
+          QUERY_REWRITE_MODEL_ID: ''
+          KB_SOURCE_BUCKET: !Ref KnowledgeBaseDataSourceBucket
+          KB_SOURCE_PREFIX: !Ref KnowledgeBaseSourcePrefix
+          CHATLOGS_TABLE: !Ref ChatLogsTableName
+          CHATLOGS_METRIC_SHARDS: "10"
+          RESEARCH_JOBS_TABLE: !Ref ResearchJobsTable
+          RESEARCH_ESCALATION_CONTACTS: !Ref ResearchEscalationContactsJson
+          CITATION_URI_MODE: s3
+          DOCUMENTS_BUCKET: ''
+      Tags:
+        gyoumu012Project: !Ref CostProjectName
+        gyoumu012Component: rag
+        gyoumu012Usage: !Ref CostUsage
+        Purpose: !Ref PurposeTag
+
+Outputs:
+  ResearchApiUrl:
+    Condition: ResearchEnabled
+    Description: RAG research API URL of this stack (set it as NEXT_PUBLIC_RESEARCH_API_URL)
+    Value: !Sub https://${ResearchApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}

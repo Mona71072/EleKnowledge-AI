@@ -185,3 +185,20 @@ test('disclosure summaries start with a small decorative chevron and no bullet m
   assert.match(answer, /<summary class="[^"]*min-h-10[^"]*list-none[^"]*"><svg[^>]*aria-hidden="true"[^>]*group-open:rotate-90/);
   assert.doesNotMatch(answer, /[▸▾•]/);
 });
+
+test('先輩チャットの本文: 条文を決められない法令名は、条文の位置を外した法令全体の URL へのリンクとして描画する', () => {
+  const lawUrl = 'https://laws.e-gov.go.jp/law/325CO0000000338';
+  const linkTargets = [{
+    names: ['昭和二十五年政令第三百三十八号 第百二十九条の四', '建築基準法施行令 第百二十九条の四', '建築基準法施行令'],
+    href: `${lawUrl}#Mp-At_129_4`,
+    provision: '第百二十九条の四',
+  }];
+  const out = html(createElement(SenpaiMarkdown, {
+    markdown: '建築基準法施行令 第百二十九条の四十を参照。建築基準法施行令 第百二十九条の四も参照。',
+    knownRefs: new Set(), anchorPrefix: 'lane-law', linkTargets,
+  }));
+  // 返した資料に無い条文 → 法令全体（一覧に無い href は <span> になるので、<a> で出ることを確かめる）
+  assert.match(out, new RegExp(`<a href="${lawUrl}"[^>]*>建築基準法施行令</a> 第百二十九条の四十`, 'u'));
+  // 返した条文 → その条文
+  assert.match(out, new RegExp(`<a href="${lawUrl}#Mp-At_129_4"[^>]*>建築基準法施行令 第百二十九条の四</a>も参照`, 'u'));
+});

@@ -36,20 +36,51 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ## 1. 体制と通知
 
-> 最終検証: 2026-10-05 — 2026-09-30 の AWS 読み取り専用観測記録と develop の監視テンプレートを照合
+> 最終検証: 2026-10-05 — 2026-09-30 の AWS 読み取り専用観測記録と develop の監視テンプレートを照合（「件名の読み方」の復旧メールの行だけ 2026-12-03 に監視テンプレートと照合）
 
 | 項目 | 内容 |
 |---|---|
 | 体制 | 2 人（itai / morimoto）。当番・エスカレーションは置かない。通知は 2 人に届き、気づいた方が見る |
 | 通知経路 | CloudWatch アラーム → SNS `eleknowledge-alerts-dev` → メール 2 件 |
-| 件名の読み方 | `ALARM: "EleKnowledge-dev-P1-rag-api-5xx" in Asia Pacific (Tokyo)`。**P1 = 利用者影響あり・気づいたら即対応**、**P2 = 翌営業日でよい**。復旧時は `OK:` で始まる同名メール |
+| 件名の読み方 | `ALARM: "EleKnowledge-dev-P1-rag-api-5xx" in Asia Pacific (Tokyo)`。**P1 = 利用者影響あり・気づいたら即対応**、**P2 = 翌営業日でよい**。復旧時は `OK:` で始まる同名メール（**P1 だけ**。P2 は復旧のメールを送らないので、復旧はアラーム一覧で見る。§1.1） |
 | 購読の有効化 | SNS の購読は受信者が「AWS Notification - Subscription Confirmation」のリンクを押すまで無効（3 日で失効）。新しい受信者を足したら必ず押してもらう |
 | 通知先の変更 | 監視スタックを `AlertEmailPrimary` / `AlertEmailSecondary` を変えて再デプロイ（アドレスはリポジトリに書かない） |
 | AWS Budget 通知 | 2026-09-30 の開発環境では設定を確認。現在の監視 SAM テンプレート管理外であり、通知到達・閾値は未確認。変更前に AWS Budgets 側を確認する |
 
+## 1.1 通知の量を抑える決まり（2026-12-03）
+
+> 最終検証: 2026-12-03 — 共有 dev の 30 日（2026-11-04〜12-03）のアラームの履歴と `rag_request` 行（時刻・`latencyMs` だけ）で再現。監視テンプレートの変更は未デプロイ
+
+- **P2 は復旧（OK）を通知しない。** 監視スタックの P2 と、WAF スタックの `P2-waf-per-user-rate-limit` に当てる（WAF の `waf-blocked-requests-P1` は WAF 用の別トピックへ ALARM だけを送る、以前からの形）。30 日の通知 134 通のうち 67 通が復旧で、P2 の復旧 33 通のうち 32 通は遅延の P2 だった。P2 は翌営業日に見るので、復旧はアラーム一覧で分かれば足りる。P1 は復旧も通知する（いつ収まったかが対応の判断に要る）
+- **遅延の p90 は 1 件の遅い回答で鳴らさない。** 15 分に 1〜2 件しか質問が無いと p90 は最大値と同じになり、間が空いた後の 1 問目（KB 検索 14〜17 秒）だけで鳴っていた。p90 のアラームは「5 分ごとの p90 がしきい値を超えた 5 分が、直近 1 時間に 3 つ以上」で鳴らす（同期・ストリーミングとも）。窓は 5 分の区切りに揃えた直近 12 区切り（`EvaluationWindow: WallClockWindow`）で、1 時間より前の超過は数えない。そのぶん、区切りが終わってから評価に入るので、鳴るのは 3 つ目の遅い質問から最大 5 分ほど遅れる
+- **単発の遅さを知らせるアラームは置かない。** 実際の失敗（API Gateway の 29 秒を超えた 504）は `P1-rag-api-5xx` が鳴る
+- 単体テスト `tests/unit/test_monitoring_alarm_notifications.py` が、名前の P1 / P2・通知の付け方・p90 の条件を確かめる。新しいアラームを足す時もこの決まりに合わせる
+
+30 日の再現（同期の回答。質問 171 件・中央 12.6 秒・20 秒超 34 件・29 秒超 8 件）:
+
+| 案 | 30 日で鳴った回数 | 通知（ALARM＋OK） | 遅い状態が続いた 2 回（1 時間に 20 秒超 3 件以上）を捕まえたか |
+|---|---|---|---|
+| 今まで: p90 15 分 > 20 秒 | 30（履歴では 29） | 60 | 2 / 2 |
+| 今まで: 最大 5 分 > 25 秒 | 24（履歴でも 24） | 48 | 2 / 2 |
+| p90 1 時間 > 20 秒 | 23 | 46 | 2 / 2 |
+| p90 15 分 > 25 秒（しきい値だけ上げる） | 22 | 44 | 2 / 2 |
+| p90 15 分 > 20 秒 かつ 件数 5 件以上 | 2 | 4 | 1 / 2 |
+| p90 1 日 > 20 秒 かつ 件数 5 件以上 | 5 | 10 | 1 / 2 |
+| 1 時間（時刻で区切る）に 25 秒超 2 件以上 | 2 | 4 | 1 / 2 |
+| 1 日に 20 秒超 3 件以上 | 4 | 8 | 2 / 2 |
+| **採用: 5 分ごとの p90 > 20 秒 の 5 分が直近 1 時間に 3 つ以上（P2・復旧の通知なし）** | **2** | **2** | **2 / 2** |
+
+- 既定のスライドの窓は、区切りが欠けていると評価の範囲より前の実データも使うので、1 時間より前の超過も数えることがある（CloudWatch の文書「Configuring how CloudWatch alarms treat missing data」）。そのため壁時計の窓（`WallClockWindow`。文書「Alarm evaluation window」）にした。壁時計の窓は揃えた区切りの分だけを取り、前のデータを足さない。再現の計算はもともと揃えた 12 区切りで数えており、30 日で 2 回のまま。合成の例（遅い質問 3 件が 75 分に散らばる）では、壁時計は鳴らず、スライドで前の 6 区切りまで使うと鳴る
+- 参考: スライドの窓のままの場合を、評価の幅を広げて近似すると、75 分・90 分で 2 回、2 時間で 4 回
+- 件数で足切りする案は、質問が少ない dev では遅い状態が続いた回を逃した。時刻で区切る 1 時間は、続いた回が区切りをまたぐと逃した
+- 1 日で数える案は、11/19 の KB 切替の後の「遅い日が続く」状態（11/20 から）も拾えるが、1 日の途中まで鳴らない
+- 失敗（504）: 30 日に `P1-rag-api-5xx` は 9 回鳴り、9 回とも `latencyMs` が 27 秒以上の質問と同じ時刻。`latencyMs` が 27〜28 秒でも 504 になっており、25 秒の予告は 2〜3 秒しか先行しない。29 秒超の行のうち 2 件（11/19・11/23）は 5XX が出ていない（API Gateway を通らない試験の呼び出しかどうかは未確認）
+- ストリーミング（`rag-stream-dev`）: 30 日の実行は 6 回。全文の p90 が 2 回・最初の文字の p90 が 1 回鳴り、どれも 1 件の回答によるもの（12/03 13:45 は 1 件で 2 本が同時に鳴った）。新しい条件ではどれも鳴らない
+- 再現の近似: 区切りは UTC の 5 分に揃え、データの無い区切りは超えていない扱い（`notBreaching`）。p90 は件数の 90% 目の値（9 件以下なら最大値）。今までの形の再現（30 回・24 回）は実際の履歴（29 回・24 回）とほぼ一致した
+
 ## 2. アラーム一覧と最初に見る場所
 
-> 最終検証: 2026-10-05 — 2026-09-30 の AWS 読み取り専用観測記録と develop の監視テンプレートを照合
+> 最終検証: 2026-10-05 — 2026-09-30 の AWS 読み取り専用観測記録と develop の監視テンプレートを照合（rag の遅延・ストリーミングの p90 の行だけ 2026-12-03 に監視テンプレートと照合。`P1-research-worker-failures` の行の「受付で起動が拒否された時は届かない」だけ 2026-12-16 に `research_api.py` と `research-template.yaml` と照合）
 
 | アラーム名（`EleKnowledge-dev-` 以下） | 意味 | 最初に見る場所 | 典型的な原因と対処 |
 |---|---|---|---|
@@ -57,18 +88,20 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-chat-api-5xx** | 履歴・フィードバック API が 5XX | 保存クエリ `chat-error-lines` | DynamoDB 障害が主。チャット本文は RAG API なので、履歴一覧だけ壊れている状態 |
 | **P1-auth-api-5xx** | ログイン系が 5XX | API Gateway 実行ログ `API-Gateway-Execution-Logs_mqsyka1v9j/dev` | Cognito 障害。利用者は全員ログインできない |
 | **P1-app-api-5xx** / **P1-troubleshooting-api-5xx** | お知らせ・メトリクス / トラブルシューティング API が 5XX | 各 Lambda のログ | 業務影響は限定的（お知らせが出ない、管理画面が開かない） |
-| **P1-rag-throttles** / **P1-chat-throttles** / **P1-login-throttles** | Lambda 同時実行の上限 | CloudWatch Lambda メトリクス `ConcurrentExecutions` | 同時利用が想定（20 人）を超えた。アカウントの同時実行上限を確認 |
-| **P1-rag-duration-max** | 1 回の RAG が 25 秒超（API Gateway の 29 秒制限の手前） | 保存クエリ `rag-slow-requests` | Bedrock の遅延。利用者には 504 が出た可能性。連続するなら Bedrock 側の状況を確認し、代替モデル切替（§7）を検討 |
-| **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない） | 同上の保存クエリ | 5XX アラームと同時に鳴るのが普通。単独で鳴ったらログ本文を読む |
+| **P1-rag-throttles** / **P1-rag-stream-throttles**（未デプロイ） / **P1-chat-throttles** / **P1-login-throttles** | Lambda 同時実行の上限 | CloudWatch Lambda メトリクス `ConcurrentExecutions` | 同時利用が想定（20 人）を超えた。アカウントの同時実行上限を確認 |
+| **P1-rag-error-lines** / **P1-chat-error-lines** | Lambda ログにエラー行（500 を return する設計のため Lambda Errors には乗らない）。`P1-rag-error-lines` は、ストリームの関数（`rag-stream`）のログのエラー行も数える（2026-12-09 に追加。未デプロイ） | 同上の保存クエリ（`rag-error-lines` は `rag` と `rag-stream` の両方のログを読む。`@log` の列で、どちらの関数の行かが分かる） | 同期の関数（`rag`）の行なら、5XX アラームと同時に鳴るのが普通。ストリームの関数（`rag-stream`）の行は、応答が始まった後の失敗だと HTTP は 200 のままなので 5XX アラームは鳴らない（回答が失われた時に数えるのは `P1-rag-stream-answer-lost`。§5.9）。回答が失われたかは、通知がそろったかではなく、エラー行と同じ `requestId` の `rag_request` 行の `statusCode` が 500 以上かで見る（先に鳴ったままのアラームからは、新しい通知が出ない）。200 なら、回答は返せていて補助の処理だけが失敗している。`requestId` で照らせるのは、`requestId` を持つ行（`rag_error` などの JSON の行）だけ。`[rag] …` の形の行には `requestId` が無く、その行だけでは、どの回答のことかも回答が失われたかも判定できない（時刻は、調べる範囲を絞るのに使うだけにする。同じ時刻の別の回答の行と取り違えない）。ストリーミングの回答が失われたかは、`rag-stream` の `rag_request` 行に `streamed: true` で `statusCode` が 500 以上の行があるかで見る（`P1-rag-stream-answer-lost` が数える行。関数が制限時間で切れた時は `rag_request` 行そのものが出ないので、`P1-rag-stream-errors` と `REPORT` 行の `Status: timeout` も見る。§5.9） |
 | **P2-warning-kb-zero-hit**（未デプロイ・監視スタック） | 検索の not_found（KB 検索 0 件を含む、全モード）が 1 日に 1 件以上 | rag の `rag_request` 行（`responseType`・`mode`）。手順は §5.8 | 早期警告。KB の切替・同期の状態を §5.8 の順で確認 |
 | **P1-kb-zero-hit**（未デプロイ・監視スタック） | 同じ not_found が 1 日に 2 件以上 | 同上。保存クエリ `rag-error-lines` も見る | KB の切替・同期失敗・Retrieve 権限。§5.8 の順で確認 |
 | **P1-rag-stream-answer-lost** / **P1-rag-stream-errors**（未デプロイ・監視スタック） | ストリーミング回答が途中で失敗し、保存されなかった（API Gateway では 200 に見える） | `/aws/lambda/rag-stream-dev` の `rag_request` 行。手順は §5.9 | Bedrock の失敗か、関数の制限時間（120 秒）。利用者の画面には「回答を最後まで受け取れませんでした」と出ている |
 | **P1-rag-stream-duration-max**（未デプロイ・監視スタック） | 1 回のストリーミング回答が 100 秒超（制限時間 120 秒の手前） | 同上（`latencyMs`）。§5.9 | Bedrock / KB の遅延。超えると回答が切れる |
-| P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90（未デプロイ・監視スタック） | 15 分間の p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超 | 同上（`latencyMs`・`firstDeltaMs`）。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
+| P2-rag-stream-duration-p90 / P2-rag-stream-first-text-p90 | 5 分ごとの p90 で、全文までが 20 秒超 / 最初の文字までが 10 秒超の 5 分が、直近 1 時間に 3 つ以上（2026-12-03 に変更。未デプロイ）。1 件の遅い回答では鳴らない。全文の p90 は通常モード（`mode=normal`）の回答だけを数え、法令のストリームは数えない（§5.9.1） | 同上（`latencyMs`・`firstDeltaMs`）。全文の p90 は保存クエリ `rag-stream-latency`。§5.9 | 遅延の傾向。単発なら様子見。間が空いた後の 1 問目は KB 検索が 14〜17 秒かかる |
 | **P1-chat-archive-errors** / **archive failure notification** | 会話ログの S3 アーカイブが失敗し、再試行後の完全な呼出し記録がS3へ保存された | §5.5 の復旧手順 | S3 障害か権限。**24 時間以内に対処**（Stream の保持期限） |
 | P2-rag-api-4xx-spike / chat / auth | 5 分に 4XX が 30 件超 | API Gateway 実行ログ | 許可リスト外 IP からの 403 か、トークン失効の 401 が大半。§5.1 |
-| P2-rag-duration-p90 | 15 分間の p90 が 20 秒超 | Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock の遅延傾向。単発なら様子見 |
+| P2-rag-duration-p90（2026-11-24 に計算の元を、2026-12-03 に鳴る条件を変更。未デプロイ） | 同期の回答の遅い状態が続いている: 5 分ごとの p90 が 20 秒を超えた 5 分が、直近 1 時間に 3 つ以上。質問の 1 行（`rag_request` の `latencyMs`。200 と 500 以上）から計算する。1 件の遅い質問では鳴らない | 保存クエリ `rag-request-latency`（アラームと同じ行を遅い順に出す）、Bedrock メトリクス `InvocationLatency`（ModelId = 使用中プロファイル） | Bedrock / KB の遅延が続いている。実際に 504 になった時は `P1-rag-api-5xx` が鳴る。続くなら代替モデル切替（§7）を検討 |
+| （外した）P1-rag-duration-max → P2-rag-duration-max | 1 回の同期の回答が 25 秒超。2026-12-03 に外した（1 件ごとに鳴り、p90 と 2 本そろって鳴っていた。§1.1） | 当時の遅い行は保存クエリ `rag-slow-requests` | 配備するとアラームは消える。アラームの履歴は、消した後も保持期間の中なら名前を指定して読める（`aws cloudwatch describe-alarm-history --alarm-name EleKnowledge-dev-P1-rag-duration-max`。文書「DescribeAlarmHistory」: 削除したアラームの履歴も保持される）。コンソールのアラーム一覧からは見えなくなる |
 | P2-metrics-aggregator-errors / P2-metrics-schedule-failed | 日次・毎時集計の失敗 | `/aws/lambda/metrics-aggregator-dev` | 管理画面の数字が止まる。翌日 02:00 の再実行で埋まるか、手動再実行（`{"date": "YYYY-MM-DD"}` で invoke） |
+| **P1-research-worker-failures**（未配備・#295） | OnFailure 失敗記録の新規到着（起動が受け付けられた後の未処理例外・タイムアウトなど、5 分に 1 件以上。受付で起動が拒否された時は届かず、`P1-research-api-5xx`） | `AWS/SQS` `NumberOfMessagesSent`（調査失敗キュー） | §5.10。処理済みの失敗や状態回収の通知ではない |
+| **P1-research-worker-delivery-failures**（未配備・#295） | Lambda が失敗記録を SQS へ送れない（5 分に 1 件以上） | `AWS/Lambda` `DestinationDeliveryFailures`（調査ワーカー） | §5.10。失敗記録の配信先・権限を確認 |
 | P2-announcements-publisher-errors | 予約公開の昇格失敗 | `/aws/lambda/announcements-publisher-dev` | 予約した告知が「予約」のまま。read 側は期限到来分を表示するので利用者影響は小さい |
 | P2-chatlogs-read/write-throttle / P2-sessions-write-throttle | DynamoDB スロットル | DynamoDB コンソールのメトリクス | オンデマンドのため通常は起きない。起きたら急激な負荷 |
 | **P1-cognito-email-errors** | Cognito のサインアップ・再送・再設定が上限 / 配信失敗 / スロットルで失敗（CloudTrail 経由） | SNS 本文（API 名・エラーコード・本文） | §5.6 |
@@ -111,9 +144,11 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ### 5.2 回答が返らない・遅い
 
+> 最終検証: 2026-12-03 — 監視テンプレートと、共有 dev の 30 日の実測（`rag_request` 行・アラームの履歴）を照合（§1.1）。1・2・5〜9 は 2026-11-24 の 14 日の照合のまま。アラームの変更は未デプロイ
+>
 > 最終検証: 2026-12-03 — 生成の時間切れの扱い（既定は期限なし）を app.py・telemetry.py・phase2-template.yaml・単体テスト（tests/unit/test_rag_generation_timeout.py・test_iam_function_permissions.py）と照合。未デプロイ（phase2 の SAM 反映後に有効）。実環境での発生は未確認
 
-1. `P1-rag-duration-max` / `P2-rag-duration-p90` の状態
+1. `P1-rag-api-5xx`（実際に失敗した）と、`P2-rag-duration-p90`（遅い状態が続いている）の状態
 2. Bedrock メトリクス `InvocationLatency`（正常時 平均 9〜12 秒、Sonnet 5）
 3. 同期の回答（`POST /rag/query`）の生成（通常・法令・先輩チャット）は、読み取りの時間切れ（`BEDROCK_READ_TIMEOUT` 25 秒）や Bedrock の `ModelTimeoutException` になっても、同じ生成をやり直さない。回答は保存せず、Lambda は **503**（`error: GenerationTimeout`、「回答の作成に時間がかかりすぎたため、中断しました。…もう一度お試しください。」）を返す。`P1-rag-error-lines` が鳴る。先輩チャットの画面は、この失敗の後も同じ相談で続けて質問できる（ノウハウの準備がまだの 503 `KnowledgeUnavailable` とは分けて扱う）
    - **既定は期限なし**（`GENERATION_DEADLINE_SECONDS` が未設定・0）。読み取りの期限は 25 秒のままで、検索などに時間を使っても短くしない。生成が 25 秒以内に返れば、受付から 29 秒を過ぎていても成功として保存する（利用者には API Gateway の 504 が返る。保存された回答は、会話を開き直すと読める。新しい会話の 1 問目だった時は、画面の一覧にまだその会話が無いので、ページを再読み込みしてから一覧で開く（保存が済む前に読み込むと一覧に出ないので、出なければ少し待ってもう一度読み込む）。画面が自動で読み直すのは PR #255 が入った後で、この直しには含まない）。時間切れが受付から 29 秒より前に起きれば利用者に 503 が届く。29 秒を過ぎてから起きた時は、利用者には先に 504 が返っており、回答は保存されないので、開き直しても見つからない。`P1-rag-api-5xx` はどちらでも鳴る（503 も 504 も API Gateway の 5XX）
@@ -121,6 +156,13 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
    - スロットリング・一時的な 5xx・接続の失敗は、期限なしでは従来の SDK と同じ回数（最初を含め 5 回、`BEDROCK_MAX_ATTEMPTS`＋1）の中でやり直す。期限つきの時は、待った後の残りが `GENERATION_RETRY_MIN_REMAINING_SECONDS`（既定 10 秒）以上ある時だけ。やり直しは `generation_retry`、やめた時は `generation_retry_skipped`（`reason` は `throttle` / `transient`）。やり直しの行はエラー行のアラームを鳴らさない
    - 期限つきにする時（時間切れの 503 を、なるべく 29 秒の前に返したい時）は、phase2 の SAM のパラメータ `GenerationDeadlineSeconds`（既定 0 = 期限なし。指定できるのは 0 か 3.5〜28.5）で指定する。生成の呼び出しがこの時刻（受付からの秒）までに戻るように、読み取りの期限を短くする。短くするのは「応答を待つ 1 回ごと」の上限で、生成が終わる時刻や、503 が利用者に届く時刻を保証するものではない（クライアントの用意に時間がかかった時・応答が間を空けて分かれて届いた時・生成の前の処理だけで期限を過ぎた時は、この時刻を過ぎる）。受付からの秒なので、検索など生成の前の処理の時間を含む。小さい値では生成を一度も呼べず、`no_time_left` の 503 になる（下限の 3.5 は設定として受け付ける最小で、実用の値ではない。指定するなら 26〜28.5）。指定する時は、どの環境でも、`sam deploy` の `--parameter-overrides` に、そのスタックの今のパラメータ（`aws cloudformation describe-stacks`）のうち環境・モデル・KB の設定をそのまま併記し、`RagLogicVersion` は §8 のとおり反映するソースの SHA を指定したうえで、`GenerationDeadlineSeconds=28` のように足す（共有 dev なら `Environment=dev ProjectName=EleKnowledge RagLogicVersion=<SHA> GenerationDeadlineSeconds=28` に、§8 の残りの値を併記）。変更セットで環境名と参照先が変わっていないことを確かめてから実行する（`Environment=dev` を本番のスタックに渡さない）。期限つきにすると、今は成功している遅い回答がエラーになる（共有 dev の 11/19 以降の 66 件で、29 秒の 504 は 7 件なのに、期限 26 秒では 25〜26 件、28.5 秒でも 16〜18 件が間に合わない）
 4. 生成の前の検索・保存が遅いなど、生成の時間切れ以外で 29 秒を超えた場合も、利用者には API Gateway の 504。連続するなら §7 の代替モデルへ切替
+5. 2026-11-24 の見直し: 25 秒超えのアラームを P1 から P2 に変えた。14 日で質問 73 件のうち 25 秒超が 11 件（アラーム 11 回）、29 秒超が 3 件で、25 秒超えの多くは失敗に至っていないため。管理画面の「インシデント」は名前が `P1-` で始まるアラームを数えるので、25 秒超えは数えなくなる
+6. p90 のアラームは、質問の 1 行から計算する（以前は Lambda の実行時間で、同じ関数で動く見出しの生成が混ざって低く出ていた）
+7. p90 のアラームが見る数字は、環境ごとの名前空間 `EleKnowledge/<環境>/Rag`（dev なら `EleKnowledge/dev/Rag`）の `RequestLatencyMs`。ログから作る数字には次元が無いので、名前空間に環境を入れて dev と prd を分けている。配備の後は、通常チャットを 1 件送ってこの名前空間に値が入ることと、アラームがそこを見ていることを確かめる
+8. アラームが数えた行そのものは、保存クエリ `EleKnowledge/<環境>/rag-request-latency` で見る（条件はアラームのフィルターと同じ: `rag_request` 行・経路 `/rag/query`・200 と 500 以上）。`rag-slow-requests` は Lambda の実行時間（見出し生成の実行も出る）、`slow-requests` は API Gateway の時間で、どちらもアラームとは別の数字
+9. このアラームに入らないもの: 関数が制限時間で切れて `rag_request` 行を出せなかった実行。利用者には 504 が返り、`P1-rag-api-5xx` と Lambda の `Errors` で分かる
+10. 2026-12-03 の見直し: p90 は「5 分ごとの p90 が 20 秒超の 5 分が、直近 1 時間に 3 つ以上」で鳴らす。25 秒超えのアラーム（5. で P2 にしたもの）は外した。30 日の再現で、今までの形は p90 が 30 回・25 秒超えが 24 回鳴り、どれも間が空いた後の 1 問目のような 1 件の遅い質問だった。新しい条件は 2 回で、遅い質問が 1 時間に 3 件以上続いた 2 回（11/23 午前・12/03 午前）を両方捕まえる。根拠の表は §1.1
+11. ストリーミング回答（`rag-stream`）の `P2-rag-stream-duration-p90` も、同じ考え方で `rag_request` 行の `latencyMs` から作る数字（`EleKnowledge/<環境>/Rag` の `StreamLatencyMs`）を見る。数えるのは通常モード（`mode=normal`）だけで、法令のストリームは数えない（§5.9.1）
 
 ### 5.3 回答が空・変
 1. `/admin/failures` に not_found が増えていないか（KB 側の変化）
@@ -163,11 +205,13 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ### 5.8 KB 0 件アラーム（P2 警告 / P1 インシデント）
 
+> 最終検証: 2026-12-09 — 「場所」「数える元」のストリームの関数の分だけを、監視テンプレート（`RagStreamKbZeroHitFilter`）と `telemetry.py`（`log_request`。同期とストリームで同じ `rag_request` 行）に照合。未デプロイで、実環境での値の入り方・発報は未確認
+
 - 意味: 検索の回答が `responseType=not_found` になった件数を 1 日（86400 秒）で数える。**1 件以上で P2 警告**（件名 `P2-warning-kb-zero-hit`）、**2 件以上で P1 インシデント**（件名 `P1-kb-zero-hit`）。全モード（通常検索と法令モード）を数える。not_found は「検索 0 件」だけでなく「弱い検索ゲートで根拠が足りない」も含む。エラーではないため 5XX のアラームは鳴らない（2026-11-19 の KB 切替では、これが約 2 時間気づかれなかった原因）。
-- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`（MetricFilter `KbZeroHitFilter`、Alarm `KbZeroHitWarningAlarm` / `KbZeroHitAlarm`）。通知先は既存の `AlertTopic`（メール購読）の 1 つだけ。件名はアラーム名で区別する
-- 数える元: rag の `rag_request` 行の `responseType`（`lambda/rag/rag-function/telemetry.py`）。メトリクス `EleKnowledge/Rag` の `KbNotFoundRequests`。閾値はパラメータ `KbZeroHitWarningThreshold`（既定 1）と `KbZeroHitIncidentThreshold`（既定 2）。期間は 1 日で固定
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`（MetricFilter `KbZeroHitFilter` と、ストリームの関数の分の `RagStreamKbZeroHitFilter`、Alarm `KbZeroHitWarningAlarm` / `KbZeroHitAlarm`）。通知先は既存の `AlertTopic`（メール購読）の 1 つだけ。件名はアラーム名で区別する
+- 数える元: rag と rag-stream の `rag_request` 行の `responseType`（`lambda/rag/rag-function/telemetry.py`）。2 つの関数の分を同じメトリクスに足すので、同期の回答とストリーミングの回答を合わせた件数で鳴る（rag-stream の分は、`RagStreamFunctionName` を渡した環境だけ。2026-12-09 に追加。それまでは、ストリーミングで返した回答の not_found は数えていなかった）。メトリクス `EleKnowledge/Rag` の `KbNotFoundRequests`。閾値はパラメータ `KbZeroHitWarningThreshold`（既定 1）と `KbZeroHitIncidentThreshold`（既定 2）。期間は 1 日で固定
 - 最初の確認（上から順に）:
-  1. 直近の `rag_request` 行で `responseType` が `not_found` に偏っているか。質問の内容は見ず、件数と `mode` だけを見る
+  1. 直近の `rag_request` 行で `responseType` が `not_found` に偏っているか。質問の内容は見ず、件数と `mode` だけを見る（通常モードをストリーミングで返す環境では、通常モードの行は `/aws/lambda/rag-stream-<env>` の側にある）
   2. スタックのパラメータ `KnowledgeBaseId` と、共有 KB の現在の ID が一致するか（SSM `/eleknowledge/dev/knowledge-base-id` の値も比べる）。KB を切り替えたのに RAG 側を更新していない、または逆の場合がある
   3. `rag-error-lines` の保存クエリで Retrieve 系のエラー（`stage=retrieve`）が出ていないか。出ていれば権限・KB 状態を確認
   4. KB のデータソース同期が直近で失敗していないか（Bedrock コンソールの Knowledge Base → データソース）
@@ -176,20 +220,42 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ### 5.9 ストリーミング回答のアラーム（rag-stream）
 
-> 最終検証: 2026-11-24 — 監視テンプレートと `lambda/rag/rag-function/app.py`（`handle_stream_request`）・`telemetry.py` の照合。未デプロイで、実環境での発報は未確認
+> 最終検証: 2026-11-24 — 監視テンプレートと `lambda/rag/rag-function/app.py`（`handle_stream_request`）・`telemetry.py` の照合。未デプロイで、実環境での発報は未確認（3. の p90 の鳴り方だけ 2026-12-03 に監視テンプレートと共有 dev の 30 日のアラームの履歴で照合）
 
 - 意味: 通常モードの回答を届いた順に出す経路（`POST /rag/query/stream`、関数 `rag-stream-<env>`）の検知。応答が始まった後の失敗は API Gateway では 200 に見えるので、5XX のアラームには乗らない。設計は [ストリーミングの設計](design-2026-11-20-rag-streaming.md) 6.4
-- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 5 つとメトリクスフィルタ 2 つを作る。空のままなら作らない
+- 場所: 監視スタック `infrastructure/sam/monitoring-template.yaml`。パラメータ `RagStreamFunctionName`（例: `rag-stream-dev`）を渡した環境だけに、アラーム 6 つ・メトリクスフィルタ 6 つ・保存クエリ 1 つ（`rag-stream-latency`）を作る。空のままなら作らない。フィルタのうち 2 つ（検索 0 件・エラー行）は、同期の関数と同じメトリクスに足すもので、鳴るのは §5.8 のアラームと `P1-rag-error-lines`（2026-12-09 に追加。アラームの `P1-rag-stream-throttles` も同じ日に追加）
 - 入れる前に: ロググループ `/aws/lambda/rag-stream-<env>` が要る（関数を 1 回呼べばできる）。無いとスタックの更新が失敗する
 - 数える元: `rag-stream` の `rag_request` 行（`streamed: true`・`statusCode`・`latencyMs`・`firstDeltaMs`）と、Lambda の標準の `Duration`・`Errors`。質問文・回答は行に出ない
 - 最初の確認（上から順に）:
   1. `P1-rag-stream-answer-lost`: `rag_request` 行で `streamed` が true・`statusCode` が 500 以上の行を探し、同じ `requestId` のエラー行で原因（Bedrock・KB・DynamoDB）を見る。回答は保存されていないので、利用者には質問の送り直しを案内する
   2. `P1-rag-stream-errors`: 関数が制限時間（`RagStreamLambdaTimeout`、既定 120 秒）で切れたか、起動に失敗したか。`REPORT` 行の `Duration` と `Status: timeout` を見る
-  3. `P1-rag-stream-duration-max` / `P2-rag-stream-duration-p90`: §5.2 と同じく Bedrock の `InvocationLatency` を見る
+  3. `P1-rag-stream-duration-max` / `P2-rag-stream-duration-p90`: §5.2 と同じく Bedrock の `InvocationLatency` を見る。p90 の 2 つは、5 分ごとの p90 が超えた 5 分が直近 1 時間に 3 つ以上で鳴る（2026-12-03。1 件の遅い回答では鳴らない。§1.1）。`P2-rag-stream-duration-p90` が数えた行は、保存クエリ `EleKnowledge/<環境>/rag-stream-latency` で遅い順に見る（通常モードだけ。§5.9.1）
   4. `P2-rag-stream-first-text-p90`: `firstDeltaMs` が大きい行の検索トレースで、KB 検索の時間（`latencyMs`）を見る
+  5. `P1-rag-stream-throttles`: 関数が同時実行の上限で断られた。質問は処理されていない（画面にはエラーが出る）。Lambda の `ConcurrentExecutions` と、アカウントの同時実行の上限を見る（`P1-rag-throttles` と同じ見方）
 - 止めるとき: 画面は `NEXT_PUBLIC_RAG_STREAMING` を外して配信し直すと同期の回答に戻る。サーバーは `RagStreamingEnabled=false` で経路ごと消える（画面は経路が無いと分かると同期でやり直す）
 - 見えないもの: 途中で通信が切れて、画面が履歴から読み直して出せた回答の件数は、サーバーからは分からない（200 で正常に見える）
 - しきい値は 30 問の実測から決めた初期値。オンにして 2 週間の実績で見直す
+
+#### 5.9.1 全文の p90 は通常モードだけを数える（2026-12-03）
+
+> 最終検証: 2026-12-03 — 監視テンプレートと `telemetry.py`（`request_mode_of`）・`app.py`（`handle_stream_request`）の照合、フィルターの条件を CloudWatch Logs の `TestMetricFilter`（読み取りだけ）で合成の行に当てて確認、共有 dev の `rag-stream-dev` の 30 日のログで件数を確認（`rag_request` 行は 1 件・`mode=normal`）。未デプロイで、実環境での値の入り方・発報は未確認
+
+- なぜ: 法令チャットもストリームで返すようになる（設計 10 章 L10）。Lambda の `Duration` は関数の時間で `mode` で分けられず、法令の回答（生成だけで 15〜23 秒）が混ざると、通常モード用の 20 秒の p90 が鳴り続ける
+- 数え方: `rag-stream` の `rag_request` 行のうち、`streamed` が true・200 か 500 以上・`latencyMs` が 0 以上の行を、`mode` で分けて数字にする（名前空間は同期と同じ `EleKnowledge/<環境>/Rag`）
+  - `mode=normal` → `StreamLatencyMs`。`P2-rag-stream-duration-p90` はこれを見る
+  - `mode=law` → `StreamLawLatencyMs`。**アラームは置かず、数字だけためる**。2 週間の実績を見てから値を決める
+  - `mode` の無い行は、どちらにも入らない（`!=` では数えない）。今のサーバーは `rag_request` 行に必ず `normal` か `law` を出す（`law` 以外の値・本文を読めない時は `normal`）。この前提が変わる時はフィルターも見直す
+- モードで分けないもの: `P1-rag-stream-duration-max`（関数の最大時間。制限時間の手前の検知なので法令も含めて見る）・`P1-rag-stream-errors`・`P1-rag-stream-answer-lost`・`P2-rag-stream-first-text-p90`
+- 法令の時間を見る時: 保存クエリ `rag-stream-latency` の `mode = "normal"` を `mode = "law"` に替えて流す
+
+### 5.10 じっくり調査ワーカーの失敗記録（#295、未配備）
+
+> 最終検証: 2026-12-16 — 失敗先に届く失敗と、受付で `Invoke` が拒否された時の検知の書き分けだけを、`research_api.py`（`dispatch_failed`・503）と `research-template.yaml`（`ResearchWorker` の `OnFailure`・`P1-research-api-5xx`）と照合。ほかは 2026-12-13 に設計 `docs/design-2026-09-24-rag-two-modes.md` §4.3 と監視テンプレートのアラーム条件を照合したまま。アラームの配備・発報は未確認。
+
+- `P1-research-worker-failures` は、非同期の起動が受け付けられた後の失敗（未処理例外だけでなく Lambda のタイムアウトなど）の OnFailure 失敗記録の新規到着を `AWS/SQS` `NumberOfMessagesSent` で検知する。受付の Lambda で `Invoke` 自体が拒否された時（`DispatchFailed`・503）は、非同期のイベントが受け付けられていないので失敗先には届かない。既存の `P1-research-api-5xx` と受付のログ `dispatch_failed`（`/aws/lambda/` の調査 API の関数）で見る。`P1-research-worker-delivery-failures` は `AWS/Lambda` `DestinationDeliveryFailures` で SQS への配信失敗を検知する。どちらも 5 分に 1 件以上で発報し、`ResearchEnabled` の場合に限り作成、`AlertTopicArn` 指定時だけ通知する。処理済みの失敗、GET 時の `queued` / `running` 回収、既存の返金条件は変えない。
+- 通知後は `/aws/lambda/rag-research-worker-<環境>` と Lambda の `Errors`・`Duration`・`Throttles`、`REPORT` 行の終了状態を確認する。`research_worker_unhandled` は実行中の未処理例外の記録であり、起動前の失敗やタイムアウトでは出ない場合がある。配信失敗では SQS 宛先と worker role の `sqs:SendMessage` 権限を確認する。SQS の失敗記録本文やイベント内容は取得・開示・コピーしない。
+- SQS は記録専用で、自動消費・再送・再実行をしない。ジョブ状態と返金は既存の受付時・GET 時の条件付き回収で確認し、アラームを理由に手動更新しない。
+- `OK` は、新しい失敗記録が無い場合だけでなく、`TreatMissingData: notBreaching` により評価期間のデータ欠測でも表示される。ジョブの復旧やキューが空であることは示さない。
 
 ## 6. データ保全と保持期間
 
@@ -201,8 +267,27 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | 会話ログの正本 | 無期限（60 日で IA、180 日で Glacier）。バージョニング有効 | S3 アーカイブ + Athena |
 | 日次 KPI | TTL 無効（2026-09-30 の AWS 観測）。aggregator が書く `ttl` 属性だけでは DynamoDB 項目は削除されない | DynamoDB `metrics-dev` |
 | Lambda ログ | 365 日 | CloudWatch Logs |
+| Lambda ログのバックアップ（`rag`・`rag-stream`） | 無期限（移し替え・期限切れの規則なし）。2026-12-14 追加・未配備 | S3 アーカイブの `logs/lambda/`（§6.1） |
 | API Gateway 実行ログ | 90 日 | CloudWatch Logs |
 | 保持期間の再設定 | `python scripts/ops/set_log_retention.py --env dev`（対象は EleKnowledge の関数名・API 名に限定） | — |
+
+### 6.1 Lambda のログのバックアップ（Firehose）
+
+> 最終検証: 2026-12-14 — `chat-archive-template.yaml` の定義と、AWS の読み取り（2 つのロググループの量・既存のサブスクリプションが無いこと・バケットのライフサイクル）を照合。スタックは未配備
+
+ログは機能の改善と比較に使うので、CloudWatch Logs の保持期間（365 日）より長く残す（2026-12-14 itai 決定）。
+
+- **仕組み:** `/aws/lambda/rag-<env>` と `/aws/lambda/rag-stream-<env>` のサブスクリプション（`eleknowledge-log-backup`、全部の行）→ Firehose（`eleknowledge-log-backup-rag-<env>`・`eleknowledge-log-backup-rag-stream-<env>`）→ S3 アーカイブの `logs/lambda/<関数名>/YYYY/MM/DD/`。日付は、そのファイルの中で最も早く Firehose に届いた行の UTC の日で、イベントの時刻の日ではない。23:59 と翌 0:01 に届いた行が同じファイルに入ると、両方とも前の日のフォルダに置かれる。届いた日で探す時は前の日のフォルダも見る。イベントの日で探す時は、イベントの時刻から Firehose に届くまでのずれ（CloudWatch Logs が受け取るまでの遅れ。14 日前の時刻まで受け付ける。CloudWatch Logs から Firehose へのやり直しの分も入る）を見込む。Firehose から S3 への配信の遅れ（ふだん 15 分ほど。S3 の障害の後は最大 24 時間）は、フォルダの日付には効かず、ファイルが読めるようになるまでの目安。届いた日の範囲が分からない時は、関数のフォルダ全体を読み、行の中の `logEvents[].timestamp` で絞る（量が小さいので全体を読んでよい）。定義は `infrastructure/sam/chat-archive-template.yaml`。パラメーター `LambdaLogBackup` の既定は `disabled` で、2 つのロググループが両方ある環境でだけ `enabled` を渡して配備する（無いロググループへのサブスクリプションの作成は失敗し、スタックの更新が止まる。ロググループは関数が初めてログを書いた時にできる）
+- **形:** gzip の JSON Lines。1 行が CloudWatch Logs のサブスクリプションの 1 件で、`logGroup`・`logStream`・`logEvents`（`id`・`timestamp`・`message`）を持つ。Firehose で展開して 1 行ずつに分け、gzip で圧縮し直す。本文だけの取り出しは使わない（`print` の行には時刻が無く、外すと時刻が消えるため）。ふだんは 15 分ほどで届く（バッファ 900 秒）
+- **置き場所の決まり:** `aws/lambda/` には置かない（失敗の通知 `ArchiveFailureEventRule` の対象のため）。`logs/` には移し替え・期限切れの規則を付けない（量が小さく、Glacier では読むたびに戻しの手続きが要るため）
+- **届かない時の確かめ方:**
+  - 展開などの処理で失敗した行は `logs/errors/<関数名>/<失敗の種類>/` に出る（S3 に書ける時だけ）
+  - S3 に書けない障害（権限・バケットの問題）の時は、`logs/errors/` にも書けない。Firehose は最大 24 時間やり直し、その間に直らなければ、その分は失われる。CloudWatch のメトリクス（名前空間 `AWS/Firehose`、ストリーム名で絞る）の `DeliveryToS3.Success`（1 を下回る）と `DeliveryToS3.DataFreshness`（900 秒を大きく超える）で見る。アラームは付けていない（2026-12-14 時点）
+  - 元のログは CloudWatch Logs に 365 日残る。失った区間は、CloudWatch Logs が受け取った時刻の区間（UTC）を指定して取り直す: `python scripts/ops/backup_lambda_logs.py --env dev --ingested-from 2026-12-20T00:00:00Z --ingested-to 2026-12-21T06:00:00Z`（先に `--dry-run`。区間の終わりから 15 分たってから流す。受け取った直後のイベントは検索に出ないことがあるため）。区間は障害の始まりの少し前から、直ったことを確かめた時刻までを取る。`logs/lambda/<関数名>/backfill/recover-<開始>-<終わり>/` に書かれる。障害の前後に Firehose が届けた行と重なった分は、イベントの `id` で見分ける
+- **権限:** Firehose の役割は `logs/*` への書込みだけ。CloudWatch Logs の役割は 2 本の Firehose への `PutRecord(Batch)` だけ
+- **費用:** 東京の Direct PUT は $0.036/GB（1 件ごとに 5KB 単位で切り上げ）、展開は $0.00403/GB、固定費なし（2026-12-14 に Price List API と Firehose の FAQ で確認）。2026-11-14〜12-14 の流入は `rag-dev` 171KB（1,063 件）・`rag-stream-dev` 22KB（117 件）で、最悪でも月 $0.001 未満
+- **サブスクリプションより前の分:** 配備から 15 分以上たってから 1 回だけ `python scripts/ops/backup_lambda_logs.py --env dev`（先に `--dry-run`）。CloudWatch Logs がサブスクリプションを作った時刻まで（ちょうどを含む）に受け取ったイベント（`ingestionTime` で判定。サブスクリプションは作った後に受け取った分だけを送るため。ちょうどの分は Firehose に届いたか公開の仕様で確かめられないので含める）を、`logs/lambda/<関数名>/backfill/<サブスクリプションを作った時刻>/YYYY/MM/DD/` に同じ形で書く（目印 `"backfill": true`）。既にあるキーには書かず、S3 には「無い時だけ書く」で書く（同時に流しても上書きしない）。サブスクリプションを作り直した時は別のフォルダになるので、止めていた間の分も拾える。重なったイベントは `id` で見分ける
+- **保持期間をそろえる:** `rag-stream-<env>` は `set_log_retention.py` の対象に入れた（365 日）。dev での実行は、バックアップが届くのを確かめてから
 
 ## 7. 生成モデルと推論プロファイル
 

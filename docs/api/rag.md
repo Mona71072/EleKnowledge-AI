@@ -21,7 +21,7 @@ related-code: lambda/rag/, frontend/src/app/chat/
 
 ## POST /rag/query
 
-> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`filters.modelType` の検索前フィルタの形（`in` 1 個）は 2026-12-04 に app.py と実 KB で照合（未デプロイ）
+> 最終検証: 2026-10-09 — `mode` の受理値・省略/null/空文字の正規化・403・409・セッション読取失敗の 500 を app.py と照合（null・空文字の受理はハンドラのモック実行でも確認）。sessionTitle の生成モデル設定説明は 2026-10-04、検索設定の上書きと既定値は 2026-09-25 に実装設定と照合。`filters.modelType` の検索前フィルタの形（`in` 1 個）は 2026-12-04 に app.py と実 KB で照合（未デプロイ）。clientRequestId` は 2026-11-26 に app.py と単体テスト（`tests/unit/test_rag_client_request_id.py`）で照合（develop マージ・SAM デプロイ前）。画面が読み直す間隔・回数・期限（2 秒・30 回・90 秒。履歴の取得と、回答が見つかった後に画面へ出すための読み込み直しは、それぞれ 12 秒まで）は 2026-11-27 に `frontend/src/hooks/useRagStream.ts`・`frontend/src/lib/rag-stream.mjs` と画面のテスト（`frontend/tests/use-rag-stream.test.mjs`・`rag-stream.test.mjs`）で照合。実環境の画面では未確認。別の会話へ移った後の、新しい会話の一覧の確かめ直し（送信から 120 秒まで・5 秒おき）は 2026-12-11 に `frontend/src/lib/new-conversation-watch.mjs`・`frontend/src/hooks/useRagStream.ts` と画面のテスト（`frontend/tests/new-conversation-watch.test.mjs`・`use-rag-stream.test.mjs`）で照合。実環境の画面では未確認
 
 RAGクエリ実行
 
@@ -32,10 +32,25 @@ RAGクエリ実行
   "userId": "user_xxxxx",
   "query": "火災管制運転の動作は？",
   "mode": "normal",
+  "clientRequestId": "0f8fad5b-d9cb-469f-a165-70867728950e",
   "filters": { "category": "spec", "modelType": "AXIEZ" }
 }
 ```
 
+- `clientRequestId`（任意。2026-11-26 追加、#255。develop マージ・SAM デプロイ前）: 画面が送信ごとに作る ID（`crypto.randomUUID()`）。形は UUID（じっくり調べるの API の `clientRequestId` と同じ）。
+  - 文字列でない値・UUID でない形は **400** `ValidationError`（`clientRequestId must be a UUID`）。省略・`null` は従来どおり受け付ける（古い画面との互換）。
+  - サーバーはこの値を、その要求の **assistant の行** に `clientRequestId` として保存する（回答・該当なし・聞き返し・ノウハウだけの回答のすべて。user の行には付けない。送られたままの文字で保存する）。応答の本文には含めない。
+  - クライアントが決める値なので、認可や行の特定（キー）には使わない。`userId` は従来どおり JWT から取る。
+  - 用途: 回答が画面に届かなかった時、画面は `GET /chat/sessions/{sessionId}/messages` を読み直し、同じ `clientRequestId` を持つ assistant の行がある時だけ「回答が届いた」とみなす。履歴の順序や質問の文面では照合しない（二つの要求の書き込みが交差して「質問 A → 質問 B → A への回答」の順に保存されることがあるため）。画面は同じ質問を自動で送り直さない。
+  - 画面が読み直す条件（2 秒待ってから確認し、最大 30 回。始めてから 90 秒を過ぎたら、回数が残っていても次の確認を始めない。確認がすぐ返れば全体でおよそ 60 秒、確認の通信が返らない時でも最長でおよそ 2 分で打ち切る。その間は同じ会話で次の質問を送れない）:
+    - 続きの会話（`sessionId` を付けた送信）で、同期の応答が 504（API Gateway の 29 秒の上限）だった時
+    - 続きの会話で、ストリーミングが途中で切れた時・質問が届いたか分からない時。受付のイベントまで届いていれば、新しい会話でもその `sessionId` で読み直す
+  - 読み直さない場合:
+    - 新しい会話（`sessionId` 無し）で、会話の ID が画面に届かなかった時。ID が無いので履歴は引けない。会話の一覧（`GET /chat/sessions`）を一定の間確かめ直し、一覧で確かめるよう案内する
+    - 同期の要求が、HTTP の応答を受け取る前に切れた時（504 以外の失敗）。通常のエラーとして表示する
+    - 送信の後に利用者が別の会話へ移っていた時。回答は元の会話に保存され、開き直せば読める。新しい会話の最初の質問だった時は、画面が会話の一覧（`GET /chat/sessions`）を、送信から 120 秒まで 5 秒おきに確かめ直し、新しい会話が出たら画面の一覧を新しくする（会話が出た後も、期限までは確かめ直しを続ける。[設計 5.1](../design-2026-11-20-rag-streaming.md)）
+  - ストリーミングの経路（`POST /rag/query/stream`）でも同じ項目・同じ検証・同じ保存。
+  - 配備の順番: Lambda（同期とストリーミングの両方）が先、画面が後。画面が先だと、古い Lambda は値を保存しないので、読み直しは回答を見つけられず「開き直して確認」の案内になる（要求そのものは失敗しない）。
 - `mode`: `normal`（標準 RAG）| `spec`（仕様確認モード。非推奨）| `law`（法令モード）。省略・`null`・空文字（`""`）の場合は `normal` として扱う。実装 [app.py](../../lambda/rag/rag-function/app.py) 参照。
   - 上記の受理値・正規化対象以外の値（数値・真偽値・配列・オブジェクト等を含む）は **400** `ValidationError`（`Unsupported RAG mode`）。
   - `law` は開発環境で機能フラグと法令 KB が設定されているときだけ使える。無効のときは **403** `FeatureUnavailable`（`法令モードは利用できません`）。
@@ -113,6 +128,51 @@ RAGクエリ実行
   - **SECURITY:** 質問文は `<question>` タグで囲み、システムプロンプトで資料扱いを明示する。タスクは同一LambdaのIAM権限でのみ起動される。
   - 現行チャット UI はこのフィールドを直接使わず、一覧 API を再取得して表示する。
 
+### 質問からの機種の読み取りと、いまの前提・探した範囲（#251）
+
+> 最終検証: 2026-11-24 — #251 の `abfa93e6` のコード（`app.py`・`question_model.py`・`response_assumptions.py`）と単体テストを照合。`itai` 環境で試行中の実装を `develop` へ移したもので、`develop` へのマージと dev・本番への SAM デプロイは前。
+
+**質問からの機種の読み取り**
+
+- 要求の `filters.modelType` が無く（未選択）、質問の文言に **1 機種の呼び名だけ** があるとき、その機種を画面で選んだのと同じ絞り込みに使う。2 機種以上が出てくるとき・1 つも無いときは絞り込まない。法令モード（`mode: law`）は対象外。
+- 読み取りは決定的で、AI を使わない。呼び名の正本は語彙ファイルの `question_aliases`。長い呼び名を先に当て（「アクシーズリンクス」の中の「アクシーズ」で AXIEZ にしない）、前後が同じ種類の文字なら単語の一部とみなして当てない（「リンクスイッチ」の「リンクス」は当てない）。
+- 読み取ったときは、応答の `modelFromQuestion` に機種キー（例 `"AXIEZ-LINKs"`）が入る。読み取らなかったときは `null`。
+- 読み取ったときは、回答の冒頭に注記「※質問の文言から機種を {機種} と判断して絞り込みました（画面の「機種」で変更できます）。」が付く。
+- 決定: 先輩チャットは 2026-11-12、通常モードは 2026-11-13 の itai 決定。通常モードへ広げることは #251 で mona に確認中。
+
+**Request に足す項目**
+
+- `omitNotices`（真偽値、省略時 `false`）: `true` のとき、回答の冒頭の注記文（機種の読み取り・機種未指定）を `content` に足さない。注記の種類は下の `assumptions.notes` で伝わる。真偽値以外は **400** `ValidationError`（`omitNotices must be a boolean`）。先輩チャット（`includeKnowhow: true`）では無視する。
+
+**Response に足す項目**（`assumptions`・`notFound` は通常のチャットの応答だけで、先輩チャットの応答には付けない。`modelFromQuestion` は先輩チャット（`includeKnowhow: true`）でも従来どおり返る）
+
+```json
+{
+  "modelFromQuestion": "AXIEZ-LINKs",
+  "assumptions": {
+    "model": { "value": "AXIEZ-LINKs", "source": "question" },
+    "categories": ["std"],
+    "notes": ["model_from_question"]
+  },
+  "notFound": {
+    "searched": { "requested": 20, "returned": 12, "afterFilter": 0 },
+    "reason": "filtered_out"
+  }
+}
+```
+
+- `assumptions`: いまの前提。`pages`・`clarify`・`not_found` のどの応答にも付く。質問文・検索語・資料名・回答の本文は入れない。
+  - `model.value`: 絞り込みに使った機種。無ければ `null`。
+  - `model.source`: `selected`（画面で選んだ）／`question`（質問から読み取った）／`none`（機種で絞り込んでいない。法令モードを含む）。
+  - `categories`: 絞り込みに使った資料の種類の安定キーの配列（`mode: spec` の上書きの後）。知らないキーは除く。無ければ空の配列。表示名への変換は画面が行う。
+  - `notes`: 回答の冒頭に足す注記の種類。`model_from_question`（上の注記）と `model_unspecified`（「※機種未指定のため、一般資料・取扱機種スコープ内の候補を含みます。…」。`pages` で、機種の絞り込みが無く、候補頁があるときだけ）。`omitNotices` の有無にかかわらず同じ値になる。
+- `notFound`: 探した範囲。`responseType` が `not_found` のときだけ付く。
+  - `searched`: 検索の記録（`retrievalTrace.searchAttempts`）と同じ数。`requested`（求めた件数）・`returned`（検索が返した件数）・`afterFilter`（取得後の絞り込みの後の件数）。略語展開で 2 回検索したときは合計。記録が無い数は `null`。
+  - `reason`: `no_results`（検索が 1 件も返さなかった。KB 側の絞り込みで 0 件になった場合も含み、区別できない）／`filtered_out`（返ったが、取扱機種スコープ・機種の照合で全部外れた）／`weak`（候補は残ったが、スコアが基準未満で根拠にできなかった）。
+- 会話の履歴（DynamoDB の回答の行）にも `assumptions` を残す。`omitNotices` で本文に注記が無い回答でも、後から前提が分かるようにするため。
+
+**画面との関係:** `develop` の画面は、まだ `omitNotices` を送らず、`assumptions`・`notFound` も読まない（注記文は従来どおり本文で届く）。「いまの前提」の欄に出す画面は `itai` ブランチにあり、`develop` へは別の PR で入れる。
+
 ### 生成モデルのリクエスト設定
 
 > 最終検証: 2026-10-01 — モデル能力プロファイル、InvokeModel / Converse 分岐、画像ブロック変換を照合
@@ -145,7 +205,7 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 { "error": "Forbidden", "code": "StreamingNotAllowed", "message": "Streaming is not available for this user" }
 ```
 
-**対象のモード:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。これらは `POST /rag/query` を使う。
+**対象のモード:** 通常モードだけ。`mode: law`（法令モード）と `includeKnowhow: true`（先輩チャット）は **400** `ValidationError`（`Streaming supports the normal mode only`）。ただし `mode: law` は、法令機能が無効な設定では、この判定より先に `POST /rag/query` と同じ **403** `FeatureUnavailable` が返る（400 になるのは法令機能が有効な設定のとき。#251 の `abfa93e6` で mona が合成リクエストで両方を確認）。これらは `POST /rag/query` を使う。
 
 **Request:** `POST /rag/query` と同じ（`sessionId`・`query`・`mode`・`filters`）。メソッドは POST だけ。
 
@@ -154,9 +214,9 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 | 順 | event | data | 出る時 |
 |---|---|---|---|
 | 1 | `stage` | `{ "key": "accepted", "sessionId" }` | 入力の検査と所有者の確認の直後 |
-| 2 | `context` | `{ "modelFromQuestion" }` | 同上。質問から機種を読むのは今は先輩チャットだけなので、`develop` では常に `null`（項目の形だけ先に決めておく） |
+| 2 | `context` | `{ "modelFromQuestion" }` | 同上。質問から読み取った機種キー。読み取らなかったときは `null`（#251 より前は常に `null`） |
 | 3 | `stage` | `{ "key": "search", "state": "start" }` → `{ "key": "search", "state": "done", "count" }` | 検索の前後。`count` は生成に渡す資料の件数（見つからないときは 0） |
-| 4 | `sources` | `{ "pageCandidates", "sourceDocuments", "citations" }` | 生成の前。回答（`responseType: pages`）のときだけ |
+| 4 | `sources` | `{ "pageCandidates", "sourceDocuments", "citations", "assumptions" }` | 生成の前。回答（`responseType: pages`）のときだけ。`assumptions` は `POST /rag/query` の応答と同じ形（#251 から） |
 | 5 | `stage` | `{ "key": "answer", "state": "start" }` | 生成の開始 |
 | 6 | `delta` | `{ "text" }` | 回答本文の続き。何回も届く |
 | 7 | `done` | `POST /rag/query` の 200 の本文と同じ JSON | 保存の後 |
@@ -177,7 +237,7 @@ Anthropic モデルでは能力表に従い、対応しない sampling / thinkin
 - 読み取りを途中でやめても、サーバーの処理は止まらない。回答は保存される。
 - `userId` は ID トークンから決まる。要求の本文の `userId` は使わない（`POST /rag/query` と同じ）。
 
-**`itai` 環境の試行との違い:** `itai` ブランチの実装は、`itai` にだけある項目（注記を省く `omitNotices`、`sources` の `assumptions`）も扱う。`develop` には `POST /rag/query` にその項目が無いので、この節には書いていない。項目を `develop` に入れるときに、この節へ足す。
+**#251 で足した項目（2026-11-24 に `abfa93e6` のコードと照合）:** 要求の `omitNotices`、`context` の `modelFromQuestion` の値、`sources` の `assumptions` は、#251 で `develop` に入る。形は上の「質問からの機種の読み取りと、いまの前提・探した範囲」と同じ。`omitNotices` が `true` のときは、最初の `delta` に注記文が入らない。#251 のマージ前（#250 まで）の実装には、これらの項目が無い。
 
 **ログ:** `rag_request` の 1 行に `streamed: true`・`firstEventMs`・`firstDeltaMs` が付く（`route` は `/rag/query/stream`）。本文と `delta` の中身は出さない。
 
@@ -262,13 +322,13 @@ CloudWatch Logs には 1 リクエスト 1 行の構造化行が出る（本文�
 
 全行の共通項目: `schemaVersion`（現在 `1`）, `event`, `requestId`（API Gateway のリクエスト ID。アクセスログの `requestId` と同じ値）, `route`（API Gateway の `resourcePath`。パス値は含まない）, `statusCode`（HTTP 応答が決まる前の行は `null`）, `latencyMs`（リクエスト開始からその行を出すまでの経過ミリ秒）, `ragLogicVersion`（SAMの必須パラメータ`RagLogicVersion`から環境変数`RAG_LOGIC_VERSION`へ渡す、検証済みソースのGit SHA）。旧配信や環境変数未設定時の互換フォールバックだけを`unknown`とする。
 
-> 最終検証: 2026-10-14 — `RagLogicVersion`のSAM配線・必須指定・Git SHA形式をテンプレートと単体テストで照合。AWS未反映。
+> 最終検証: 2026-10-14 — `RagLogicVersion`のSAM配線・必須指定・Git SHA形式をテンプレートと単体テストで照合。AWS未反映。 `rag_request` の `clientRequestId`・`firstAnswerDeltaMs` は 2026-11-26 に `telemetry.py` と単体テストで照合（develop マージ・SAM デプロイ前）。
 
 `errorFingerprint` は `rag_error` に付く。段階（`stage`）・例外の型（`exceptionClass`）・エラーコードを `|` で連結した文字列の SHA-256 の先頭 16 文字。鍵は使わず、例外の文面・ID・本文は入力に含めないため、同一原因なら文面が違っても同じ値になる。
 
 | event | 主な項目（共通項目に加えて） | 用途 |
 |---|---|---|
-| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`。ストリーミング（`POST /rag/query/stream`。`itai` 環境のみ、develop マージ前）のときは `streamed`（`true`）・`firstEventMs`・`firstDeltaMs` が付く。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
+| `rag_request` | `statusCode`, `responseType`, `pageCandidates`, `sourceDocuments`, `priorityExpanded`, `clientRequestId`（2026-11-26 追加。要求の値が UUID の形の時だけ。それ以外・省略は `null`。画面の計測 `rag_client_timing`（[chat.md](chat.md) の `POST /chat/client-timing`）と突き合わせる）。ストリーミング（`POST /rag/query/stream`。`itai` 環境のみ、develop マージ前）の行には `streamed`（`true`）, `firstEventMs`, `firstDeltaMs`（種別を問わない最初の `delta` まで）, `firstAnswerDeltaMs`（2026-11-26 追加。注記を除いた最初の生成本文の `delta` まで。聞き返し・該当なしは `null`）。`pageCandidates` / `sourceDocuments` は件数。非同期の見出し生成（内部タスク）は HTTP リクエストではないため出さない | アクセスログの `requestId` と結合（保存クエリ `request-by-id`） |
 | `stream_emit_failed` | `name`（イベントの名前）, `errorType`（例外の種類）。共通項目は付かない | ストリーミングの途中経過を 1 件組み立てられなかった（回答は続ける）。`itai` 環境のみ、develop マージ前 |
 | `rag_error` | `statusCode`（500。生成の時間切れは 503）, `stage`（retrieve / generate / save / history / `unknown`）, `errorCode`, `exceptionClass`, `errorFingerprint` | 500 の段階と原因。同一原因の集約は `errorFingerprint` で行う |
 | `document_open` | `statusCode`（200）, `documentName` | 資料到達の追跡 |

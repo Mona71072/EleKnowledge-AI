@@ -159,10 +159,10 @@ test('見つからない時の定型文だけ、本文を出さない（法令�
   assert.equal(isStandardNotFoundText('現行法令データから十分な根拠を確認できませんでした。'), false);
   assert.equal(isStandardNotFoundText(''), false);
   assert.equal(isStandardNotFoundText(undefined), false);
-  // サーバーの定型文が変わったら、この判定も直す（develop のサーバーは今この文言）
+  // サーバーの定型文が変わったら、この判定も直す
   const lambda = readFileSync(new URL('../../lambda/rag/rag-function/query_policy.py', import.meta.url), 'utf8');
-  assert.ok(lambda.includes('条件に合う頁が十分に見つかりませんでした'));
-  // 言い換えた後の文言（itai 環境。サーバーの変更は別の PR）も定型文として扱う
+  assert.ok(lambda.includes('条件に合う資料が十分に見つかりませんでした'));
+  // 古い文言（配備前の応答・履歴に残っている回答）も定型文として扱う
   assert.equal(isStandardNotFoundText('条件に合う資料が十分に見つかりませんでした。\n言い方を変えるか、資料の名前・機種・作業の場面などの手がかりを足して、もう一度質問してください。'), true);
   const page = readFileSync(new URL('../src/app/chat/page.tsx', import.meta.url), 'utf8');
   assert.ok(chatPart('ChatMessageBubble').includes("answerFirst && message.responseType === 'not_found' && isStandardNotFoundText(message.content)"));

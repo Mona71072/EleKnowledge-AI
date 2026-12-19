@@ -85,6 +85,20 @@ SENPAI_HISTORY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 # ヒント（§9.3）: 上位スコアが「弱い」とみなす仮の閾値。トレース実装後に実測で決める
 WEAK_SCORE_THRESHOLD = 0.45
 
+# 画面で測った回答の表示時間（POST /chat/client-timing。設計 docs/design-2026-11-20-rag-streaming.md §6.5）
+CLIENT_TIMING_ROUTE = '/chat/client-timing'
+# 画面が送信ごとに作る ID（clientRequestId）の形。rag-function の RAG_CLIENT_REQUEST_ID_PATTERN と同じ正規表現。
+# サーバーの rag_request のログ行とこの値で突き合わせる（userId は使わない）。
+CLIENT_REQUEST_ID_PATTERN = re.compile(
+    r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}')
+CLIENT_TIMING_TRANSPORTS = frozenset({'stream'})
+CLIENT_TIMING_OUTCOMES = frozenset({'done', 'interrupted', 'unconfirmed', 'stopped', 'fallback', 'error'})
+CLIENT_TIMING_RESPONSE_TYPES = frozenset({'pages', 'clarify', 'not_found'})
+# 起点（画面で送信の処理を始めた時点）からの経過ミリ秒。0〜10 分
+CLIENT_TIMING_MS_MAX = 600000
+CLIENT_TIMING_MS_FIELDS = ('httpStartMs', 'acceptedMs', 'firstAnswerTextMs', 'doneMs')
+CLIENT_TIMING_SCHEMA_VERSION = 1
+
 
 def _safe_error_label(error: Exception) -> str:
     """Return exception metadata without exposing its message or traceback."""
@@ -116,6 +130,8 @@ def _chat_resource(path: str) -> str:
         return '/chat/admin/suggestions'
     if route.endswith('/chat/suggestions'):
         return '/chat/suggestions'
+    if route.endswith(CLIENT_TIMING_ROUTE):
+        return CLIENT_TIMING_ROUTE
     return 'unknown'
 
 
@@ -415,7 +431,7 @@ def owns_session(session_id: str, user_id: str) -> bool:
             ExpressionAttributeValues={':sid': session_id},
             Limit=1
         )
-    except ClientError as e:
+    except ClientError:
         return False
     items = response.get('Items', [])
     return bool(items) and items[0].get('userId') == user_id
@@ -606,7 +622,7 @@ def get_sessions_by_user(user_id: str, limit: int = 50, mode: str = None) -> lis
         
         return sessions[:limit]
         
-    except ClientError as e:
+    except ClientError:
         raise
 
 
@@ -893,7 +909,7 @@ def get_session_messages(session_id: str, limit: int = 100, fetch_all: bool = Fa
 
         return messages
 
-    except ClientError as e:
+    except ClientError:
         raise
 
 
@@ -926,7 +942,7 @@ def delete_session(session_id: str) -> int:
 
         return deleted_count
 
-    except ClientError as e:
+    except ClientError:
         raise
 
 
@@ -991,22 +1007,52 @@ def update_message_feedback(
         raise
 
 
-def _session_user_query_before(session_id: str, assistant_ts: str, cache: dict) -> str:
-    """同一セッションで、assistant の直前 user 文を返す（失敗一覧用）。"""
+def _failure_session_messages(session_id: str, cache: dict) -> list:
+    """失敗一覧で使う、削除されていない同一会話の履歴を取得する。"""
     if session_id not in cache:
         try:
             msgs = get_session_messages(session_id, fetch_all=True)
         except ClientError:
             msgs = []
         cache[session_id] = msgs
+    return cache[session_id]
+
+
+def _session_user_query_before(session_id: str, assistant_ts: str, cache: dict) -> str:
+    """元の質問 ID を持たない旧データに、従来の時刻照合を使う。"""
     prev = ''
-    for msg in cache[session_id]:
+    for msg in _failure_session_messages(session_id, cache):
         ts = msg.get('timestamp') or ''
         if ts >= assistant_ts:
             break
         if msg.get('role') == 'user':
             prev = (msg.get('content') or '').strip()
     return prev
+
+
+def _failure_user_query(item: dict, cache: dict) -> str:
+    """明示された質問が見つからない場合は、別の質問で穴埋めしない。"""
+    session_id = item.get('sessionId') or ''
+    if 'clarificationQuestionMessageId' not in item:
+        return _session_user_query_before(session_id, item.get('timestamp') or '', cache)
+    question_id = item['clarificationQuestionMessageId']
+    user_id = item.get('userId')
+    if not session_id or not user_id or not isinstance(question_id, str) or not question_id:
+        return ''
+    for msg in _failure_session_messages(session_id, cache):
+        if (
+            msg.get('messageId') == question_id
+            and msg.get('sessionId') == session_id
+            and msg.get('userId') == user_id
+            and msg.get('role') == 'user'
+            and not msg.get('deleted')
+        ):
+            ttl = msg.get('ttl')
+            if ttl is not None and (not isinstance(ttl, (int, Decimal)) or ttl <= time.time()):
+                return ''
+            content = msg.get('content')
+            return content.strip() if isinstance(content, str) else ''
+    return ''
 
 
 def _previous_assistant_was_clarify(session_id: str, assistant_ts: str, cache: dict) -> bool:
@@ -1108,7 +1154,7 @@ def list_failure_messages(kind: str = 'all', limit: int = FAILURES_DEFAULT_LIMIT
     for item in collected:
         ts = item.get('timestamp') or ''
         session_id = item.get('sessionId') or ''
-        user_query = _session_user_query_before(session_id, ts, session_cache)
+        user_query = _failure_user_query(item, session_cache)
         candidates = item.get('pageCandidates') or []
         top_docs = []
         for c in candidates[:5]:
@@ -1327,6 +1373,59 @@ def update_triage(session_id: str, message_id: str, body: dict, actor: str):
     return triage
 
 
+def validate_client_timing(body) -> dict:
+    """POST /chat/client-timing の本文を検証し、ログに出す項目だけの辞書を返す。
+
+    決めた項目以外のキーは読まない（ログにも出さない）。誤りは ValueError で、文面に受け取った値を入れない。
+    整数の項目は bool を通さない（Python では True が int のため）。
+    """
+    if not isinstance(body, dict):
+        raise ValueError('body must be a JSON object')
+    client_request_id = body.get('clientRequestId')
+    if not isinstance(client_request_id, str) or not CLIENT_REQUEST_ID_PATTERN.fullmatch(client_request_id):
+        raise ValueError('clientRequestId must be a UUID')
+    transport = body.get('transport')
+    if not isinstance(transport, str) or transport not in CLIENT_TIMING_TRANSPORTS:
+        raise ValueError('transport must be stream')
+    outcome = body.get('outcome')
+    if not isinstance(outcome, str) or outcome not in CLIENT_TIMING_OUTCOMES:
+        raise ValueError('outcome must be one of ' + ', '.join(sorted(CLIENT_TIMING_OUTCOMES)))
+    response_type = body.get('responseType')
+    if response_type is not None and (
+        not isinstance(response_type, str) or response_type not in CLIENT_TIMING_RESPONSE_TYPES
+    ):
+        raise ValueError('responseType must be one of '
+                         + ', '.join(sorted(CLIENT_TIMING_RESPONSE_TYPES)) + ' or null')
+    had_notice = body.get('hadNotice', False)
+    if not isinstance(had_notice, bool):
+        raise ValueError('hadNotice must be a boolean')
+    timing = {
+        'clientRequestId': client_request_id,
+        'transport': transport,
+        'outcome': outcome,
+        'responseType': response_type,
+        'hadNotice': had_notice,
+    }
+    for field in CLIENT_TIMING_MS_FIELDS:
+        value = body.get(field)
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int)
+            or not 0 <= value <= CLIENT_TIMING_MS_MAX
+        ):
+            raise ValueError(f'{field} must be an integer from 0 to {CLIENT_TIMING_MS_MAX} or null')
+        timing[field] = value
+    return timing
+
+
+def log_client_timing(timing: dict) -> None:
+    """検証済みの計測値を構造化ログに 1 行出す。userId・sessionId・本文・ヘッダーは出さない。"""
+    print(json.dumps({
+        'event': 'rag_client_timing',
+        'schemaVersion': CLIENT_TIMING_SCHEMA_VERSION,
+        **timing,
+    }, separators=(',', ':')))
+
+
 def _triage_path_ids(path: str, path_parameters: dict) -> tuple:
     """/chat/admin/messages/{sessionId}/{messageId}/triage から ID を取る（pathParameters 優先）。"""
     params = path_parameters or {}
@@ -1354,6 +1453,7 @@ def lambda_handler(event, context):
     - PUT /chat/admin/messages/{sessionId}/{messageId}/triage - Triage a failure / wish (admin only)
     - POST /chat/suggestions - Submit product wish (authenticated user)
     - GET /chat/admin/suggestions - List product wishes (admin only)
+    - POST /chat/client-timing - Record display timings measured in the browser (authenticated user)
     """
     
     # CORS headers
@@ -1379,7 +1479,14 @@ def lambda_handler(event, context):
         body = {}
         if event.get('body'):
             if isinstance(event['body'], str):
-                body = json.loads(event['body'])
+                try:
+                    body = json.loads(event['body'])
+                except ValueError:
+                    # 計測の受け口は JSON でない本文を 400 で返す（認証の確認の後で）。
+                    # ほかの経路は今までどおり（500 に丸める）。
+                    if resource != CLIENT_TIMING_ROUTE:
+                        raise
+                    body = None
             else:
                 body = event['body']
 
@@ -1573,11 +1680,17 @@ def lambda_handler(event, context):
                     }, ensure_ascii=False),
                 }
 
+            # 管理者の失敗一覧用の内部属性は、会話取得 API に載せない。
+            public_messages = []
+            for message in messages:
+                public_message = dict(message)
+                public_message.pop('clarificationQuestionMessageId', None)
+                public_messages.append(public_message)
             return {
                 'statusCode': 200,
                 'headers': headers,
                 'body': json.dumps(
-                    {'messages': messages, 'readOnly': not is_owner},
+                    {'messages': public_messages, 'readOnly': not is_owner},
                     cls=DecimalEncoder, ensure_ascii=False)
             }
         
@@ -1594,7 +1707,7 @@ def lambda_handler(event, context):
                 'statusCode': 200,
                 'headers': headers,
                 'body': json.dumps({
-                    'message': f'Session deleted successfully',
+                    'message': 'Session deleted successfully',
                     'deletedCount': deleted_count
                 })
             }
@@ -1785,6 +1898,27 @@ def lambda_handler(event, context):
                     'message': 'Suggestion received',
                     **saved,
                 }, ensure_ascii=False),
+            }
+
+        # Route: POST /chat/client-timing - 画面で測った回答の表示時間（ログに 1 行出すだけ。DynamoDB は使わない）
+        elif http_method == 'POST' and resource == CLIENT_TIMING_ROUTE:
+            try:
+                timing = validate_client_timing(body)
+            except ValueError as ve:
+                return {
+                    'statusCode': 400,
+                    'headers': headers,
+                    'body': json.dumps({
+                        'error': 'ValidationError',
+                        'message': str(ve),
+                    }),
+                }
+            # SECURITY: 呼び出し元（caller_id）は認証の確認にだけ使い、ログには出さない（突き合わせは clientRequestId）
+            log_client_timing(timing)
+            return {
+                'statusCode': 200,
+                'headers': headers,
+                'body': json.dumps({'message': 'Timing recorded'}),
             }
 
         # Route: GET /chat/admin/suggestions - admin の改善要望一覧

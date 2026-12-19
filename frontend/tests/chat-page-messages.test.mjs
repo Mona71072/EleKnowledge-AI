@@ -72,18 +72,24 @@ function chatContext(overrides) {
   const context = {
     console: { error() {} }, window: { confirm: () => true },
     getAuthToken: async () => 'synthetic-token', handleAuthenticationError: () => false,
-    setError: (value) => { if (value) events.errors.push(value); },
+    errorState: '',
+    setError: (value) => {
+      context.errorState = typeof value === 'function' ? value(context.errorState) : value;
+      if (context.errorState) events.errors.push(context.errorState);
+    },
     setToast: (value) => events.toasts.push(value),
     setIsLoadingSessions() {}, setSessionsLoadFailed: (value) => events.loadFailed.push(value),
     setSessions: (value) => events.sessions.push(value),
     researchPollerRef: { current: { stopAll() {} } }, pendingResearchRequestRef: { current: null },
     setResearchJob() {}, setResearchRateLimited() {}, setMessages() {}, setStreamingMessages() {}, setStreamingMessageId() {},
-    setCurrentSession() {}, setReadOnlySession() {}, resumeResearchJob: async () => {}, sortMessagesByTime: (items) => items,
+    setCurrentSession() {}, setReadOnlySession() {}, resumeResearchJob: async () => {}, sortMessagesByTime: (items) => items, setLoading() {},
     ragMode: 'normal', CHAT_API_URL: 'https://chat.invalid', sessions: [], currentSession: null,
     navigator: { clipboard: { writeText: async () => { throw new Error('NotAllowedError'); } } },
     setCopiedMessageId() {}, setTimeout,
-    CHAT_PAGE_MESSAGES, chatLoadErrorMessage, viewEpochRef: { current: 0 },
+    CHAT_PAGE_MESSAGES, chatLoadErrorMessage, viewEpochRef: { current: 0 }, openSessionRef: { current: 0 }, openingSession: false, setOpeningSession() {},
     detachStream() {}, // 届いた順に出す処理の切り離し（#250）
+    sessionLoadRef: { current: 0 }, // 会話の読み込みの通し番号（#255）
+    sessionListLoadRef: { current: 0 }, sessionListModeRef: { current: 'normal' },
     ...overrides,
   };
   return { context, events };
