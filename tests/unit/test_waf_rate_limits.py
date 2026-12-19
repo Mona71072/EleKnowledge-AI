@@ -18,6 +18,7 @@
     - トークン（authorization）・cookie・クエリ文字列は、WebACL のデータ保護で伏せる
       （ログの設定の RedactedFields は、サンプルのリクエストには効かない）
 """
+import json
 import re
 
 import pytest
@@ -100,6 +101,17 @@ def test_rate_rules_count_per_user_and_answer_429(rate_rules):
         assert rate["EvaluationWindowSec"] == "PerUserRateWindowSec", name
         assert rule["Action"] == BLOCK_429, name
         assert rule["VisibilityConfig"]["MetricName"] == f"EleKnowledge{name}", name
+
+
+def test_the_429_body_names_the_error_the_screen_looks_for(acl):
+    body = acl["CustomResponseBodies"]["TooManyRequests"]
+    assert body["ContentType"] == "APPLICATION_JSON"
+    content = json.loads(body["Content"])
+    # 画面は error の名前でこの本文の文を出す（frontend/src/lib/chat-send-error.mjs）
+    assert content["error"] == "TooManyRequests"
+    assert "制限" in content["message"] and "お試しください" in content["message"]
+    # 数える時間の幅（PerUserRateWindowSec）を変えても文がずれないよう、待つ時間の長さを書かない
+    assert not re.search(r"[0-9０-９]|数分", content["message"])
 
 
 def test_rate_rules_run_before_the_ip_allow_rule_and_the_total_runs_last(acl, rate_rules):

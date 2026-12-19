@@ -107,7 +107,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | **P1-cognito-email-errors** | Cognito のサインアップ・再送・再設定が上限 / 配信失敗 / スロットルで失敗（CloudTrail 経由） | SNS 本文（API 名・エラーコード・本文） | §5.6 |
 | P2-cognito-signups-40 / **P1-cognito-signups-45・50** | その日のサインアップ数が 40 / 45 / 50 に到達（メール 50 通/日の接近） | Cognito ユーザー一覧（作成日） | §5.6。40 で受付停止の告知を検討 |
 | **waf-blocked-requests-P1**（WAF 用の別トピックから届く） | WAF が、許可リストに無い接続元からのリクエストを 5 分に 20 件以上止めた（403） | `AWS/WAFV2` の `BlockedRequests`（`Rule`=`EleKnowledgeBlockOutsideAllowedIPs`）と、S3 の WAF ログ（止めた分だけ。2026-12-19 から） | §5.1。社内ネットワーク / VPN の外からの利用か、外部からのアクセス。接続元の IP を WAF ログで確かめる |
-| P2-waf-per-user-rate-limit | WAF が、利用者ごとの回数の上限で 429 を返した（5 分に 1 件以上。API ごとの上限と全体の合計のどれか） | `AWS/WAFV2` の `BlockedRequests`（`Rule` ごと）と、S3 の WAF ログの `terminatingRuleId` | 画面の不具合（確認の繰り返し）か、通常の使い方で上限に届いたか。後者なら上限（`security-waf-template.yaml` の `PerUserLimit*`）を上げる。WAF のログとサンプルではトークンを伏せているので、誰かは WAF からは分からない |
+| P2-waf-per-user-rate-limit | WAF が、利用者ごとの回数の上限で 429 を返した（5 分に 1 件以上。API ごとの上限と全体の合計のどれか） | `AWS/WAFV2` の `BlockedRequests`（`Rule` ごと）と、S3 の WAF ログの `terminatingRuleId` | 画面の不具合（確認の繰り返し）か、通常の使い方で上限に届いたか。後者なら上限（`security-waf-template.yaml` の `PerUserLimit*`）を上げる。WAF のログとサンプルではトークンを伏せる設定（WebACL のデータ保護）なので、誰かは WAF からは分からない |
 
 「INSUFFICIENT_DATA」は「その 5 分間にデータが無かった」だけで異常ではない（データ欠損は正常扱いの設定）。
 
