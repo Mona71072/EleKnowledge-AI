@@ -20,10 +20,13 @@
 """
 import json
 import re
+from pathlib import Path
 
 import pytest
 
 from test_iam_function_permissions import _template
+
+ROOT = Path(__file__).resolve().parents[2]
 
 # 2026-12-19 に itai が決めた値（1 人ごと・1 分）: {ルールの名前: (上限のパラメータ, 既定値, 見分ける API の ID のパラメータ)}
 EXPECTED = {
@@ -109,9 +112,12 @@ def test_the_429_body_names_the_error_the_screen_looks_for(acl):
     content = json.loads(body["Content"])
     # 画面は error の名前でこの本文の文を出す（frontend/src/lib/chat-send-error.mjs）
     assert content["error"] == "TooManyRequests"
-    assert "制限" in content["message"] and "お試しください" in content["message"]
-    # 数える時間の幅（PerUserRateWindowSec）を変えても文がずれないよう、待つ時間の長さを書かない
-    assert not re.search(r"[0-9０-９]|数分", content["message"])
+    # 文は決めたものをそのまま置く。数える時間の幅（PerUserRateWindowSec）を変えても文がずれないよう、
+    # 待つ時間の長さは書かない
+    assert content["message"] == "短時間にリクエストが集中したため一時的に制限しています。少し時間をおいて再度お試しください。"
+    # この文が画面にそのまま出ることは、画面のテストが同じ文で確かめている（文を変える時は両方を直す）
+    screen_test = (ROOT / "frontend" / "tests" / "chat-send-error.test.mjs").read_text(encoding="utf-8")
+    assert f"[429, 'TooManyRequests', '{content['message']}']" in screen_test
 
 
 def test_rate_rules_run_before_the_ip_allow_rule_and_the_total_runs_last(acl, rate_rules):
