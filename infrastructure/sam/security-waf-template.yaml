@@ -199,7 +199,7 @@ Resources:
       CustomResponseBodies:
         TooManyRequests:
           ContentType: APPLICATION_JSON
-          Content: '{"error": "TooManyRequests", "message": "短時間にリクエストが集中したため一時的に制限しています。1 分ほどおいて再度お試しください。"}'
+          Content: '{"error": "TooManyRequests", "message": "短時間にリクエストが集中したため一時的に制限しています。少し時間をおいて再度お試しください。"}'
       Tags:
         - Key: gyoumu012Project
           Value: !Ref CostProjectName
@@ -211,13 +211,47 @@ Resources:
           Value: !Ref ProjectName
         - Key: ManagedBy
           Value: SAM
+      # トークンなどを、WAF が外に出すデータ全部（S3 のログ・サンプルのリクエスト・429 のログに付く
+      # 「数えたキーの値」）で伏せる。ログの設定の RedactedFields は S3 のログにしか効かず、サンプルのリクエスト
+      # には効かない（AWS::WAFv2::WebACL VisibilityConfig の SampledRequestsEnabled の説明）。
+      # HASH は使わない。値の先頭 64 バイトだけを使うので、JWT では利用者を見分けられない
+      DataProtectionConfig:
+        DataProtections:
+          - Field:
+              FieldType: SINGLE_HEADER
+              FieldKeys: [authorization]
+            Action: SUBSTITUTION
+          - Field:
+              FieldType: SINGLE_HEADER
+              FieldKeys: [cookie]
+            Action: SUBSTITUTION
+          - Field:
+              FieldType: QUERY_STRING
+            Action: SUBSTITUTION
       VisibilityConfig:
         SampledRequestsEnabled: true
         CloudWatchMetricsEnabled: true
         MetricName: EleKnowledgeDevRegionalWebAcl
       Rules:
+        # 許可リストに無い接続元は、最初に止める（403）。下の回数の上限より前に置くので、許可リストに無い
+        # 接続元が同じトークンで繰り返しても 429 にはならず、P1 のアラーム（WafBlockedRequestsAlarm）に数えられる。
+        # 既定の動作（Block）と IP 許可（Allow）は、このルールが外れた時の備えとして残す
+        - Name: BlockOutsideAllowedIPs
+          Priority: 0
+          Action:
+            Block: {}
+          Statement:
+            NotStatement:
+              Statement:
+                IPSetReferenceStatement:
+                  Arn: !GetAtt AllowedIPSet.Arn
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: EleKnowledgeBlockOutsideAllowedIPs
         # 利用者（Cognito トークン = Authorization ヘッダー）ごとの回数の上限（2026-12-19 に API ごとに分けた）。
-        # - IP 許可（Allow）より前に評価する。Allow に一致した時点で、後ろのルールは評価されない
+        # - 許可リストに無い接続元を止めるルールより後、IP 許可（Allow）より前に評価する。
+        #   Allow に一致した時点で、後ろのルールは評価されない
         # - 同じ NAT の社内 IP 全体を巻き込まないため、IP ごとには数えない。Authorization の無いリクエスト
         #   （CORS の事前確認の OPTIONS・ログイン）は、どのルールも数えない
         # - API は Host ヘッダーの先頭（<API の ID>.execute-api.）で見分ける。画面は execute-api の URL を直接呼ぶ（amplify.yml）
@@ -227,7 +261,7 @@ Resources:
         # - P2 のアラーム（PerUserRateLimitAlarm）は、ここのルールを全部足して見る。ルールを足したらアラームにも足す
         #   （tests/unit/test_waf_rate_limits.py が確かめる）
         - Name: PerUserRateLimitQuestion
-          Priority: 0
+          Priority: 1
           Action:
             Block:
               CustomResponse:
@@ -279,7 +313,7 @@ Resources:
             CloudWatchMetricsEnabled: true
             MetricName: EleKnowledgePerUserRateLimitQuestion
         - Name: PerUserRateLimitRagOther
-          Priority: 1
+          Priority: 2
           Action:
             Block:
               CustomResponse:
@@ -335,7 +369,7 @@ Resources:
             CloudWatchMetricsEnabled: true
             MetricName: EleKnowledgePerUserRateLimitRagOther
         - Name: PerUserRateLimitChat
-          Priority: 2
+          Priority: 3
           Action:
             Block:
               CustomResponse:
@@ -370,7 +404,7 @@ Resources:
             CloudWatchMetricsEnabled: true
             MetricName: EleKnowledgePerUserRateLimitChat
         - Name: PerUserRateLimitApp
-          Priority: 3
+          Priority: 4
           Action:
             Block:
               CustomResponse:
@@ -405,7 +439,7 @@ Resources:
             CloudWatchMetricsEnabled: true
             MetricName: EleKnowledgePerUserRateLimitApp
         - Name: PerUserRateLimitTroubleshooting
-          Priority: 4
+          Priority: 5
           Action:
             Block:
               CustomResponse:
@@ -440,7 +474,7 @@ Resources:
             CloudWatchMetricsEnabled: true
             MetricName: EleKnowledgePerUserRateLimitTroubleshooting
         - Name: PerUserRateLimitMaterials
-          Priority: 5
+          Priority: 6
           Action:
             Block:
               CustomResponse:
@@ -476,7 +510,7 @@ Resources:
             MetricName: EleKnowledgePerUserRateLimitMaterials
         # この WebACL が付いている API 全部の合計。メトリクス名は、分ける前の 1 本のルールのものを引き継ぐ
         - Name: PerUserRateLimit
-          Priority: 6
+          Priority: 7
           Action:
             Block:
               CustomResponse:
@@ -588,13 +622,13 @@ Resources:
       MetricName: BlockedRequests
       # 区分の値は、CloudWatch に実際に出ているものに合わせる（2026-12-19 に共有 dev で確認）:
       # - WebACL は WebACL の名前（Name）。メトリクス名（VisibilityConfig の MetricName）ではない
-      # - 既定の動作（Block）で止めた分は、Rule が WebACL のメトリクス名の時系列に出る。
+      # - Rule はルールのメトリクス名。許可リストに無い接続元を止めるルール（BlockOutsideAllowedIPs）を見る。
       #   Rule=ALL は 429 の分も含むので使わない
       Dimensions:
         - Name: Region
           Value: !Ref AWS::Region
         - Name: Rule
-          Value: EleKnowledgeDevRegionalWebAcl
+          Value: EleKnowledgeBlockOutsideAllowedIPs
         - Name: WebACL
           Value: EleKnowledge-dev-RegionalWebAcl
       Statistic: Sum
@@ -771,7 +805,10 @@ Resources:
                   Value: EleKnowledgePerUserRateLimit
                 - Name: Region
                   Value: !Ref AWS::Region
-      EvaluationPeriods: 1
+      # 直近 2 区間のどちらかで 1 件以上。値は少し遅れて届き、FILL は届く前の最新の区間を 0 にするので、
+      # 最新の 1 区間だけを見ると、区間の終わり近くに止めた分を見逃す（CloudWatch「Using math expressions」の FILL の注意）
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 1
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching

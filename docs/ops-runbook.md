@@ -80,7 +80,7 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ## 2. アラーム一覧と最初に見る場所
 
-> 最終検証: 2026-10-05 — 2026-09-30 の AWS 読み取り専用観測記録と develop の監視テンプレートを照合（rag の遅延・ストリーミングの p90 の行だけ 2026-12-03 に監視テンプレートと照合。`P1-research-worker-failures` の行の「受付で起動が拒否された時は届かない」だけ 2026-12-16 に `research_api.py` と `research-template.yaml` と照合）
+> 最終検証: 2026-10-05 — 2026-09-30 の AWS 読み取り専用観測記録と develop の監視テンプレートを照合（rag の遅延・ストリーミングの p90 の行だけ 2026-12-03 に監視テンプレートと照合。WAF の 2 行だけ 2026-12-19 に `security-waf-template.yaml` と照合し、区分の名前は共有 dev の CloudWatch の時系列で確認。`P1-research-worker-failures` の行の「受付で起動が拒否された時は届かない」だけ 2026-12-16 に `research_api.py` と `research-template.yaml` と照合）
 
 | アラーム名（`EleKnowledge-dev-` 以下） | 意味 | 最初に見る場所 | 典型的な原因と対処 |
 |---|---|---|---|
@@ -106,7 +106,8 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 | P2-chatlogs-read/write-throttle / P2-sessions-write-throttle | DynamoDB スロットル | DynamoDB コンソールのメトリクス | オンデマンドのため通常は起きない。起きたら急激な負荷 |
 | **P1-cognito-email-errors** | Cognito のサインアップ・再送・再設定が上限 / 配信失敗 / スロットルで失敗（CloudTrail 経由） | SNS 本文（API 名・エラーコード・本文） | §5.6 |
 | P2-cognito-signups-40 / **P1-cognito-signups-45・50** | その日のサインアップ数が 40 / 45 / 50 に到達（メール 50 通/日の接近） | Cognito ユーザー一覧（作成日） | §5.6。40 で受付停止の告知を検討 |
-| 未設定（WAF Block / per-user rate limit） | Web ACL による遮断。2026-09-30 時点で EleKnowledge 用 CloudWatch アラーム・ログ配信・専用 SNS は未確認 | API Gateway の実行ログと WAF コンソールの Web ACL / メトリクス | 既存手順で S3 WAF ログや WAF 通知を探さない。過去の要求内容を WAF ログから追跡できる状態ではない |
+| **waf-blocked-requests-P1**（WAF 用の別トピックから届く） | WAF が、許可リストに無い接続元からのリクエストを 5 分に 20 件以上止めた（403） | `AWS/WAFV2` の `BlockedRequests`（`Rule`=`EleKnowledgeBlockOutsideAllowedIPs`）と、S3 の WAF ログ（止めた分だけ。2026-12-19 から） | §5.1。社内ネットワーク / VPN の外からの利用か、外部からのアクセス。接続元の IP を WAF ログで確かめる |
+| P2-waf-per-user-rate-limit | WAF が、利用者ごとの回数の上限で 429 を返した（5 分に 1 件以上。API ごとの上限と全体の合計のどれか） | `AWS/WAFV2` の `BlockedRequests`（`Rule` ごと）と、S3 の WAF ログの `terminatingRuleId` | 画面の不具合（確認の繰り返し）か、通常の使い方で上限に届いたか。後者なら上限（`security-waf-template.yaml` の `PerUserLimit*`）を上げる。WAF のログとサンプルではトークンを伏せているので、誰かは WAF からは分からない |
 
 「INSUFFICIENT_DATA」は「その 5 分間にデータが無かった」だけで異常ではない（データ欠損は正常扱いの設定）。
 
@@ -136,9 +137,9 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ### 5.1 「使えない」「開けない」と言われたら
 
-> 最終検証: 2026-10-05 — develop の WAF 定義と 2026-09-30 AWS 読み取り専用観測記録を照合
+> 最終検証: 2026-10-05 — develop の WAF 定義と 2026-09-30 AWS 読み取り専用観測記録を照合（2 だけ 2026-12-19 に `security-waf-template.yaml` と照合）
 1. 接続元が社内ネットワーク / VPN か確認。許可リスト外の IP からは **API が 403**（WAF の IP 許可リスト）。画面は開くが質問すると失敗する、が典型
-2. **403** は WAF の IP 許可リスト、**429** は利用者ごとの回数の上限を確認する。上限は API ごとの値と全体の合計があり、値の正は [security-waf-template.yaml](../infrastructure/sam/security-waf-template.yaml) のパラメータ（`PerUserLimit*`）。共有 dev には、WAF のログの S3 への配信（止めた分だけ）とアラーム 2 本（IP 制限で止めた件数の `waf-blocked-requests-P1`、429 を返した時の `P2-waf-per-user-rate-limit`）が入っている（2026-12-19 に配備）。API ごとの上限と、アラームが値の入る時系列を見る直しが共有 dev に入った日時は、その PR の「配備の記録」で確かめる。どの上限で止めたかは、CloudWatch の `AWS/WAFV2` の `BlockedRequests`（`Rule` ごと）か、S3 の WAF ログの `terminatingRuleId` で分かる。
+2. **403** は WAF の IP 許可リスト、**429** は利用者ごとの回数の上限を確認する。上限は API ごとの値と全体の合計があり、値の正は [security-waf-template.yaml](../infrastructure/sam/security-waf-template.yaml) のパラメータ（`PerUserLimit*`）。共有 dev には、WAF のログの S3 への配信（止めた分だけ）とアラーム 2 本（許可リストに無い接続元を止めた件数の `waf-blocked-requests-P1`、429 を返した時の `P2-waf-per-user-rate-limit`）が入っている（2026-12-19 に配備）。API ごとの上限と、アラームが値の入る時系列を見る直しが共有 dev に入った日時は、その PR の「配備の記録」で確かめる。どの上限で止めたかは、CloudWatch の `AWS/WAFV2` の `BlockedRequests`（`Rule` ごと）か、S3 の WAF ログの `terminatingRuleId` で分かる。
 3. ログインして長時間経過していれば **401（トークン失効）**。再ログインで直る
 4. どちらでもなければ 5XX アラームの有無を確認
 

@@ -7,12 +7,16 @@
 
 決まり:
     - 上限のルールは、利用者（Authorization ヘッダー）ごとに数え、超えたら 429 を独自の本文と CORS のヘッダー付きで返す
+    - 最初のルールは、許可リストに無い接続元を止める（上限のルールより前。429 ではなく 403 にして P1 に数える）
     - 上限のルールは IP 許可（Allow）より前、全体の合計は上限のルールの最後
     - API ごとのルールは、Host ヘッダーの先頭を、その API の ID のパラメータで見分ける
     - 「質問の送信」と「RAG API のほか」は、同じ条件の表と裏（どちらにも入らない・両方に入るリクエストが無い）
     - P2 のアラームは、上限のルールを全部足して見る（ルールを足してアラームに足し忘れると落ちる）
-    - P1 のアラームは、IP 制限（既定の動作）で止めた分だけを見る（429 の分を含む Rule=ALL を使わない）
+    - P2 のアラームは、直近 2 区間のどちらかで鳴る（値が遅れて届いても見逃さない）
+    - P1 のアラームは、許可リストに無い接続元を止めた分だけを見る（429 の分を含む Rule=ALL を使わない）
     - アラームの WebACL の区分は WebACL の名前、Rule の区分は実際にあるメトリクス名
+    - トークン（authorization）・cookie・クエリ文字列は、WebACL のデータ保護で伏せる
+      （ログの設定の RedactedFields は、サンプルのリクエストには効かない）
 """
 import re
 
@@ -107,9 +111,44 @@ def test_rate_rules_run_before_the_ip_allow_rule_and_the_total_runs_last(acl, ra
     assert [rule["Name"] for rule in allow] == ["IpV4SetRuleRegionalWaf"]
     # Allow に一致した時点で後ろのルールは評価されないので、上限のルールは全部 Allow より前に置く
     assert max(rule["Priority"] for rule in rate_rules.values()) < allow[0]["Priority"]
+    # 上限のルールは、許可リストに無い接続元を止めるルールより後
+    assert min(rule["Priority"] for rule in rate_rules.values()) > _ip_block(acl)["Priority"]
     # 全体の合計は最後。先のルールが止めたリクエストを全体の合計に数えないため
     assert rate_rules[TOTAL]["Priority"] == max(rule["Priority"] for rule in rate_rules.values())
     assert "ScopeDownStatement" not in _rate(rate_rules[TOTAL])
+
+
+def _ip_block(acl):
+    return next(rule for rule in acl["Rules"] if rule["Name"] == "BlockOutsideAllowedIPs")
+
+
+def test_the_first_rule_blocks_addresses_outside_the_allow_list(acl):
+    block = _ip_block(acl)
+    assert block["Priority"] == min(rule["Priority"] for rule in acl["Rules"])
+    # 独自の応答を付けない Block（403）。429 にしない
+    assert block["Action"] == {"Block": {}}
+    allow = next(rule for rule in acl["Rules"] if "Allow" in rule["Action"])
+    # 許可のルールと同じ IP の一覧の、裏を止める
+    assert block["Statement"] == {"NotStatement": {"Statement": allow["Statement"]}}
+    assert allow["Statement"] == {"IPSetReferenceStatement": {"Arn": "AllowedIPSet.Arn"}}
+    # このルールが外れた時の備えとして、既定の動作は Block のまま
+    assert acl["DefaultAction"] == {"Block": {}}
+
+
+def test_tokens_are_masked_in_everything_waf_emits(template, acl):
+    protections = acl["DataProtectionConfig"]["DataProtections"]
+    assert {"Field": {"FieldType": "SINGLE_HEADER", "FieldKeys": ["authorization"]},
+            "Action": "SUBSTITUTION"} in protections
+    assert {"Field": {"FieldType": "SINGLE_HEADER", "FieldKeys": ["cookie"]}, "Action": "SUBSTITUTION"} in protections
+    assert {"Field": {"FieldType": "QUERY_STRING"}, "Action": "SUBSTITUTION"} in protections
+    for item in protections:
+        # 伏せる対象から、429 のログに付く「数えたキーの値」（トークン）と、一致の詳細を外さない
+        assert not item.get("ExcludeRateBasedDetails") and not item.get("ExcludeRuleMatchDetails"), item
+        # HASH は値の先頭 64 バイトだけを使う。JWT では利用者を見分けられないので使わない
+        assert item["Action"] == "SUBSTITUTION", item
+    # ログの設定の側の伏せ方も残す
+    redacted = template["Resources"]["WafLoggingConfiguration"]["Properties"]["RedactedFields"]
+    assert {"SingleHeader": {"Name": "authorization"}} in redacted
 
 
 def test_api_rules_tell_the_api_by_the_host_header(template, rate_rules):
@@ -188,6 +227,8 @@ def test_p2_alarm_sums_every_rate_rule(template, acl, rate_rules):
     terms = sorted(term.strip() for term in expressions[0]["Expression"].split("+"))
     assert terms == sorted(f"FILL({metric_id}, 0)" for metric_id in watched)
     assert (alarm["Threshold"], alarm["ComparisonOperator"]) == (1, "GreaterThanOrEqualToThreshold")
+    # FILL は、値が届く前の最新の区間を 0 にする。最新の 1 区間だけを見ると、遅れて届いた分を見逃す
+    assert (alarm["EvaluationPeriods"], alarm["DatapointsToAlarm"]) == (2, 1)
 
 
 def test_p1_alarm_watches_only_the_blocks_by_the_ip_restriction(template, acl):
@@ -197,6 +238,5 @@ def test_p1_alarm_watches_only_the_blocks_by_the_ip_restriction(template, acl):
     # WebACL の区分は WebACL の名前。メトリクス名を指定すると、値の入らない時系列を見て鳴らない
     assert dims["WebACL"] == acl["Name"]
     assert acl["Name"] != acl["VisibilityConfig"]["MetricName"]
-    # 既定の動作（Block）で止めた分は、Rule が WebACL のメトリクス名の時系列に出る。ALL は 429 の分も含む
-    assert acl["DefaultAction"] == {"Block": {}}
-    assert dims["Rule"] == acl["VisibilityConfig"]["MetricName"]
+    # 許可リストに無い接続元を止めるルールだけを見る。ALL は 429 の分も含む
+    assert dims["Rule"] == _ip_block(acl)["VisibilityConfig"]["MetricName"]
