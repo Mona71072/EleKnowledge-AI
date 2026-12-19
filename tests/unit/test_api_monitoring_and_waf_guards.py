@@ -17,6 +17,10 @@
     - 意図して付けない API は、下の許可リストに理由を書いて外す
     - 応答を流して返す関数（ResponseTransferMode: RESPONSE_STREAM）ごとに、その関数の失敗を拾う P1 のアラームがある
       （応答が始まった後の失敗は API Gateway では 200 に見え、5XX のアラームに乗らない）
+    - バケット（AWS::S3::Bucket）に PublicAccessBlockConfiguration を書かない。組織の SCP が
+      s3:PutBucketPublicAccessBlock を拒否し、バケットの作成が配備の時に失敗する（テンプレートの検証では分からない。
+      2026-12-19 に WAF のログ用バケットで失敗）。新しいバケットは既定で 4 項目とも有効。
+      SCP より前に作った既存のバケットだけ、下の許可リストに置く
 """
 import copy
 from pathlib import Path
@@ -171,6 +175,36 @@ def test_known_apis_are_collected():
         ("phase3-template.yaml", "TroubleshootingApi"),
         ("announcements-monitoring-template.yaml", "AppApi"),
     } <= collected
+
+
+# 公開ブロックの指定を残してよいバケット: {(テンプレートのファイル名, 論理 ID): 理由}
+# 既にあるバケットは、指定を変えなければ PutBucketPublicAccessBlock が呼ばれない。新しいバケットは足さない
+PUBLIC_ACCESS_BLOCK_ALLOWED = {
+    ("phase1-template.yaml", "DocumentsBucket"): "SCP より前に作った既存のバケット。指定を外すと既存のスタックに差分が出る",
+    ("legal-rag-data-template.yaml", "LawDataBucket"): "SCP より前に作った既存のバケット。指定を外すと既存のスタックに差分が出る",
+    ("legal-rag-data-import-template.yaml", "LawDataBucket"): "既存のバケットを取り込むためのテンプレート。取り込み元の設定と同じに書く",
+}
+BUCKETS = [(rel, name) for rel, doc in TEMPLATES.items() for name in _resources(doc, "AWS::S3::Bucket")]
+
+
+@pytest.mark.parametrize("rel,name", BUCKETS, ids=[f"{Path(rel).name}:{name}" for rel, name in BUCKETS])
+def test_new_buckets_do_not_set_public_access_block(rel, name):
+    if (Path(rel).name, name) in PUBLIC_ACCESS_BLOCK_ALLOWED:
+        pytest.skip(PUBLIC_ACCESS_BLOCK_ALLOWED[(Path(rel).name, name)])
+    props = TEMPLATES[rel]["Resources"][name].get("Properties") or {}
+    assert "PublicAccessBlockConfiguration" not in props, (
+        f"{rel} の {name} に PublicAccessBlockConfiguration があります。組織の SCP が "
+        "s3:PutBucketPublicAccessBlock を拒否するので、配備の時にバケットの作成が失敗します。指定を外してください"
+        "（新しいバケットは既定で 4 項目とも有効。docs/aws-migration-runbook.md）。"
+    )
+
+
+def test_public_access_block_allow_list_names_real_buckets_with_reasons():
+    collected = {(Path(rel).name, name) for rel, name in BUCKETS}
+    assert ("security-waf-template.yaml", "WafLogBucket") in collected
+    for key, reason in PUBLIC_ACCESS_BLOCK_ALLOWED.items():
+        assert key in collected, f"{key} はもう無いバケットです。許可リストから外してください"
+        assert isinstance(reason, str) and len(reason.strip()) >= 10, f"{key} に理由を書いてください"
 
 
 def test_allow_lists_name_real_apis_with_reasons():
