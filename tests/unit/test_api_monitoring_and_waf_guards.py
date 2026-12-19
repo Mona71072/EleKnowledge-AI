@@ -20,7 +20,7 @@
     - バケット（AWS::S3::Bucket）に PublicAccessBlockConfiguration を書かない。組織の SCP が
       s3:PutBucketPublicAccessBlock を拒否し、バケットの作成が配備の時に失敗する（テンプレートの検証では分からない。
       2026-12-19 に WAF のログ用バケットで失敗）。新しいバケットは既定で 4 項目とも有効。
-      SCP より前に作った既存のバケットだけ、下の許可リストに置く
+      既にあって指定を持つバケットだけ、下の許可リストに置く（値は 4 項目とも有効のまま）
 """
 import copy
 from pathlib import Path
@@ -177,21 +177,29 @@ def test_known_apis_are_collected():
     } <= collected
 
 
-# 公開ブロックの指定を残してよいバケット: {(テンプレートのファイル名, 論理 ID): 理由}
+# 公開ブロックの指定を残してよいバケット: {(テンプレートの場所, 論理 ID): 理由}
 # 既にあるバケットは、指定を変えなければ PutBucketPublicAccessBlock が呼ばれない。新しいバケットは足さない
 PUBLIC_ACCESS_BLOCK_ALLOWED = {
-    ("phase1-template.yaml", "DocumentsBucket"): "SCP より前に作った既存のバケット。指定を外すと既存のスタックに差分が出る",
-    ("legal-rag-data-template.yaml", "LawDataBucket"): "SCP より前に作った既存のバケット。指定を外すと既存のスタックに差分が出る",
-    ("legal-rag-data-import-template.yaml", "LawDataBucket"): "既存のバケットを取り込むためのテンプレート。取り込み元の設定と同じに書く",
+    ("infrastructure/sam/legal-rag-data-template.yaml", "LawDataBucket"):
+        "既にあるバケット。指定を変えなければ PutBucketPublicAccessBlock は呼ばれない",
+    ("infrastructure/sam/legal-rag-data-import-template.yaml", "LawDataBucket"):
+        "既にあるバケットをスタックに取り込むためのテンプレート。取り込み元の設定と同じに書く",
 }
+PUBLIC_ACCESS_BLOCK_ALL_ON = {"BlockPublicAcls": True, "IgnorePublicAcls": True,
+                              "BlockPublicPolicy": True, "RestrictPublicBuckets": True}
 BUCKETS = [(rel, name) for rel, doc in TEMPLATES.items() for name in _resources(doc, "AWS::S3::Bucket")]
 
 
 @pytest.mark.parametrize("rel,name", BUCKETS, ids=[f"{Path(rel).name}:{name}" for rel, name in BUCKETS])
 def test_new_buckets_do_not_set_public_access_block(rel, name):
-    if (Path(rel).name, name) in PUBLIC_ACCESS_BLOCK_ALLOWED:
-        pytest.skip(PUBLIC_ACCESS_BLOCK_ALLOWED[(Path(rel).name, name)])
     props = TEMPLATES[rel]["Resources"][name].get("Properties") or {}
+    if (rel, name) in PUBLIC_ACCESS_BLOCK_ALLOWED:
+        # 残してよいのは、今の値（4 項目とも有効）のままの時だけ。値を変えると SCP に拒否される
+        assert props.get("PublicAccessBlockConfiguration") == PUBLIC_ACCESS_BLOCK_ALL_ON, (
+            f"{rel} の {name} の PublicAccessBlockConfiguration が変わっています。"
+            "既にあるバケットの指定は変えないでください（SCP が s3:PutBucketPublicAccessBlock を拒否します）。"
+        )
+        return
     assert "PublicAccessBlockConfiguration" not in props, (
         f"{rel} の {name} に PublicAccessBlockConfiguration があります。組織の SCP が "
         "s3:PutBucketPublicAccessBlock を拒否するので、配備の時にバケットの作成が失敗します。指定を外してください"
@@ -200,8 +208,8 @@ def test_new_buckets_do_not_set_public_access_block(rel, name):
 
 
 def test_public_access_block_allow_list_names_real_buckets_with_reasons():
-    collected = {(Path(rel).name, name) for rel, name in BUCKETS}
-    assert ("security-waf-template.yaml", "WafLogBucket") in collected
+    collected = set(BUCKETS)
+    assert ("infrastructure/sam/security-waf-template.yaml", "WafLogBucket") in collected
     for key, reason in PUBLIC_ACCESS_BLOCK_ALLOWED.items():
         assert key in collected, f"{key} はもう無いバケットです。許可リストから外してください"
         assert isinstance(reason, str) and len(reason.strip()) >= 10, f"{key} に理由を書いてください"
