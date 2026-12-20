@@ -260,6 +260,11 @@ Resources:
         #   1 つの API で上限に掛かっても、ほかの API は使える
         # - P2 のアラーム（PerUserRateLimitAlarm）は、ここのルールを全部足して見る。ルールを足したらアラームにも足す
         #   （tests/unit/test_waf_rate_limits.py が確かめる）
+        # - 429 の応答に Access-Control-Allow-Origin を付けるのは、トラブルシューティングのルールだけ。ほかの API は、
+        #   API Gateway のゲートウェイ応答（DEFAULT_4XX）が同じヘッダーを付ける。WAF の側でも付けると応答に 2 つ付き、
+        #   ブラウザーが応答を画面に渡さない（画面は 429 の案内でなく「通信できなかった」を出す。2026-12-20 に共有 dev で確認）。
+        #   全体の合計のルールは、付いている 10 個の API のうち 9 個に DEFAULT_4XX があるので付けない
+        #   （トラブルシューティングの API で全体の合計に掛かった時だけ、ヘッダーが無く画面で読めない）
         - Name: PerUserRateLimitQuestion
           Priority: 1
           Action:
@@ -267,9 +272,6 @@ Resources:
               CustomResponse:
                 ResponseCode: 429
                 CustomResponseBodyKey: TooManyRequests
-                ResponseHeaders:
-                  - Name: Access-Control-Allow-Origin
-                    Value: "*"
           Statement:
             RateBasedStatement:
               Limit: !Ref PerUserLimitQuestion
@@ -319,9 +321,6 @@ Resources:
               CustomResponse:
                 ResponseCode: 429
                 CustomResponseBodyKey: TooManyRequests
-                ResponseHeaders:
-                  - Name: Access-Control-Allow-Origin
-                    Value: "*"
           Statement:
             RateBasedStatement:
               Limit: !Ref PerUserLimitRagOther
@@ -375,9 +374,6 @@ Resources:
               CustomResponse:
                 ResponseCode: 429
                 CustomResponseBodyKey: TooManyRequests
-                ResponseHeaders:
-                  - Name: Access-Control-Allow-Origin
-                    Value: "*"
           Statement:
             RateBasedStatement:
               Limit: !Ref PerUserLimitChat
@@ -410,9 +406,6 @@ Resources:
               CustomResponse:
                 ResponseCode: 429
                 CustomResponseBodyKey: TooManyRequests
-                ResponseHeaders:
-                  - Name: Access-Control-Allow-Origin
-                    Value: "*"
           Statement:
             RateBasedStatement:
               Limit: !Ref PerUserLimitApp
@@ -445,6 +438,8 @@ Resources:
               CustomResponse:
                 ResponseCode: 429
                 CustomResponseBodyKey: TooManyRequests
+                # トラブルシューティングの API は、ゲートウェイ応答に DEFAULT_4XX の指定が無く
+                # （UNAUTHORIZED と ACCESS_DENIED だけ）、API Gateway がこのヘッダーを付けないので、ここで付ける
                 ResponseHeaders:
                   - Name: Access-Control-Allow-Origin
                     Value: "*"
@@ -480,9 +475,6 @@ Resources:
               CustomResponse:
                 ResponseCode: 429
                 CustomResponseBodyKey: TooManyRequests
-                ResponseHeaders:
-                  - Name: Access-Control-Allow-Origin
-                    Value: "*"
           Statement:
             RateBasedStatement:
               Limit: !Ref PerUserLimitMaterials
@@ -516,9 +508,6 @@ Resources:
               CustomResponse:
                 ResponseCode: 429
                 CustomResponseBodyKey: TooManyRequests
-                ResponseHeaders:
-                  - Name: Access-Control-Allow-Origin
-                    Value: "*"
           Statement:
             RateBasedStatement:
               Limit: !Ref PerUserLimitTotal

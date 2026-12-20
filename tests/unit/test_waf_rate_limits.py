@@ -6,7 +6,10 @@
     指定していた。CloudWatch に出ている区分は WebACL の名前）。
 
 決まり:
-    - 上限のルールは、利用者（Authorization ヘッダー）ごとに数え、超えたら 429 を独自の本文と CORS のヘッダー付きで返す
+    - 上限のルールは、利用者（Authorization ヘッダー）ごとに数え、超えたら 429 を独自の本文で返す
+    - 429 の応答の Access-Control-Allow-Origin は 1 つだけにする。API Gateway のゲートウェイ応答（DEFAULT_4XX）が
+      付ける API のルールでは、WAF の側では付けない（2 つ付くと、ブラウザーが応答を画面に渡さない。
+      2026-12-20 に共有 dev で確認）
     - 最初のルールは、許可リストに無い接続元を止める（上限のルールより前。429 ではなく 403 にして P1 に数える）
     - 上限のルールは IP 許可（Allow）より前、全体の合計は上限のルールの最後
     - API ごとのルールは、Host ヘッダーの先頭を、その API の ID のパラメータで見分ける
@@ -39,11 +42,17 @@ EXPECTED = {
     "PerUserRateLimit": ("PerUserLimitTotal", 100, None),
 }
 TOTAL = "PerUserRateLimit"
-BLOCK_429 = {"Block": {"CustomResponse": {
-    "ResponseCode": 429,
-    "CustomResponseBodyKey": "TooManyRequests",
-    "ResponseHeaders": [{"Name": "Access-Control-Allow-Origin", "Value": "*"}],
-}}}
+CORS_HEADER = {"Name": "Access-Control-Allow-Origin", "Value": "*"}
+# 上限のルールが見分ける API の、ゲートウェイ応答の置き場所: {API の ID のパラメータ: (テンプレート, API の資源の名前)}
+API_TEMPLATES = {
+    "RagApiId": ("phase2-template.yaml", "RagApi"),
+    "ChatApiId": ("phase2-template.yaml", "ChatApi"),
+    "AppApiId": ("announcements-monitoring-template.yaml", "AppApi"),
+    "TroubleshootingApiId": ("phase3-template.yaml", "TroubleshootingApi"),
+}
+# テンプレートがこのブランチに無い API は、実物の設定を書く。
+# 資料の登録（お試し）の API は、2026-12-20 に共有 dev の get-gateway-responses で DEFAULT_4XX のヘッダーを確認した
+APIS_WITHOUT_TEMPLATE = {"MaterialsApiId": True}
 QUESTION_CONDITIONS = [
     {"ByteMatchStatement": {
         "SearchString": "POST", "FieldToMatch": {"Method": {}}, "PositionalConstraint": "EXACTLY",
@@ -102,8 +111,44 @@ def test_rate_rules_count_per_user_and_answer_429(rate_rules):
         assert rate["CustomKeys"] == [{"Header": {
             "Name": "authorization", "TextTransformations": [{"Priority": 0, "Type": "NONE"}]}}], name
         assert rate["EvaluationWindowSec"] == "PerUserRateWindowSec", name
-        assert rule["Action"] == BLOCK_429, name
+        response = rule["Action"]["Block"]["CustomResponse"]
+        assert set(rule["Action"]) == {"Block"}, name
+        assert response["ResponseCode"] == 429, name
+        assert response["CustomResponseBodyKey"] == "TooManyRequests", name
+        assert set(response) <= {"ResponseCode", "CustomResponseBodyKey", "ResponseHeaders"}, name
         assert rule["VisibilityConfig"]["MetricName"] == f"EleKnowledge{name}", name
+
+
+def _gateway_adds_cors_to_4xx(api_param):
+    """その API の 4XX のゲートウェイ応答（WAF が止めた時の応答を含む）に、API Gateway がヘッダーを付けるか。"""
+    if api_param in APIS_WITHOUT_TEMPLATE:
+        return APIS_WITHOUT_TEMPLATE[api_param]
+    file_name, resource = API_TEMPLATES[api_param]
+    responses = _template(file_name)["Resources"][resource]["Properties"].get("GatewayResponses", {})
+    headers = responses.get("DEFAULT_4XX", {}).get("ResponseParameters", {}).get("Headers", {})
+    return headers.get("Access-Control-Allow-Origin") == "'*'"
+
+
+def test_the_429_carries_exactly_one_cors_header(rate_rules):
+    """ヘッダーが 0 個でも 2 個でも、ブラウザーは 429 の応答を画面に渡さない（画面は「通信できなかった」を出す）。"""
+    for name, (_, _, api_param) in EXPECTED.items():
+        headers = rate_rules[name]["Action"]["Block"]["CustomResponse"].get("ResponseHeaders", [])
+        if api_param is None:
+            continue
+        if _gateway_adds_cors_to_4xx(api_param):
+            # API Gateway が付けるので、WAF の側では付けない
+            assert headers == [], name
+        else:
+            assert headers == [CORS_HEADER], name
+    # 全体の合計は、付いている API の大半（10 個のうち 9 個）に DEFAULT_4XX があるので付けない。
+    # 認証の API（全体の合計だけが掛かる）にも DEFAULT_4XX がある
+    assert "ResponseHeaders" not in rate_rules[TOTAL]["Action"]["Block"]["CustomResponse"]
+    auth = _template("phase1-template.yaml")["Resources"]["AuthApi"]["Properties"]["GatewayResponses"]
+    assert auth["DEFAULT_4XX"]["ResponseParameters"]["Headers"]["Access-Control-Allow-Origin"] == "'*'"
+    # 今の形: ヘッダーを WAF の側で付けるのは、トラブルシューティングのルールだけ
+    with_header = {name for name, rule in rate_rules.items()
+                   if rule["Action"]["Block"]["CustomResponse"].get("ResponseHeaders")}
+    assert with_header == {"PerUserRateLimitTroubleshooting"}
 
 
 def test_the_429_body_names_the_error_the_screen_looks_for(acl):

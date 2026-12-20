@@ -137,9 +137,9 @@ EleKnowledge の WAF ログ配信・WAF アラーム・専用通知 SNS は確�
 
 ### 5.1 「使えない」「開けない」と言われたら
 
-> 最終検証: 2026-10-05 — develop の WAF 定義と 2026-09-30 AWS 読み取り専用観測記録を照合（2 だけ 2026-12-19 に `security-waf-template.yaml` と照合）
+> 最終検証: 2026-10-05 — develop の WAF 定義と 2026-09-30 AWS 読み取り専用観測記録を照合（2 だけ 2026-12-20 に `security-waf-template.yaml` と照合し、共有 dev で 429 になることを実際に送って確認）
 1. 接続元が社内ネットワーク / VPN か確認。許可リスト外の IP からは **API が 403**（WAF の IP 許可リスト）。画面は開くが質問すると失敗する、が典型
-2. **403** は WAF の IP 許可リスト、**429** は利用者ごとの回数の上限を確認する。上限は API ごとの値と全体の合計があり、値の正は [security-waf-template.yaml](../infrastructure/sam/security-waf-template.yaml) のパラメータ（`PerUserLimit*`）。共有 dev には、WAF のログの S3 への配信（止めた分だけ）とアラーム 2 本（許可リストに無い接続元を止めた件数の `waf-blocked-requests-P1`、429 を返した時の `P2-waf-per-user-rate-limit`）が入っている（2026-12-19 に配備）。API ごとの上限と、アラームが値の入る時系列を見る直しが共有 dev に入った日時は、その PR の「配備の記録」で確かめる。どの上限で止めたかは、CloudWatch の `AWS/WAFV2` の `BlockedRequests`（`Rule` ごと）か、S3 の WAF ログの `terminatingRuleId` で分かる。
+2. **403** は WAF の IP 許可リスト、**429** は利用者ごとの回数の上限を確認する。上限は API ごとの値と全体の合計があり、値の正は [security-waf-template.yaml](../infrastructure/sam/security-waf-template.yaml) のパラメータ（`PerUserLimit*`）。共有 dev には、WAF のログの S3 への配信（止めた分だけ）とアラーム 2 本（許可リストに無い接続元を止めた件数の `waf-blocked-requests-P1`、429 を返した時の `P2-waf-per-user-rate-limit`）が入っている（2026-12-19 に配備）。API ごとの上限と、アラームが値の入る時系列を見る直しは、2026-12-20 に共有 dev へ配備した（PR #362 の「配備の記録」）。上限ちょうどでは止まらない（WAF が止め始めるまでに遅れがある。1 秒に 1 回ずつ送った確認では、上限 10 回に対して、止まり始めたのは 26 回目と 31 回目だった）。どの上限で止めたかは、CloudWatch の `AWS/WAFV2` の `BlockedRequests`（`Rule` ごと）か、S3 の WAF ログの `terminatingRuleId` で分かる。
 3. ログインして長時間経過していれば **401（トークン失効）**。再ログインで直る
 4. どちらでもなければ 5XX アラームの有無を確認
 
