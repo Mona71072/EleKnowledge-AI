@@ -92,7 +92,7 @@ export function readSections(markdown: unknown): {
   lines: string[];
   sections: Array<{ heading: string; headingIndex: number; start: number; end: number; body: string }>;
 };
-export function selectRewriteSections(body: string): { targets: RewriteSection[]; context: RewriteSection[]; excluded: RewriteExcluded[] };
+export function selectRewriteSections(body: string, headings?: readonly string[]): { targets: RewriteSection[]; context: RewriteSection[]; excluded: RewriteExcluded[] };
 export type RewriteBodyProblem = 'empty' | 'too_long' | 'heading_in_body' | 'unclosed_fence' | 'suspicious_text' | 'link_or_html';
 export function findRewriteStructureProblem(body: unknown): Exclude<RewriteBodyProblem, 'suspicious_text' | 'link_or_html'> | null;
 export function findRewriteBodyProblem(body: unknown, original?: string): RewriteBodyProblem | null;

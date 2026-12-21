@@ -18,7 +18,8 @@ REPO = Path(__file__).resolve().parents[2]
 REWRITE_DIR = REPO / "lambda" / "rag" / "knowhow-rewrite"
 CONTRACT = json.loads((REPO / "tests" / "fixtures" / "knowhow-rewrite" / "contract.json").read_text(encoding="utf-8"))
 REQUEST = CONTRACT["request"]
-H_MAIN, H_STEPS, H_OPEN = CONTRACT["targetHeadings"]
+H_MAIN, H_STEPS, H_OPEN, H_SCOPE, H_DIFF = CONTRACT["targetHeadings"]
+DEFAULT_HEADINGS = CONTRACT["targetHeadings"][:3]
 MODEL_ID = "jp.anthropic.claude-sonnet-5-5-20260601-v1:0"
 USER_ID = "owner-secret-sub-1"
 LIMITS = CONTRACT["limits"]
@@ -242,7 +243,7 @@ BAD_REQUESTS = {
     "targets not list": _set(lambda b: (b, "targets"), {}),
     "target body 2001": _set(_target(), _long(2001)),
     "target body not str": _set(_target(), 5),
-    "target heading not allowed": _set(lambda b: (b["targets"][0], "heading"), "使う場面・対象条件"),
+    "target heading not allowed": _set(lambda b: (b["targets"][0], "heading"), "症状・現象"),
     "target heading duplicate": _set(lambda b: (b["targets"][1], "heading"), H_MAIN),
     "target unknown key": _set(lambda b: (b["targets"][0], "extra"), "x"),
     "target missing body": lambda b: b["targets"][0].pop("body"),
@@ -505,6 +506,37 @@ def test_system_prompt_states_each_required_rule():
         "changed", "evidence", "reason", "箇条書き", "Lists", "JSON のみ",
     ):
         assert fragment in system, fragment
+
+
+def test_condition_sections_are_allowed_targets_and_the_prompt_records_condition_differences(env):
+    assert (H_SCOPE, H_DIFF) == ("使う場面・対象条件", "関連事例と条件の違い")
+    request = _request(targets=[
+        {"heading": H_SCOPE, "body": "- LV5K-2S のドア異音"},
+        {"heading": H_DIFF, "body": "| 条件 | 違い |\n|---|---|\n| G 寸法 | ベルト起因 |"},
+        {"heading": H_OPEN, "body": "- 他機種は未確認"},
+    ])
+    parsed = sys.modules["rewrite_input"].parse_request(_event(request))
+    assert [t["heading"] for t in parsed["targets"]] == [H_SCOPE, H_DIFF, H_OPEN]
+    system = _prompt().SYSTEM_PROMPT
+    for fragment in ("条件と違いの組", "既存の表の書式を保ち", "一般化せず"):
+        assert fragment in system, fragment
+    assert "条件と違いの組" not in _prompt().FIELD_SYSTEM_PROMPT
+
+
+def test_prompt_keeps_resolved_facts_out_of_open_items_and_names_the_source_law(env):
+    system = _prompt().SYSTEM_PROMPT
+    assert "16. 根拠で確認できた事実は「未確認事項」に書かない" in system
+    assert "17. 根拠にある法令・基準の要件を新たに書くときは" in system
+    assert "（合成点検安全基準 第7条）" in system
+    assert system.index("15. ") < system.index("16. ") < system.index("17. ") < system.index("【出力】")
+    assert "16. 根拠で確認できた事実" not in _prompt().FIELD_SYSTEM_PROMPT
+    assert "17. 根拠にある法令・基準" not in _prompt().FIELD_SYSTEM_PROMPT
+
+
+def test_four_targets_stay_rejected_even_with_the_new_headings(env):
+    request = _request(targets=[{"heading": h, "body": "x"} for h in (H_MAIN, H_STEPS, H_OPEN, H_SCOPE)])
+    with pytest.raises(Exception):
+        sys.modules["rewrite_input"].parse_request(_event(request))
 
 
 def test_field_prompt_preserves_conditions_and_does_not_promote_observations():
@@ -1197,9 +1229,9 @@ def _card_sections(name):
 
 def _card_request(name):
     sections = _card_sections(name)
-    targets = [{"heading": h, "body": sections[h]} for h in CONTRACT["targetHeadings"] if h in sections]
+    targets = [{"heading": h, "body": sections[h]} for h in DEFAULT_HEADINGS if h in sections]
     context = [{"heading": h, "body": b} for h, b in sections.items()
-               if h not in CONTRACT["targetHeadings"] and len(b) <= 4000][:8]
+               if h not in DEFAULT_HEADINGS and len(b) <= 4000][:8]
     assert targets and sum(len(t["body"]) for t in targets) <= 4000
     request = _request(targets=targets, context=context)
     request["evidence"][0].update(answer="確認済みの記述です。", question="質問です", sources=[])
@@ -1275,3 +1307,25 @@ def test_rejected_attempt_never_reaches_the_model(env):
     before = env.bedrock_runtime.invoke_model.call_count
     assert env.lambda_handler(_event(_request(attempt=0)), None)["statusCode"] == 400
     assert env.bedrock_runtime.invoke_model.call_count == before
+
+
+def test_rule_11_keeps_existing_links_and_lines():
+    """元の本文にあるリンクの行を消さず、新しい内容は行を足して書かせる（画面の試行で関連カードの行が消えた）。"""
+    system = _prompt().SYSTEM_PROMPT
+    assert "元の本文にあるリンクと、その行の内容は、根拠が訂正していない限り消さずにそのまま残し" in system
+    assert "新たに書かない" in system
+
+
+def test_rule_18_keeps_existing_steps_unless_evidence_corrects_them():
+    """既存の手順・注意を根拠の内容だけで置き換えさせない（画面の試行で手順 5 つが 2 行に置き換わった）。"""
+    system = _prompt().SYSTEM_PROMPT
+    assert "18. 書き換え対象の節にある既存の文・手順・注意" in system
+    assert "節の本文を根拠の内容だけで置き換えない" in system
+    assert "18. 書き換え対象の節" not in _prompt().FIELD_SYSTEM_PROMPT
+
+
+def test_rule_16_writes_none_left_when_all_unconfirmed_items_are_resolved():
+    """未確認事項の最後の項目を消した時に本文が空にならず、案が却下に見えないようにする。"""
+    system = _prompt().SYSTEM_PROMPT
+    assert "本文を「（該当なし）」の1行にする" in system
+    assert "（該当なし）" not in _prompt().FIELD_SYSTEM_PROMPT
