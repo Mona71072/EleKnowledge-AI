@@ -25,10 +25,49 @@ Parameters:
     Type: CommaDelimitedList
     Description: Office egress /32 CIDRs allowed to reach the APIs (same as GenU)
     Default: "203.178.81.200/32,210.172.233.198/32,210.172.233.219/32,210.172.233.220/32,192.218.140.236/32,192.218.140.237/32,192.218.140.238/32,192.218.140.239/32,192.218.140.240/32,192.218.140.241/32"
-  PerUserRateLimit:
+  # 利用者（Authorization ヘッダー）ごとの回数の上限。どれも PerUserRateWindowSec の間の回数（既定は 1 分）。
+  # 値は 2026-12-19 に itai が決めた（共有 dev の 30 日のアクセスログで、全員の合計でも 1 分の最大は 15 回）。
+  # 名前を PerUserRateLimit から変えたのは、配備済みのスタックに残る前の値（300）を引き継がないため
+  PerUserRateWindowSec:
     Type: Number
-    Default: 300
-    Description: Requests per user (Authorization header) per 5 minutes before blocking (issue #99)
+    Default: 60
+    AllowedValues: [60, 120, 300, 600]
+    Description: 回数を数える時間の幅（秒）。WAF が受け付けるのは 60・120・300・600
+  PerUserLimitQuestion:
+    Type: Number
+    Default: 10
+    MinValue: 10
+    Description: 質問の送信（RAG API の /rag/query・/rag/query/stream への POST）
+  PerUserLimitRagOther:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    Description: RAG API のうち、質問の送信のほか（資料を開く など）
+  PerUserLimitChat:
+    Type: Number
+    Default: 40
+    MinValue: 10
+    Description: チャット API（履歴の一覧・会話の表示・評価 など）
+  PerUserLimitApp:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    Description: お知らせ・管理の集計の API
+  PerUserLimitTroubleshooting:
+    Type: Number
+    Default: 20
+    MinValue: 10
+    Description: トラブルシューティングの API
+  PerUserLimitMaterials:
+    Type: Number
+    Default: 60
+    MinValue: 10
+    Description: 資料の登録（お試し）の API。画面が 3 秒おきに状態を確かめるので、ほかより多くする
+  PerUserLimitTotal:
+    Type: Number
+    Default: 100
+    MinValue: 10
+    Description: この WebACL が付いている API 全部の合計（上の表に無い API は、この上限だけが掛かる）
   ProjectNameForAlerts:
     Type: String
     Default: EleKnowledge
@@ -48,6 +87,12 @@ Parameters:
   AppApiId:
     Type: String
     Default: 0q3vewys59
+  MaterialsApiId:
+    Type: String
+    Default: i1s5agc74i
+    Description: >-
+      資料の登録（お試し）の API の ID。回数の上限を分けるためだけに使う
+      （WAF の関連付けは、資料の登録のスタックが自分で持つ）
   CognitoUserPoolId:
     Type: String
     Default: ap-northeast-1_DN17ekXik
@@ -63,11 +108,7 @@ Parameters:
     Type: Number
     Default: 20
     MinValue: 1
-    Description: 5 分間の Block 件数アラーム閾値。初月の実測後に見直す。
-  WafWebAclMetricName:
-    Type: String
-    Default: EleKnowledgeDevRegionalWebAcl
-    Description: RegionalWebAcl の CloudWatch metric name。環境ごとに明示する。
+    Description: 5 分間に IP 制限で止めた件数のアラーム閾値。初月の実測後に見直す。
 
 Resources:
   WafLogBucket:
@@ -158,7 +199,7 @@ Resources:
       CustomResponseBodies:
         TooManyRequests:
           ContentType: APPLICATION_JSON
-          Content: '{"error": "TooManyRequests", "message": "短時間にリクエストが集中したため一時的に制限しています。数分おいて再度お試しください。"}'
+          Content: '{"error": "TooManyRequests", "message": "短時間にリクエストが集中したため一時的に制限しています。少し時間をおいて再度お試しください。"}'
       Tags:
         - Key: gyoumu012Project
           Value: !Ref CostProjectName
@@ -170,27 +211,307 @@ Resources:
           Value: !Ref ProjectName
         - Key: ManagedBy
           Value: SAM
+      # トークンなどを、WAF が外に出すデータ全部（S3 のログ・サンプルのリクエスト・429 のログに付く
+      # 「数えたキーの値」）で伏せる。ログの設定の RedactedFields は S3 のログにしか効かず、サンプルのリクエスト
+      # には効かない（AWS::WAFv2::WebACL VisibilityConfig の SampledRequestsEnabled の説明）。
+      # HASH は使わない。値の先頭 64 バイトだけを使うので、JWT では利用者を見分けられない
+      DataProtectionConfig:
+        DataProtections:
+          - Field:
+              FieldType: SINGLE_HEADER
+              FieldKeys: [authorization]
+            Action: SUBSTITUTION
+          - Field:
+              FieldType: SINGLE_HEADER
+              FieldKeys: [cookie]
+            Action: SUBSTITUTION
+          - Field:
+              FieldType: QUERY_STRING
+            Action: SUBSTITUTION
       VisibilityConfig:
         SampledRequestsEnabled: true
         CloudWatchMetricsEnabled: true
         MetricName: EleKnowledgeDevRegionalWebAcl
       Rules:
-        # 利用者（Cognito トークン = Authorization ヘッダ）単位のレート制限。IP 許可（Priority 1, Allow）より前に評価する
-        # 必要がある（Allow に一致した時点で後続ルールは評価されない）。同一 NAT の社内 IP 全体を巻き込まないため IP 単位では制限しない。
-        - Name: PerUserRateLimit
+        # 許可リストに無い接続元は、最初に止める（403）。下の回数の上限より前に置くので、許可リストに無い
+        # 接続元が同じトークンで繰り返しても 429 にはならず、P1 のアラーム（WafBlockedRequestsAlarm）に数えられる。
+        # 既定の動作（Block）と IP 許可（Allow）は、このルールが外れた時の備えとして残す
+        - Name: BlockOutsideAllowedIPs
           Priority: 0
+          Action:
+            Block: {}
+          Statement:
+            NotStatement:
+              Statement:
+                IPSetReferenceStatement:
+                  Arn: !GetAtt AllowedIPSet.Arn
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: EleKnowledgeBlockOutsideAllowedIPs
+        # 利用者（Cognito トークン = Authorization ヘッダー）ごとの回数の上限（2026-12-19 に API ごとに分けた）。
+        # - 許可リストに無い接続元を止めるルールより後、IP 許可（Allow）より前に評価する。
+        #   Allow に一致した時点で、後ろのルールは評価されない
+        # - 同じ NAT の社内 IP 全体を巻き込まないため、IP ごとには数えない。Authorization の無いリクエスト
+        #   （CORS の事前確認の OPTIONS・ログイン）は、どのルールも数えない
+        # - API は Host ヘッダーの先頭（<API の ID>.execute-api.）で見分ける。画面は execute-api の URL を直接呼ぶ（amplify.yml）
+        # - 経路は末尾で見る（WAF に見える経路はステージ名 /dev から始まる）
+        # - API ごとのルールを先に、全体の合計を最後に置く。先のルールが止めたリクエストは全体の合計に数えないので、
+        #   1 つの API で上限に掛かっても、ほかの API は使える
+        # - P2 のアラーム（PerUserRateLimitAlarm）は、ここのルールを全部足して見る。ルールを足したらアラームにも足す
+        #   （tests/unit/test_waf_rate_limits.py が確かめる）
+        # - 429 の応答に Access-Control-Allow-Origin を付けるのは、トラブルシューティングのルールだけ。ほかの API は、
+        #   API Gateway のゲートウェイ応答（DEFAULT_4XX）が同じヘッダーを付ける。WAF の側でも付けると応答に 2 つ付き、
+        #   ブラウザーが応答を画面に渡さない（画面は 429 の案内でなく「通信できなかった」を出す。2026-12-20 に共有 dev で確認）。
+        #   全体の合計のルールは、付いている 10 個の API のうち 9 個に DEFAULT_4XX があるので付けない
+        #   （トラブルシューティングの API で全体の合計に掛かった時だけ、ヘッダーが無く画面で読めない）
+        - Name: PerUserRateLimitQuestion
+          Priority: 1
           Action:
             Block:
               CustomResponse:
                 ResponseCode: 429
                 CustomResponseBodyKey: TooManyRequests
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref PerUserLimitQuestion
+              EvaluationWindowSec: !Ref PerUserRateWindowSec
+              AggregateKeyType: CUSTOM_KEYS
+              CustomKeys:
+                - Header:
+                    Name: authorization
+                    TextTransformations:
+                      - Priority: 0
+                        Type: NONE
+              ScopeDownStatement:
+                AndStatement:
+                  Statements:
+                    - ByteMatchStatement:
+                        SearchString: !Sub "${RagApiId}.execute-api."
+                        FieldToMatch:
+                          SingleHeader:
+                            Name: host
+                        PositionalConstraint: STARTS_WITH
+                        TextTransformations:
+                          - Priority: 0
+                            Type: LOWERCASE
+                    - ByteMatchStatement:
+                        SearchString: POST
+                        FieldToMatch:
+                          Method: {}
+                        PositionalConstraint: EXACTLY
+                        TextTransformations:
+                          - Priority: 0
+                            Type: NONE
+                    - RegexMatchStatement:
+                        RegexString: "/rag/query(/stream)?/?$"
+                        FieldToMatch:
+                          UriPath: {}
+                        TextTransformations:
+                          - Priority: 0
+                            Type: URL_DECODE
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: EleKnowledgePerUserRateLimitQuestion
+        - Name: PerUserRateLimitRagOther
+          Priority: 2
+          Action:
+            Block:
+              CustomResponse:
+                ResponseCode: 429
+                CustomResponseBodyKey: TooManyRequests
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref PerUserLimitRagOther
+              EvaluationWindowSec: !Ref PerUserRateWindowSec
+              AggregateKeyType: CUSTOM_KEYS
+              CustomKeys:
+                - Header:
+                    Name: authorization
+                    TextTransformations:
+                      - Priority: 0
+                        Type: NONE
+              ScopeDownStatement:
+                AndStatement:
+                  Statements:
+                    - ByteMatchStatement:
+                        SearchString: !Sub "${RagApiId}.execute-api."
+                        FieldToMatch:
+                          SingleHeader:
+                            Name: host
+                        PositionalConstraint: STARTS_WITH
+                        TextTransformations:
+                          - Priority: 0
+                            Type: LOWERCASE
+                    - NotStatement:
+                        Statement:
+                          AndStatement:
+                            Statements:
+                              - ByteMatchStatement:
+                                  SearchString: POST
+                                  FieldToMatch:
+                                    Method: {}
+                                  PositionalConstraint: EXACTLY
+                                  TextTransformations:
+                                    - Priority: 0
+                                      Type: NONE
+                              - RegexMatchStatement:
+                                  RegexString: "/rag/query(/stream)?/?$"
+                                  FieldToMatch:
+                                    UriPath: {}
+                                  TextTransformations:
+                                    - Priority: 0
+                                      Type: URL_DECODE
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: EleKnowledgePerUserRateLimitRagOther
+        - Name: PerUserRateLimitChat
+          Priority: 3
+          Action:
+            Block:
+              CustomResponse:
+                ResponseCode: 429
+                CustomResponseBodyKey: TooManyRequests
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref PerUserLimitChat
+              EvaluationWindowSec: !Ref PerUserRateWindowSec
+              AggregateKeyType: CUSTOM_KEYS
+              CustomKeys:
+                - Header:
+                    Name: authorization
+                    TextTransformations:
+                      - Priority: 0
+                        Type: NONE
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  SearchString: !Sub "${ChatApiId}.execute-api."
+                  FieldToMatch:
+                    SingleHeader:
+                      Name: host
+                  PositionalConstraint: STARTS_WITH
+                  TextTransformations:
+                    - Priority: 0
+                      Type: LOWERCASE
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: EleKnowledgePerUserRateLimitChat
+        - Name: PerUserRateLimitApp
+          Priority: 4
+          Action:
+            Block:
+              CustomResponse:
+                ResponseCode: 429
+                CustomResponseBodyKey: TooManyRequests
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref PerUserLimitApp
+              EvaluationWindowSec: !Ref PerUserRateWindowSec
+              AggregateKeyType: CUSTOM_KEYS
+              CustomKeys:
+                - Header:
+                    Name: authorization
+                    TextTransformations:
+                      - Priority: 0
+                        Type: NONE
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  SearchString: !Sub "${AppApiId}.execute-api."
+                  FieldToMatch:
+                    SingleHeader:
+                      Name: host
+                  PositionalConstraint: STARTS_WITH
+                  TextTransformations:
+                    - Priority: 0
+                      Type: LOWERCASE
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: EleKnowledgePerUserRateLimitApp
+        - Name: PerUserRateLimitTroubleshooting
+          Priority: 5
+          Action:
+            Block:
+              CustomResponse:
+                ResponseCode: 429
+                CustomResponseBodyKey: TooManyRequests
+                # トラブルシューティングの API は、ゲートウェイ応答に DEFAULT_4XX の指定が無く
+                # （UNAUTHORIZED と ACCESS_DENIED だけ）、API Gateway がこのヘッダーを付けないので、ここで付ける
                 ResponseHeaders:
                   - Name: Access-Control-Allow-Origin
                     Value: "*"
           Statement:
             RateBasedStatement:
-              Limit: !Ref PerUserRateLimit
-              EvaluationWindowSec: 300
+              Limit: !Ref PerUserLimitTroubleshooting
+              EvaluationWindowSec: !Ref PerUserRateWindowSec
+              AggregateKeyType: CUSTOM_KEYS
+              CustomKeys:
+                - Header:
+                    Name: authorization
+                    TextTransformations:
+                      - Priority: 0
+                        Type: NONE
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  SearchString: !Sub "${TroubleshootingApiId}.execute-api."
+                  FieldToMatch:
+                    SingleHeader:
+                      Name: host
+                  PositionalConstraint: STARTS_WITH
+                  TextTransformations:
+                    - Priority: 0
+                      Type: LOWERCASE
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: EleKnowledgePerUserRateLimitTroubleshooting
+        - Name: PerUserRateLimitMaterials
+          Priority: 6
+          Action:
+            Block:
+              CustomResponse:
+                ResponseCode: 429
+                CustomResponseBodyKey: TooManyRequests
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref PerUserLimitMaterials
+              EvaluationWindowSec: !Ref PerUserRateWindowSec
+              AggregateKeyType: CUSTOM_KEYS
+              CustomKeys:
+                - Header:
+                    Name: authorization
+                    TextTransformations:
+                      - Priority: 0
+                        Type: NONE
+              ScopeDownStatement:
+                ByteMatchStatement:
+                  SearchString: !Sub "${MaterialsApiId}.execute-api."
+                  FieldToMatch:
+                    SingleHeader:
+                      Name: host
+                  PositionalConstraint: STARTS_WITH
+                  TextTransformations:
+                    - Priority: 0
+                      Type: LOWERCASE
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: EleKnowledgePerUserRateLimitMaterials
+        # この WebACL が付いている API 全部の合計。メトリクス名は、分ける前の 1 本のルールのものを引き継ぐ
+        - Name: PerUserRateLimit
+          Priority: 7
+          Action:
+            Block:
+              CustomResponse:
+                ResponseCode: 429
+                CustomResponseBodyKey: TooManyRequests
+          Statement:
+            RateBasedStatement:
+              Limit: !Ref PerUserLimitTotal
+              EvaluationWindowSec: !Ref PerUserRateWindowSec
               AggregateKeyType: CUSTOM_KEYS
               CustomKeys:
                 - Header:
@@ -203,7 +524,7 @@ Resources:
             CloudWatchMetricsEnabled: true
             MetricName: EleKnowledgePerUserRateLimit
         - Name: IpV4SetRuleRegionalWaf
-          Priority: 1
+          Priority: 10
           Action:
             Allow: {}
           Statement:
@@ -283,17 +604,22 @@ Resources:
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectName}-${Environment}-waf-blocked-requests-P1
       AlarmDescription: !Sub >-
-        P1: WAF が 5 分間に ${WafBlockAlarmThreshold} 件以上を遮断しました。
+        P1: WAF が 5 分間に ${WafBlockAlarmThreshold} 件以上を、IP 制限（許可リストに無い接続元）で遮断しました。
         S3 の WAF ログと AWS/WAFV2 の BlockedRequests を確認してください。
+        利用者ごとの回数の上限（429）で止めた分は数えません（P2-waf-per-user-rate-limit が知らせます）。
       Namespace: AWS/WAFV2
       MetricName: BlockedRequests
+      # 区分の値は、CloudWatch に実際に出ているものに合わせる（2026-12-19 に共有 dev で確認）:
+      # - WebACL は WebACL の名前（Name）。メトリクス名（VisibilityConfig の MetricName）ではない
+      # - Rule はルールのメトリクス名。許可リストに無い接続元を止めるルール（BlockOutsideAllowedIPs）を見る。
+      #   Rule=ALL は 429 の分も含むので使わない
       Dimensions:
         - Name: Region
           Value: !Ref AWS::Region
         - Name: Rule
-          Value: ALL
+          Value: EleKnowledgeBlockOutsideAllowedIPs
         - Name: WebACL
-          Value: !Ref WafWebAclMetricName
+          Value: EleKnowledge-dev-RegionalWebAcl
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
@@ -340,7 +666,9 @@ Resources:
       ResourceArn: !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${CognitoUserPoolId}
       WebACLArn: !GetAtt RegionalWebAcl.Arn
 
-  # 利用者単位のレート制限が発動したら P2 で通知（監視スタックの SNS トピックを参照）
+  # 利用者ごとの回数の上限のどれかが 1 件でも止めたら、P2 で知らせる（監視スタックの SNS トピックを使う）。
+  # 上限のルールは 7 つあるので、止めた件数を足して 1 本のアラームで見る。どのルールかは、
+  # CloudWatch の AWS/WAFV2 の BlockedRequests（Rule ごと）か、S3 の WAF ログの terminatingRuleId で分かる
   PerUserRateLimitAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -352,19 +680,124 @@ Resources:
         - Key: gyoumu012Usage
           Value: !Ref CostUsage
       AlarmName: !Sub ${ProjectNameForAlerts}-${Environment}-P2-waf-per-user-rate-limit
-      AlarmDescription: WAF blocked requests from a single user token (PerUserRateLimit). Check who and why; raise the limit if legitimate.
-      Namespace: AWS/WAFV2
-      MetricName: BlockedRequests
-      Dimensions:
-        - Name: WebACL
-          Value: EleKnowledgeDevRegionalWebAcl
-        - Name: Rule
-          Value: EleKnowledgePerUserRateLimit
-        - Name: Region
-          Value: !Ref AWS::Region
-      Statistic: Sum
-      Period: 300
-      EvaluationPeriods: 1
+      AlarmDescription: >-
+        WAF が、利用者ごとの回数の上限（質問の送信・API ごと・全体の合計のどれか）で 429 を返しました。
+        どのルールか（AWS/WAFV2 の BlockedRequests の Rule）と、誰の何の操作かを確かめ、
+        通常の使い方で掛かっているなら上限を上げてください。
+      Metrics:
+        - Id: blocked
+          Label: 利用者ごとの回数の上限で止めた件数
+          ReturnData: true
+          Expression: "FILL(question, 0) + FILL(ragOther, 0) + FILL(chat, 0) + FILL(app, 0) + FILL(troubleshooting, 0) + FILL(materials, 0) + FILL(total, 0)"
+        - Id: question
+          ReturnData: false
+          MetricStat:
+            Period: 300
+            Stat: Sum
+            Metric:
+              Namespace: AWS/WAFV2
+              MetricName: BlockedRequests
+              Dimensions:
+                - Name: WebACL
+                  Value: EleKnowledge-dev-RegionalWebAcl
+                - Name: Rule
+                  Value: EleKnowledgePerUserRateLimitQuestion
+                - Name: Region
+                  Value: !Ref AWS::Region
+        - Id: ragOther
+          ReturnData: false
+          MetricStat:
+            Period: 300
+            Stat: Sum
+            Metric:
+              Namespace: AWS/WAFV2
+              MetricName: BlockedRequests
+              Dimensions:
+                - Name: WebACL
+                  Value: EleKnowledge-dev-RegionalWebAcl
+                - Name: Rule
+                  Value: EleKnowledgePerUserRateLimitRagOther
+                - Name: Region
+                  Value: !Ref AWS::Region
+        - Id: chat
+          ReturnData: false
+          MetricStat:
+            Period: 300
+            Stat: Sum
+            Metric:
+              Namespace: AWS/WAFV2
+              MetricName: BlockedRequests
+              Dimensions:
+                - Name: WebACL
+                  Value: EleKnowledge-dev-RegionalWebAcl
+                - Name: Rule
+                  Value: EleKnowledgePerUserRateLimitChat
+                - Name: Region
+                  Value: !Ref AWS::Region
+        - Id: app
+          ReturnData: false
+          MetricStat:
+            Period: 300
+            Stat: Sum
+            Metric:
+              Namespace: AWS/WAFV2
+              MetricName: BlockedRequests
+              Dimensions:
+                - Name: WebACL
+                  Value: EleKnowledge-dev-RegionalWebAcl
+                - Name: Rule
+                  Value: EleKnowledgePerUserRateLimitApp
+                - Name: Region
+                  Value: !Ref AWS::Region
+        - Id: troubleshooting
+          ReturnData: false
+          MetricStat:
+            Period: 300
+            Stat: Sum
+            Metric:
+              Namespace: AWS/WAFV2
+              MetricName: BlockedRequests
+              Dimensions:
+                - Name: WebACL
+                  Value: EleKnowledge-dev-RegionalWebAcl
+                - Name: Rule
+                  Value: EleKnowledgePerUserRateLimitTroubleshooting
+                - Name: Region
+                  Value: !Ref AWS::Region
+        - Id: materials
+          ReturnData: false
+          MetricStat:
+            Period: 300
+            Stat: Sum
+            Metric:
+              Namespace: AWS/WAFV2
+              MetricName: BlockedRequests
+              Dimensions:
+                - Name: WebACL
+                  Value: EleKnowledge-dev-RegionalWebAcl
+                - Name: Rule
+                  Value: EleKnowledgePerUserRateLimitMaterials
+                - Name: Region
+                  Value: !Ref AWS::Region
+        - Id: total
+          ReturnData: false
+          MetricStat:
+            Period: 300
+            Stat: Sum
+            Metric:
+              Namespace: AWS/WAFV2
+              MetricName: BlockedRequests
+              Dimensions:
+                - Name: WebACL
+                  Value: EleKnowledge-dev-RegionalWebAcl
+                - Name: Rule
+                  Value: EleKnowledgePerUserRateLimit
+                - Name: Region
+                  Value: !Ref AWS::Region
+      # 直近 2 区間のどちらかで 1 件以上。値は少し遅れて届き、FILL は届く前の最新の区間を 0 にするので、
+      # 最新の 1 区間だけを見ると、区間の終わり近くに止めた分を見逃す（CloudWatch「Using math expressions」の FILL の注意）
+      EvaluationPeriods: 2
+      DatapointsToAlarm: 1
       Threshold: 1
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching

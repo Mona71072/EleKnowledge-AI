@@ -90,6 +90,19 @@ interface ErrorDisplay {
 | RAG処理API | 20 req/sec | 5 req/sec | RAGクエリ |
 | チャット管理API | 50 req/sec | 10 req/sec | 履歴取得 |
 
-**WAF レート制限**（正: `infrastructure/sam/security-waf-template.yaml` の `PerUserRateLimit`）:
-- **利用者（Authorization ヘッダ）:** 既定 **300 req / 5 min**（超過時 **429**）。同一 NAT の社内 IP 全体を巻き込まないため **IP 単位のレート制限は設けない**（許可 IP リストで 403 のみ）
-- 2026-09-23: 上記テンプレートと突合。実環境でパラメータを上書きしている場合はデプロイ記録を正とする
+**WAF レート制限**（正: `infrastructure/sam/security-waf-template.yaml` の `PerUserLimit*` と `PerUserRateWindowSec`）:
+- **利用者（Authorization ヘッダ）ごと・1 分あたりの既定の上限**（超過時 **429**）。同一 NAT の社内 IP 全体を巻き込まないため **IP 単位のレート制限は設けない**（許可 IP リストで 403 のみ）
+
+  | 対象 | 上限（1 分） | パラメータ |
+  |------|-------------|-----------|
+  | 質問の送信（RAG API の `POST /rag/query`・`POST /rag/query/stream`） | 10 回 | `PerUserLimitQuestion` |
+  | RAG API のほかの経路 | 20 回 | `PerUserLimitRagOther` |
+  | チャット API | 40 回 | `PerUserLimitChat` |
+  | お知らせ・管理の集計の API | 20 回 | `PerUserLimitApp` |
+  | トラブルシューティングの API | 20 回 | `PerUserLimitTroubleshooting` |
+  | 資料の登録（お試し）の API | 60 回 | `PerUserLimitMaterials` |
+  | WebACL が付いている API 全部の合計 | 100 回 | `PerUserLimitTotal` |
+
+- 対象ごとの上限と合計の上限は別々に数え、どちらかを超えると 429 になる。対象ごとの上限で止めたリクエストは、合計には数えない（合計のルールは最後に評価する）。`Authorization` ヘッダーの無いリクエスト（CORS の事前確認・ログイン）は、どの上限にも数えない
+- 上の表に無い API（WebACL は付いているが対象ごとのルールが無いもの）には、合計の上限だけが効く
+- 2026-12-19: 上記テンプレートと突合（既定値と、単体テスト `tests/unit/test_waf_rate_limits.py`）。実環境でパラメータを上書きしている場合はデプロイ記録を正とする
