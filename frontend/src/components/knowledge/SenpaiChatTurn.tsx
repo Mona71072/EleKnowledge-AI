@@ -49,14 +49,14 @@ export const SenpaiChatTurn = memo(function SenpaiChatTurn({ turn, running, conv
   return (
     <article className="space-y-6" aria-label={`相談 ${turn.id}`}>
       <div className="flex flex-col items-end gap-1">
-        <div className="max-w-[85%] rounded-3xl bg-gray-100 px-4 py-2.5 text-[15px] leading-7 text-gray-900">
+        <div className="max-w-[85%] rounded-3xl bg-gray-100 px-4 py-2.5 text-[0.9375rem] leading-7 text-gray-900">
           <p className="whitespace-pre-wrap break-words">{turn.supplement ?? turn.query}</p>
         </div>
         {turn.supplement && <p className="text-xs text-gray-500">元の質問に補足して検索</p>}
-        {turn.modelType && <p className="rounded-full bg-gray-50 px-2 py-0.5 text-[11px] text-gray-500">機種: {turn.modelType}</p>}
+        {turn.modelType && <p className="rounded-full bg-gray-50 px-2 py-0.5 text-[0.6875rem] text-gray-500">機種: {turn.modelType}</p>}
       </div>
       <div className="flex gap-3">
-        <span aria-hidden="true" className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-900 text-[11px] font-medium text-white">工</span>
+        <span aria-hidden="true" className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-900 text-[0.6875rem] font-medium text-white">工</span>
         <div className="min-w-0 flex-1">
           <h3 className="mb-1.5 text-xs font-medium text-gray-500">工技先輩</h3>
           {turn.research ? (

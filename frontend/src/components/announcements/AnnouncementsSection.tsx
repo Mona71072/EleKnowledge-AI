@@ -165,7 +165,7 @@ export function AnnouncementsSection({
                   {announcementDate(a.publishAt)}
                 </span>
                 {isNew(a) && (
-                  <span className="flex-shrink-0 rounded bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5">
+                  <span className="flex-shrink-0 rounded bg-red-500 text-white text-[0.625rem] font-bold px-1.5 py-0.5">
                     NEW
                   </span>
                 )}

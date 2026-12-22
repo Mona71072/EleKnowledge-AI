@@ -323,7 +323,7 @@ export default function AdminAnnouncementsPage() {
 
       {/* いま表示中 */}
       <section className="mb-6">
-        <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide mb-2">
+        <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide mb-2">
           いま表示中 <span className="ml-2 text-xs font-normal text-gray-500">公開中かつ未終了。戻し忘れをここで見る</span>
         </h3>
         <div className="rounded-lg border border-gray-200 bg-white divide-y divide-gray-100">
@@ -338,7 +338,7 @@ export default function AdminAnnouncementsPage() {
               const sev = announcementSeverityMeta(a.severity);
               return (
                 <div key={a.announcementId} className="grid grid-cols-1 md:grid-cols-[auto_1fr_auto_auto] gap-x-3 gap-y-1 items-center px-4 py-2 text-sm">
-                  <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${sev.className}`}>
+                  <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.6875rem] font-semibold ${sev.className}`}>
                     <span aria-hidden>{sev.icon}</span>
                     {sev.label}
                   </span>
@@ -346,7 +346,7 @@ export default function AdminAnnouncementsPage() {
                     {a.pinned && '📌 '}
                     {a.title} <span className="text-xs text-gray-500">· {absoluteTime(a.publishAt)} から</span>
                   </span>
-                  <span className={`text-[11px] rounded border px-1.5 whitespace-nowrap ${a.showInChat ? 'border-gray-700 text-gray-800 font-semibold' : 'border-gray-300 text-gray-600'}`}>
+                  <span className={`text-[0.6875rem] rounded border px-1.5 whitespace-nowrap ${a.showInChat ? 'border-gray-700 text-gray-800 font-semibold' : 'border-gray-300 text-gray-600'}`}>
                     {a.showInChat ? 'ホーム + チャット' : 'ホーム'}
                   </span>
                   <span className="flex gap-2">
@@ -377,7 +377,7 @@ export default function AdminAnnouncementsPage() {
 
       {/* テンプレート */}
       <section className="mb-6">
-        <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide mb-2">
+        <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide mb-2">
           テンプレート <span className="ml-2 text-xs font-normal text-gray-500">種別・重要度・固定・表示先のプリセット付き。{'{{ }}'} の穴だけ埋める</span>
         </h3>
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -387,12 +387,12 @@ export default function AdminAnnouncementsPage() {
               <div key={t.key} className="rounded-lg border border-gray-200 bg-white p-3.5 flex flex-col gap-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-sm">{t.name}</span>
-                  <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${sev.className}`}>
+                  <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.6875rem] font-semibold ${sev.className}`}>
                     <span aria-hidden>{sev.icon}</span>
                     {sev.label}
                   </span>
                 </div>
-                <div className="text-[11.5px] text-gray-500">
+                <div className="text-[0.71875rem] text-gray-500">
                   {announcementTypeMeta(t.type).label} · {t.pinned ? '固定' : '固定なし'} · {t.showInChat ? 'ホーム + チャット' : 'ホーム'}
                 </div>
                 <div className="text-xs text-gray-600">開く契機: {t.when}</div>
@@ -450,7 +450,7 @@ export default function AdminAnnouncementsPage() {
                       {type.icon} {type.label}
                     </td>
                     <td className="px-4 py-2.5 whitespace-nowrap">
-                      <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold ${sev.className}`}>
+                      <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.6875rem] font-semibold ${sev.className}`}>
                         <span aria-hidden>{sev.icon}</span>
                         {sev.label}
                       </span>

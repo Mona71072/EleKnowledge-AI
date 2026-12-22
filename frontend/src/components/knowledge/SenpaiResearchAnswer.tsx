@@ -34,7 +34,7 @@ const groupLabel = 'mt-3 text-xs font-medium text-gray-500 first:mt-0';
 type Resend = (options: { query: string; modelType?: string; supplement?: string; supplementOf?: string }) => void;
 
 function RefPill({ refId }: { refId: string }) {
-  return <span className={`inline-block shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium leading-4 ${REF_TONES[refId[0]].split(' hover:')[0]}`}>{`${REF_PREFIX[refId[0]]}${refId.slice(1)}`}</span>;
+  return <span className={`inline-block shrink-0 rounded px-1.5 py-0.5 text-[0.6875rem] font-medium leading-4 ${REF_TONES[refId[0]].split(' hover:')[0]}`}>{`${REF_PREFIX[refId[0]]}${refId.slice(1)}`}</span>;
 }
 
 /** 出典・ノウハウ1件の行: 番号の札 + 題名（題名そのものがリンク）+ 控えめな補足。 */
@@ -85,7 +85,7 @@ function KnowhowUsed({ result, prefix, selectedModel }: { result: SenpaiResearch
           const notice = modelFitNotice(card, selectedModel);
           return (
             <SourceRow key={card.ref} id={researchRefAnchor(prefix, card.ref)} refId={card.ref} title={card.title}>
-              {card.status === 'draft' && <span className="ml-2 rounded bg-gray-100 px-1 text-[10px] text-gray-600">未承認</span>}
+              {card.status === 'draft' && <span className="ml-2 rounded bg-gray-100 px-1 text-[0.625rem] text-gray-600">未承認</span>}
               {notice && <span role="note" className="block text-xs text-gray-500">{notice}</span>}
             </SourceRow>
           );
@@ -185,7 +185,7 @@ function AnswerText({ result, prefix }: { result: SenpaiResearchResult; prefix: 
 function ClarifyBlock({ result, prefix, query, onResend }: { result: SenpaiResearchResult; prefix: string; query?: string; onResend?: Resend }) {
   const hasQuestions = result.clarifyQuestions.length > 0;
   return (
-    <div className="text-[15px] leading-7 text-gray-900">
+    <div className="text-[0.9375rem] leading-7 text-gray-900">
       <p className="font-medium">条件の確認が必要です</p>
       {hasQuestions
         ? <ul className="mt-1 list-disc space-y-0.5 pl-5 marker:text-gray-400">{result.clarifyQuestions.map((question, index) => <li key={`${index}-${question}`}>{question}</li>)}</ul>
@@ -225,7 +225,7 @@ function ResultBody({ result, prefix, selectedModel, query, senpaiTurnId, canOpe
       {result.kind === 'clarify' && <ClarifyBlock result={result} prefix={prefix} query={query} onResend={onResend} />}
       {result.kind === 'not_found' && (
         <div className="space-y-2">
-          <p className="text-[15px] leading-7 text-gray-900">該当する情報を確認できませんでした。質問の言い換えや、機種の指定を試してください。</p>
+          <p className="text-[0.9375rem] leading-7 text-gray-900">該当する情報を確認できませんでした。質問の言い換えや、機種の指定を試してください。</p>
           {canOpenGap && senpaiTurnId && <a href="/admin/knowledge/research" onClick={() => storeKnowledgeGapRequest({ senpaiTurnId })} className="inline-flex min-h-8 items-center text-xs text-gray-600 underline underline-offset-2 hover:text-gray-900">不足を確認する</a>}
         </div>
       )}

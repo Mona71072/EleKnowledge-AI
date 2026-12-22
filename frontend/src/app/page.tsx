@@ -167,7 +167,7 @@ export default function HomePage() {
             </div>
             <div className="min-w-0">
               <div className="text-lg font-bold text-gray-900 leading-tight truncate">EleKnowledge</div>
-              <div className="hidden sm:block text-[11px] text-gray-500 leading-tight">昇降機ナレッジ検索</div>
+              <div className="hidden sm:block text-[0.6875rem] text-gray-500 leading-tight">昇降機ナレッジ検索</div>
             </div>
           </div>
 

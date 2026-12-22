@@ -280,7 +280,7 @@ export function KnowledgeSourceReviewPanel({ metadata, records, revision, onReco
             <div>
               <label htmlFor="review-note" className="mb-1 block text-xs font-medium text-gray-700">確認メモ</label>
               <textarea id="review-note" value={note} onChange={(event) => setNote(event.target.value)} rows={3} maxLength={500} className="w-full rounded-lg border border-gray-300 px-3 py-2" placeholder="確認した事実や条件の違いを簡潔に記録" />
-              <p className="mt-1 text-right text-[11px] text-gray-500">{note.length}/500</p>
+              <p className="mt-1 text-right text-[0.6875rem] text-gray-500">{note.length}/500</p>
             </div>
             {isReading && <p role="status" className="text-sm text-blue-800">選んだファイルを確認しています…</p>}
             {successRevision !== null && <p role="status" className="text-sm text-green-800">照合記録を作業版 {successRevision} に記録しました。</p>}
@@ -307,7 +307,7 @@ export function KnowledgeSourceReviewPanel({ metadata, records, revision, onReco
               ))}
             </ol>
           )}
-          <p className="mt-2 text-[11px] text-gray-500">現在の作業版: {revision} · 照合の記録はカード内容の更新・承認を自動では行いません。</p>
+          <p className="mt-2 text-[0.6875rem] text-gray-500">現在の作業版: {revision} · 照合の記録はカード内容の更新・承認を自動では行いません。</p>
         </div>
       </div>
     </section>

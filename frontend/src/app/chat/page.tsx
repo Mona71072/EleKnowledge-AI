@@ -591,7 +591,7 @@ export default function ChatPage() {
     // textareaの高さをリセット
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = '42px';
+      textareaRef.current.style.height = '2.625rem';
     }
     setLoading(true);
     setError('');
@@ -878,7 +878,7 @@ export default function ChatPage() {
           <div
             ref={messagesContainerRef}
             className="flex-1 overflow-y-auto p-2.5 sm:p-4 lg:p-5 min-h-0 max-h-full scroll-smooth"
-            style={{ maxHeight: 'calc(100vh - 150px)' }}
+            style={{ maxHeight: 'calc(100vh - 9.375rem)' }}
           >
             {messages.length === 0 ? (
               <ChatEmptyState

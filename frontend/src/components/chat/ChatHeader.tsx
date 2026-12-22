@@ -54,7 +54,7 @@ export function ChatHeader({ answerFirst, isLawMode, onToggleSidebar, onOpenWish
             </div>
             <div>
               <h1 className={answerFirst ? 'text-lg sm:text-xl font-bold text-ds-text leading-tight' : 'text-lg sm:text-xl font-bold text-gray-900 leading-tight'}>EleKnowledge</h1>
-              <span className={answerFirst ? 'hidden sm:inline-block text-xs text-ds-sub mt-0 leading-tight' : 'hidden sm:inline-block text-[10px] text-gray-500 mt-0 leading-tight'}>
+              <span className={answerFirst ? 'hidden sm:inline-block text-xs text-ds-sub mt-0 leading-tight' : 'hidden sm:inline-block text-[0.625rem] text-gray-500 mt-0 leading-tight'}>
                 {isLawMode ? '法令チャット' : 'RAGチャット'}
               </span>
             </div>

@@ -72,7 +72,7 @@ function EditorDetails({ match, markdown, anchorPrefix, extraScope }: {
           </li>)}
         </ul>
       )}
-      <p className="mt-2 break-all font-mono text-[10px] text-gray-500">本文の識別値: {match.sha256}</p>
+      <p className="mt-2 break-all font-mono text-[0.625rem] text-gray-500">本文の識別値: {match.sha256}</p>
     </details>
   );
 }

@@ -130,7 +130,7 @@ function Box({
       </div>
       <div className={`${hero ? 'text-3xl' : 'text-2xl'} font-semibold tabular-nums leading-tight`}>{total}</div>
       {children}
-      <div className="mt-2 text-[13px]">
+      <div className="mt-2 text-[0.8125rem]">
         {rows.map(([k, v]) => (
           <div key={k} className="flex justify-between gap-2 border-t border-gray-100 py-0.5">
             <span className="text-gray-600 truncate" title={k}>
@@ -140,7 +140,7 @@ function Box({
           </div>
         ))}
       </div>
-      {footnote && <div className="mt-2 text-[11.5px] text-gray-500">{footnote}</div>}
+      {footnote && <div className="mt-2 text-[0.71875rem] text-gray-500">{footnote}</div>}
     </div>
   );
 }
@@ -156,7 +156,7 @@ function Boxes({ data }: { data: CostResponse }) {
   const pct = c.budgetPct ?? 0;
   return (
     <section>
-      <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide mb-2">
+      <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide mb-2">
         今月 <span className="ml-2 text-xs font-normal text-gray-500">4 つの箱を混ぜない</span>
       </h3>
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
@@ -176,9 +176,9 @@ function Boxes({ data }: { data: CostResponse }) {
         >
           <div className="mt-2.5 h-2 rounded bg-blue-100 relative">
             <div className="h-full rounded bg-blue-600" style={{ width: `${Math.min(100, pct)}%` }} />
-            <span aria-hidden className="absolute -top-[3px] left-1/2 w-px h-3.5 bg-gray-400" />
+            <span aria-hidden className="absolute -top-[0.1875rem] left-1/2 w-px h-3.5 bg-gray-400" />
           </div>
-          <div className="flex justify-between text-[10px] text-gray-500 mt-1">
+          <div className="flex justify-between text-[0.625rem] text-gray-500 mt-1">
             <span>0</span>
             <span>50 %</span>
             <span>予算 {formatUsd(c.budgetUsd, 0)}</span>
@@ -256,12 +256,12 @@ function Checks({ data }: { data: CostResponse }) {
   ];
   return (
     <section>
-      <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide mb-2">
+      <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide mb-2">
         前提チェック <span className="ml-2 text-xs font-normal text-gray-500">実額を「EleKnowledge 分」と言い切れる条件を毎日自動で確かめる</span>
       </h3>
       <div className="rounded-lg border border-gray-200 bg-white divide-y divide-gray-100">
         {rows.map((r) => (
-          <div key={r.name} className="grid grid-cols-1 md:grid-cols-[auto_200px_1fr] gap-x-3 gap-y-1 items-baseline px-4 py-2 text-[13px]">
+          <div key={r.name} className="grid grid-cols-1 md:grid-cols-[auto_12.5rem_1fr] gap-x-3 gap-y-1 items-baseline px-4 py-2 text-[0.8125rem]">
             <StatusPill status={r.status} />
             <span className="font-semibold">{r.name}</span>
             <span className="text-gray-700">{r.detail}</span>
@@ -277,7 +277,7 @@ function Daily({ data }: { data: CostResponse }) {
   const queries = data.queriesDaily.map((d) => ({ date: d.date, value: d.queries }));
   return (
     <section>
-      <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide mb-2">
+      <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide mb-2">
         日次推移 <span className="ml-2 text-xs font-normal text-gray-500">日付基準が違うものは別チャートに分ける</span>
       </h3>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
@@ -305,9 +305,9 @@ function PerQuery({ data }: { data: CostResponse }) {
   const fmt4 = (v: number | null) => (v === null ? '—' : v.toFixed(3));
   return (
     <section>
-      <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide mb-2">1 質問あたり</h3>
+      <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide mb-2">1 質問あたり</h3>
       <div className="rounded-lg border border-gray-200 bg-white p-4">
-        <table className="w-full text-[13px]">
+        <table className="w-full text-[0.8125rem]">
           <thead className="text-xs text-gray-500">
             <tr>
               <th className="text-left font-medium py-1">基準</th>
@@ -339,7 +339,7 @@ function PerQuery({ data }: { data: CostResponse }) {
             </tr>
           </tbody>
         </table>
-        <p className="mt-2 text-[11.5px] text-gray-500">生成（Bedrock 呼び出し）は「候補あり」の回答でだけ走る。聞き返し・not_found はトークンを使わない</p>
+        <p className="mt-2 text-[0.71875rem] text-gray-500">生成（Bedrock 呼び出し）は「候補あり」の回答でだけ走る。聞き返し・not_found はトークンを使わない</p>
       </div>
     </section>
   );
@@ -348,9 +348,9 @@ function PerQuery({ data }: { data: CostResponse }) {
 function Projection({ data }: { data: CostResponse }) {
   return (
     <section>
-      <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide mb-2">見込み（いまの単価で）</h3>
+      <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide mb-2">見込み（いまの単価で）</h3>
       <div className="rounded-lg border border-gray-200 bg-white p-4">
-        <table className="w-full text-[13px]">
+        <table className="w-full text-[0.8125rem]">
           <thead className="text-xs text-gray-500">
             <tr>
               <th className="text-right font-medium py-1">質問/日</th>
@@ -372,7 +372,7 @@ function Projection({ data }: { data: CostResponse }) {
             ))}
           </tbody>
         </table>
-        <p className="mt-2 text-[11.5px] text-gray-500">利用が伸びて効くのは Bedrock だけ。CloudWatch Logs は月 2 USD 程度</p>
+        <p className="mt-2 text-[0.71875rem] text-gray-500">利用が伸びて効くのは Bedrock だけ。CloudWatch Logs は月 2 USD 程度</p>
       </div>
     </section>
   );
@@ -382,8 +382,8 @@ function Budget({ data }: { data: CostResponse }) {
   const c = data.confirmed;
   return (
     <section>
-      <h3 className="text-[13px] font-semibold text-gray-900 tracking-wide mb-2">予算アラート</h3>
-      <div className="rounded-lg border border-gray-200 bg-white p-4 text-[13px]">
+      <h3 className="text-[0.8125rem] font-semibold text-gray-900 tracking-wide mb-2">予算アラート</h3>
+      <div className="rounded-lg border border-gray-200 bg-white p-4 text-[0.8125rem]">
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
           <dt className="text-gray-500">予算</dt>
           <dd>

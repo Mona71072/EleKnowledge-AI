@@ -71,7 +71,7 @@ export function SenpaiComposer({ question, onQuestionChange, modelType, onModelC
             rows={rowsFor(question)}
             maxLength={maxLength}
             placeholder={placeholder}
-            className="block max-h-40 w-full resize-none bg-transparent text-[15px] leading-7 text-gray-900 placeholder:text-gray-500 focus:outline-none disabled:opacity-60"
+            className="block max-h-40 w-full resize-none bg-transparent text-[0.9375rem] leading-7 text-gray-900 placeholder:text-gray-500 focus:outline-none disabled:opacity-60"
           />
           <div className="mt-1 flex items-center justify-between gap-2">
             <label className="relative inline-flex min-h-10 items-center rounded-full px-3 text-xs text-gray-600 focus-within:ring-2 focus-within:ring-violet-500 hover:bg-gray-100">
@@ -97,7 +97,7 @@ export function SenpaiComposer({ question, onQuestionChange, modelType, onModelC
         {warning && <p role="note" className="mt-2 text-center text-xs text-amber-700">{warning}</p>}
         {hint && <p role="status" aria-live="polite" className="mt-1 text-center text-xs text-gray-500">{hint}</p>}
         {sendError && <p role="alert" className="mt-2 text-center text-sm text-red-700">{sendError}</p>}
-        <p className="mt-2 text-center text-[11px] leading-4 text-gray-500">{disclaimer}</p>
+        <p className="mt-2 text-center text-[0.6875rem] leading-4 text-gray-500">{disclaimer}</p>
       </form>
     </footer>
   );

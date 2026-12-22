@@ -109,7 +109,7 @@ export function ProductWishModal({
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
-          <span className={answerFirst ? 'text-xs text-ds-sub' : 'text-[11px] text-gray-500'}>
+          <span className={answerFirst ? 'text-xs text-ds-sub' : 'text-[0.6875rem] text-gray-500'}>
             {text.length}/{PRODUCT_WISH_TEXT_MAX}
           </span>
           <div className="flex items-center gap-2">

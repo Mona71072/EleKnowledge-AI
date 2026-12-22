@@ -158,7 +158,7 @@ test('history detail restores the saved answer into the controller and renders i
   const restored = chat.getSnapshot().turns[0];
   const page = render(restored.research, { selectedModel: restored.modelType });
   assert.doesNotMatch(page, /調べた手順/);
-  assert.match(page, /text-\[15px\]/);
+  assert.match(page, /text-\[0.9375rem\]/);
   assert.match(page, /生成した説明は検証を通過していない/);
   assert.doesNotMatch(page, /ref-K2/);
   assert.doesNotMatch(page, /ref-T9/);

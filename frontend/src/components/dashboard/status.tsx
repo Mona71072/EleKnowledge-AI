@@ -25,7 +25,7 @@ export function SeverityBadge({ severity }: { severity: 'P1' | 'P2' | 'info' | '
         ? 'text-amber-800 bg-amber-50 border-amber-300'
         : 'text-blue-800 bg-blue-50 border-blue-200';
   const label = severity === 'info' ? '情報' : severity === 'warning' ? '注意' : severity === 'critical' ? '重要' : severity;
-  return <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[11px] font-semibold ${cls}`}>{label}</span>;
+  return <span className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[0.6875rem] font-semibold ${cls}`}>{label}</span>;
 }
 
 /** コスト画面の 4 分類バッジ（出所で機械的に決まる。設計 §5.2） */
@@ -42,7 +42,7 @@ const COST_BADGE: Record<CostBadgeKind, { label: string; className: string; pref
 export function CostBadge({ kind, className = '' }: { kind: CostBadgeKind; className?: string }) {
   const meta = COST_BADGE[kind];
   return (
-    <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-semibold tracking-wide whitespace-nowrap ${meta.className} ${className}`}>
+    <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[0.65625rem] font-semibold tracking-wide whitespace-nowrap ${meta.className} ${className}`}>
       {meta.prefix ? <span aria-hidden>{meta.prefix}</span> : null}
       {meta.label}
     </span>

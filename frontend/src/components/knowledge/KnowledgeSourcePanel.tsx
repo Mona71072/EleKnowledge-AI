@@ -93,7 +93,7 @@ export function KnowledgeSourcePanel({ metadata, kbStatus }: Props) {
                       <li key={`${String(source.source_id)}-${index}`} className="rounded-lg border border-gray-200 px-3 py-2">
                         <p className="font-medium text-gray-900">{displayValue(source.title || source.source_id)}</p>
                         <p className="mt-1 text-xs text-gray-600">{displayValue(source.source_type)} · {displayValue(source.accessed_at)}</p>
-                        {Boolean(source.source_id && source.title) && <p className="mt-1 break-all font-mono text-[11px] text-gray-500">{String(source.source_id)}</p>}
+                        {Boolean(source.source_id && source.title) && <p className="mt-1 break-all font-mono text-[0.6875rem] text-gray-500">{String(source.source_id)}</p>}
                         {source.supports !== undefined && <p className="mt-2 whitespace-pre-wrap text-xs leading-5 text-gray-700">根拠: {displayValue(source.supports)}</p>}
                       </li>
                     ))}

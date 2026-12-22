@@ -112,10 +112,10 @@ export function ChatSidebar({
                   >
                     <div className="flex justify-between items-start">
                       <div className="flex-1 truncate min-w-0">
-                        <p className={answerFirst ? 'font-medium text-[13px] text-ds-text truncate leading-tight' : 'font-medium text-[13px] text-gray-900 truncate leading-tight'}>
+                        <p className={answerFirst ? 'font-medium text-[0.8125rem] text-ds-text truncate leading-tight' : 'font-medium text-[0.8125rem] text-gray-900 truncate leading-tight'}>
                           {session.title}
                         </p>
-                        <p className={answerFirst ? 'text-xs text-ds-sub mt-0 flex items-center gap-1.5' : 'text-[11px] text-gray-500 mt-0 flex items-center gap-1.5'}>
+                        <p className={answerFirst ? 'text-xs text-ds-sub mt-0 flex items-center gap-1.5' : 'text-[0.6875rem] text-gray-500 mt-0 flex items-center gap-1.5'}>
                           <span>{session.messageCount}件</span>
                           <span className={answerFirst ? 'text-ds-sub' : 'text-gray-400'}>・</span>
                           <span className={answerFirst ? 'text-ds-sub' : 'text-gray-500'}>残り {session.daysUntilDeletion} 日</span>

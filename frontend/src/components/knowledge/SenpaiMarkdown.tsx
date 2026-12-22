@@ -73,7 +73,7 @@ export type SenpaiLinkTarget = { names: ReadonlyArray<string | undefined | null>
 const CARD_HEADINGS: Partial<Components> = {
   h1: ({ children }) => <h5 className="mt-5 border-b border-gray-200 pb-1 text-sm font-bold text-gray-900 first:mt-0">{children}</h5>,
   h2: ({ children }) => <h5 className="mt-5 border-b border-gray-200 pb-1 text-sm font-bold text-gray-900 first:mt-0">{children}</h5>,
-  h3: ({ children }) => <h6 className="mt-3 text-[13px] font-semibold text-gray-700 first:mt-0">{children}</h6>,
+  h3: ({ children }) => <h6 className="mt-3 text-[0.8125rem] font-semibold text-gray-700 first:mt-0">{children}</h6>,
 };
 
 function makeComponents(refTitles: Readonly<Record<string, string>>, knownRefs: ReadonlySet<string>, anchorPrefix: string,
@@ -92,7 +92,7 @@ function makeComponents(refTitles: Readonly<Record<string, string>>, knownRefs: 
       // 取得結果にある出典で、この回答（相談）のアンカーだけをリンクにする。本文中に書かれた偽の番号は文字のまま出す。
       if (!knownRefs.has(refId) || href !== `#${researchRefAnchor(anchorPrefix, refId)}`) return <span>{children}</span>;
       return (
-        <a href={href} title={refTitles[refId]} onClick={() => openAncestorDetails(document.getElementById(href.slice(1)))} className={`relative -top-1 mx-px inline-block rounded px-0.5 align-baseline text-[10px] font-normal leading-none no-underline before:absolute before:-inset-x-1.5 before:-inset-y-3 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${PILL_TEXT[match[1]]}`}>{`${REF_PREFIX[match[1]]}${match[2]}`}</a>
+        <a href={href} title={refTitles[refId]} onClick={() => openAncestorDetails(document.getElementById(href.slice(1)))} className={`relative -top-1 mx-px inline-block rounded px-0.5 align-baseline text-[0.625rem] font-normal leading-none no-underline before:absolute before:-inset-x-1.5 before:-inset-y-3 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${PILL_TEXT[match[1]]}`}>{`${REF_PREFIX[match[1]]}${match[2]}`}</a>
       );
     },
     img: ({ alt }) => <span>{alt ? `（画像: ${alt}）` : ''}</span>,
@@ -108,7 +108,7 @@ function makeComponents(refTitles: Readonly<Record<string, string>>, knownRefs: 
     li: ({ children }) => <li>{keepRefRunsTogether(children)}</li>,
     blockquote: ({ children }) => <blockquote className="mt-2 border-l-2 border-gray-300 pl-3 text-gray-600">{children}</blockquote>,
     pre: ({ children }) => <pre className="mt-2 overflow-x-auto rounded-lg bg-gray-100 p-3 text-xs">{children}</pre>,
-    code: ({ children }) => <code className="rounded bg-gray-100 px-1 font-mono text-[13px]">{children}</code>,
+    code: ({ children }) => <code className="rounded bg-gray-100 px-1 font-mono text-[0.8125rem]">{children}</code>,
     table: ({ children }) => <div className="mt-2 overflow-x-auto"><table className="min-w-full border-collapse text-xs">{children}</table></div>,
     th: ({ children }) => <th className="border border-gray-200 bg-gray-50 px-2 py-1 text-left font-medium">{children}</th>,
     td: ({ children }) => <td className="border border-gray-200 px-2 py-1 align-top">{keepRefRunsTogether(children)}</td>,
@@ -129,7 +129,7 @@ export function SenpaiMarkdown({ markdown, knownRefs, anchorPrefix, refTitles = 
   className?: string;
 }) {
   return (
-    <div className={`min-w-0 break-words [overflow-wrap:anywhere] ${variant === 'plain' ? 'text-sm leading-6 text-gray-700' : variant === 'lead' ? 'text-[17px] font-medium leading-8 text-gray-900' : variant === 'card' ? 'text-[13px] leading-6 text-gray-800' : 'text-[15px] leading-7 text-gray-900'} ${className}`}>
+    <div className={`min-w-0 break-words [overflow-wrap:anywhere] ${variant === 'plain' ? 'text-sm leading-6 text-gray-700' : variant === 'lead' ? 'text-[1.0625rem] font-medium leading-8 text-gray-900' : variant === 'card' ? 'text-[0.8125rem] leading-6 text-gray-800' : 'text-[0.9375rem] leading-7 text-gray-900'} ${className}`}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={makeComponents(refTitles, knownRefs, anchorPrefix,
         citationLinkHrefs(linkTargets), variant)}>
         {linkResearchRefs(linkCitedNames(markdown, linkTargets), knownRefs, anchorPrefix)}

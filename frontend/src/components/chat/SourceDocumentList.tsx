@@ -63,7 +63,7 @@ interface SourceDocumentListProps {
 const PRIMARY_COUNT = 3;
 // 本文の出典の印（ChatMarkdown の CITATION_MARK_CLASS）と同じ形・同じ色（薄い地の丸に小さめの数字）
 const CITATION_NUMBER_CLASS =
-  'inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-ds-line px-1.5 text-[11px] font-medium leading-none text-ds-sub';
+  'inline-flex h-[1.125rem] min-w-[1.125rem] items-center justify-center rounded-full bg-ds-line px-1.5 text-[0.6875rem] font-medium leading-none text-ds-sub';
 
 const DocIcon = ({ className }: { className: string }) => (
   <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
@@ -179,10 +179,10 @@ export function SourceDocumentList({ docs, isOpen, onToggle, hrefFor, answerFirs
         <DocIcon className={`w-4 h-4 flex-shrink-0 ${href ? 'group-hover:scale-110 transition-transform' : ''}`} />
         <span className="truncate flex-1">{sourceDocumentLabel(doc)}</span>
         {doc.lawCitation && (
-          <span className="shrink-0 text-[11px] text-gray-500">施行 {doc.lawCitation.effectiveDate}</span>
+          <span className="shrink-0 text-[0.6875rem] text-gray-500">施行 {doc.lawCitation.effectiveDate}</span>
         )}
         {coverage && (
-          <span className="shrink-0 text-[11px] text-gray-500" title={coverage.title}>{coverage.label}</span>
+          <span className="shrink-0 text-[0.6875rem] text-gray-500" title={coverage.title}>{coverage.label}</span>
         )}
         {badge && <span className="text-gray-500 text-xs bg-gray-100 px-2 py-0.5 rounded-full">{badge}</span>}
       </>

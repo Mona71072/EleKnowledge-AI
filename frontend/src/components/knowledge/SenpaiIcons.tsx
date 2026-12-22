@@ -1,6 +1,6 @@
 // 先輩チャット用の線画アイコン（16px、currentColor）。装飾なので読み上げ対象外にする。
 const base = {
-  width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+  width: '1rem', height: '1rem', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
   strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: false,
 } as const;
 

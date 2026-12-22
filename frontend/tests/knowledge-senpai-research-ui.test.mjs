@@ -535,7 +535,7 @@ test('the answer leads with the conclusion, lists the grounds, and gathers the n
   const page = view(completed({}, {
     answerMarkdown: '## 結論\n調整です [T1]\n\n## 根拠と手順\n- 手順です [T1]\n- 基準です [L1]\n\n## 確認が必要な点\n- 階数が不明',
   }));
-  assert.match(page, /<div class="[^"]*text-\[17px\][^"]*font-medium[^"]*">[\s\S]*調整です/);
+  assert.match(page, /<div class="[^"]*text-\[1.0625rem\][^"]*font-medium[^"]*">[\s\S]*調整です/);
   assert.doesNotMatch(page, /<h[1-6][^>]*>(結論|根拠と手順)</, 'no lead or evidence headings are shown');
   assert.match(page, /<aside[^>]*><h5 class="[^"]*text-xs font-medium text-gray-500[^"]*">確認が必要な点<\/h5>/, 'the gray block has the tiny label');
   assert.match(page, /<details[\s\S]*<ul[^>]*>[\s\S]*手順です[\s\S]*基準です/, 'the grounds sit inside the closed toggle');
@@ -546,20 +546,20 @@ test('the answer leads with the conclusion, lists the grounds, and gathers the n
   const old = view(completed({}, {
     answerMarkdown: '## 結論の候補\n調整です [T1]\n\n## 技術資料から\n手順です\n\n## 法令から\n基準です [L1]\n\n## 食い違い・不足\n- 階数が不明\n\n## 次に確認すること\n- 音のタイミング',
   }));
-  assert.match(old, /text-\[17px\][\s\S]*調整です/);
+  assert.match(old, /text-\[1.0625rem\][\s\S]*調整です/);
   assert.doesNotMatch(old, /技術資料から|法令から|食い違い・不足|次に確認すること|結論の候補/);
   assert.equal(old.match(/<aside/g).length, 1);
   assert.match(old, /<aside[\s\S]*階数が不明[\s\S]*音のタイミング[\s\S]*<\/aside>/);
 
   const plain = view(completed({}, { answerMarkdown: '見出しのない回答です [T1]' }));
   assert.match(plain, /見出しのない回答です/);
-  assert.doesNotMatch(plain, /<aside|text-\[17px\]/);
+  assert.doesNotMatch(plain, /<aside|text-\[1.0625rem\]/);
 });
 
 test('inline refs are coloured chips with the source title, and unverified refs stay plain text', () => {
   const page = view(completed({}, { answerMarkdown: '本文 [T1] [L1] [K1] [T9]', unverifiedRefs: ['T9'] }));
   // 本文中の番号は背景なしの軽い上付き文字（小さく、行の高さを変えず、色だけ種類ごとに変える）。
-  assert.match(page, /<a href="#senpai-turn-1-ref-T1" title="保守手順書" class="[^"]*relative -top-1[^"]*text-\[10px\][^"]*leading-none[^"]*text-blue-700[^"]*">技1<\/a>/);
+  assert.match(page, /<a href="#senpai-turn-1-ref-T1" title="保守手順書" class="[^"]*relative -top-1[^"]*text-\[0.625rem\][^"]*leading-none[^"]*text-blue-700[^"]*">技1<\/a>/);
   assert.match(page, /<a href="#senpai-turn-1-ref-L1" title="建築基準法 第三十四条" class="[^"]*text-emerald-700[^"]*">法1<\/a>/);
   assert.match(page, /<a href="#senpai-turn-1-ref-K1" title="調整の勘所" class="[^"]*text-violet-700[^"]*">ノ1<\/a>/);
   assert.doesNotMatch(page.match(/<a href="#senpai-turn-1-ref-T1"[^>]*>/)[0], /bg-blue-50/);
