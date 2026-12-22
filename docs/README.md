@@ -39,6 +39,7 @@ docs/ops-ai-driven-dev.md    AIを用いた開発の共同運用
 | [製品ロードマップ](./product-roadmap.md) | 発展候補、部門別予定、依存事項。未確定案を含む |
 | [システム仕様索引](../spec.md) | 機能、API、アーキテクチャ、セキュリティ等 |
 | [AI駆動開発の共同運用](./ops-ai-driven-dev.md) | 共同開発、レビュー、PRとマージの運用 |
+| [AGENTS.md の変更履歴](./agents-changelog.md) | AI開発ルールの版ごとの変更。通常の作業では読まない |
 
 ## 法令チャットのdevelopプレリリース
 
