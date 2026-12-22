@@ -80,11 +80,9 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: true
-        BlockPublicPolicy: true
-        IgnorePublicAcls: true
-        RestrictPublicBuckets: true
+      # PublicAccessBlockConfiguration は書かない。組織の SCP が s3:PutBucketPublicAccessBlock を拒否し、
+      # バケットの作成が失敗する（2026-12-19 に実際に失敗）。新しいバケットは既定で 4 項目とも有効
+      # （docs/aws-migration-runbook.md）。配備の後に get-public-access-block で確かめる
       OwnershipControls:
         Rules:
           - ObjectOwnership: BucketOwnerEnforced
